@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
+from wqb_harness.core.backup import backup_sqlite
 from wqb_harness.core.config import DEFAULT_DATA_DIR, load_settings
 from wqb_harness.core.models import AlphaCandidate, SimResult, SimSettings
 
@@ -195,6 +196,35 @@ CREATE TABLE IF NOT EXISTS field_probe_profiles (
 );
 """
 
+# Tables whose absence in an existing DB counts as a schema migration (T00).
+_TABLE_NAMES: tuple[str, ...] = (
+    "alphas_record",
+    "os_alphas_pnl",
+    "submitted_field_usage",
+    "seed_signals",
+    "optimization_runs",
+    "blocker_streaks",
+    "datafields_cache",
+    "inflight_batches",
+    "field_probe_profiles",
+)
+
+# Column migrations keyed by table: (column_name, idempotent ALTER statement).
+_COLUMN_MIGRATIONS: dict[str, tuple[tuple[str, str], ...]] = {
+    "alphas_record": (
+        ("tier", "ALTER TABLE alphas_record ADD COLUMN tier INTEGER NOT NULL DEFAULT 0"),
+        ("review_json", "ALTER TABLE alphas_record ADD COLUMN review_json TEXT"),
+        ("rank_sign_ratio", "ALTER TABLE alphas_record ADD COLUMN rank_sign_ratio REAL"),
+        ("parent_alpha_ids_json", "ALTER TABLE alphas_record ADD COLUMN parent_alpha_ids_json TEXT"),
+    ),
+    "blocker_streaks": (
+        (
+            "distinct_parents_json",
+            "ALTER TABLE blocker_streaks ADD COLUMN distinct_parents_json TEXT NOT NULL DEFAULT '[]'",
+        ),
+    ),
+}
+
 
 class DuplicateBatchError(ValueError):
     """Raised when a batch exceeds the configured maximum historical duplicate threshold."""
@@ -262,37 +292,54 @@ class StorageManager:
         return conn
 
     def _init_db(self) -> None:
+        # T00: back up an existing database before any schema change.
+        if self.db_path.is_file() and self._needs_migration():
+            backup_sqlite(
+                self.db_path,
+                self.db_path.parent / "backups",
+                tag="pre_migration",
+            )
         with self._connect() as conn:
             conn.executescript(_SCHEMA_SQL)
             self._migrate_alphas_record(conn)
 
+    def _needs_migration(self) -> bool:
+        """Return True when the existing DB lacks tables/columns added by migrations."""
+        with self._connect() as conn:
+            existing_tables = {
+                row["name"]
+                for row in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'table'"
+                ).fetchall()
+            }
+            expected_tables = set(_TABLE_NAMES)
+            if not expected_tables.issubset(existing_tables):
+                return True
+            for table, migrations in _COLUMN_MIGRATIONS.items():
+                existing_cols = {
+                    row["name"]
+                    for row in conn.execute(
+                        "PRAGMA table_info(" + table + ")"
+                    ).fetchall()
+                }
+                if any(col not in existing_cols for col, _ in migrations):
+                    return True
+        return False
+
     @staticmethod
     def _migrate_alphas_record(conn: sqlite3.Connection) -> None:
         """Idempotently add Phase 2+ columns without rebuilding any existing table."""
-        existing_cols = {
-            row["name"] for row in conn.execute("PRAGMA table_info(alphas_record)").fetchall()
-        }
-        migrations: list[tuple[str, str]] = [
-            ("tier", "ALTER TABLE alphas_record ADD COLUMN tier INTEGER NOT NULL DEFAULT 0"),
-            ("review_json", "ALTER TABLE alphas_record ADD COLUMN review_json TEXT"),
-            ("rank_sign_ratio", "ALTER TABLE alphas_record ADD COLUMN rank_sign_ratio REAL"),
-            ("parent_alpha_ids_json", "ALTER TABLE alphas_record ADD COLUMN parent_alpha_ids_json TEXT"),
-        ]
-        for col_name, ddl in migrations:
-            if col_name not in existing_cols:
-                conn.execute(ddl)
+        for table, migrations in _COLUMN_MIGRATIONS.items():
+            existing_cols = {
+                row["name"] for row in conn.execute("PRAGMA table_info(" + table + ")").fetchall()
+            }
+            for col_name, ddl in migrations:
+                if col_name not in existing_cols:
+                    conn.execute(ddl)
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_alphas_region_dataset_tier "
             "ON alphas_record(region, dataset_id, tier)"
         )
-
-        blocker_cols = {
-            row["name"] for row in conn.execute("PRAGMA table_info(blocker_streaks)").fetchall()
-        }
-        if "distinct_parents_json" not in blocker_cols:
-            conn.execute(
-                "ALTER TABLE blocker_streaks ADD COLUMN distinct_parents_json TEXT NOT NULL DEFAULT '[]'"
-            )
 
     # ------------------------------------------------------------------
     # Table 1: alphas_record & MD5 Deduplication
