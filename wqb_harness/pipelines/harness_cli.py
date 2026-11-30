@@ -29,6 +29,7 @@ from wqb_harness.core.ast_corrector import (
 from wqb_harness.core.config import (
     DEFAULT_DATA_DIR,
     DEFAULT_REPORTS_DIR,
+    PACKAGE_ROOT,
     get_region_config,
     load_settings,
 )
@@ -877,6 +878,13 @@ def _build_parser(default_max_sims: int) -> argparse.ArgumentParser:
     p_rs.add_argument("--region", default="USA")
     p_rs.add_argument("--all", action="store_true", help="Rescore all regions")
 
+    # T17: KB history
+    p_kh = sub.add_parser("kb-history", parents=[common], help="List KB versions")
+    p_kh.add_argument("--path", default=None)
+    p_kr = sub.add_parser("kb-rollback", parents=[common], help="Rollback a KB file")
+    p_kr.add_argument("--path", required=True)
+    p_kr.add_argument("--rev", required=True)
+
     # T14: metrics
     p_mt = sub.add_parser("metrics", parents=[common], help="Funnel and ROI dashboard data")
     p_mt.add_argument("--days", type=int, default=30)
@@ -1003,6 +1011,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         if args.command == "status":
             handle_status(args, cfg, exchange)
+            return 0
+        if args.command in {"kb-history", "kb-rollback"}:
+            from wqb_harness.core.kb_history import list_versions, rollback
+            kb_root = Path(args.kb_dir) if args.kb_dir else PACKAGE_ROOT / "kb"
+            if args.command == "kb-history":
+                for row in list_versions(args.path or "", kb_root=kb_root):
+                    print(row)
+            else:
+                print(rollback(args.path, args.rev, kb_root=kb_root))
             return 0
         if args.command == "metrics":
             from wqb_harness.pipelines.metrics import (
