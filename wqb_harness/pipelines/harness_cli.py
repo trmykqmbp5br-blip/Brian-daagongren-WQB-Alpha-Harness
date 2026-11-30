@@ -926,7 +926,7 @@ def _build_parser(default_max_sims: int) -> argparse.ArgumentParser:
     p_pa.add_argument("--max-sims", type=int, default=8)
     p_pa.add_argument("--skip-prod-corr", action="store_true")
 
-    p_ia = sub.add_parser("ingest-audit", parents=[common], help="Validate AI debate, mark BLUE & export reports")
+    p_ia = sub.add_parser("ingest-audit", parents=[common], help="Validate AI debate, set PENDING_REVIEW & export reports")
     p_ia.add_argument("--result", required=True)
     p_ia.add_argument("--task", default=None)
 
