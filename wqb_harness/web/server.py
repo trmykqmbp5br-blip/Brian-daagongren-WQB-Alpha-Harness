@@ -8,15 +8,18 @@ Strictly forbids `submit_alpha`; maximum write action on WQB is `mark_alpha_blue
 from __future__ import annotations
 
 import argparse
-import io
 import json
 import logging
 import mimetypes
+import os
+import secrets
+import subprocess
+import sys
 import threading
 import traceback
 import uuid
 import webbrowser
-from contextlib import redirect_stderr, redirect_stdout
+import hmac
 from datetime import datetime, timezone
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -36,7 +39,6 @@ from wqb_harness.core.storage import StorageManager
 from wqb_harness.core.task_exchange import TaskExchange
 from wqb_harness.core.wqb_adapter import WQBAdapter
 from wqb_harness.pipelines.account_radar import AccountRadarPipeline
-from wqb_harness.pipelines.harness_cli import main as harness_cli_main
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -60,9 +62,11 @@ _ALLOWED_CLI_COMMANDS: set[str] = {
 class JobRegistry:
     """In-memory background job runner with live buffered output for the Web UI log drawer."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, project_root: Path | None = None) -> None:
         self._lock = threading.Lock()
         self._jobs: dict[str, dict[str, Any]] = {}
+        self._procs: dict[str, subprocess.Popen[str]] = {}
+        self._project_root = project_root or PACKAGE_ROOT.parent
 
     def start_cli_job(self, label: str, argv: list[str]) -> dict[str, Any]:
         job_id = uuid.uuid4().hex[:10]
@@ -80,34 +84,54 @@ class JobRegistry:
         with self._lock:
             self._jobs[job_id] = record
 
-        def _worker() -> None:
-            buf = io.StringIO()
-            rc = 1
-            root_logger = logging.getLogger()
-            stream_handler = logging.StreamHandler(buf)
-            stream_handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(message)s"))
-            root_logger.addHandler(stream_handler)
-            try:
-                with redirect_stdout(buf), redirect_stderr(buf):
-                    rc = harness_cli_main(argv)
-            except SystemExit as exc:
-                rc = int(exc.code) if isinstance(exc.code, int) else 1
-            except Exception:
-                buf.write("\n" + traceback.format_exc())
-                rc = 1
-            finally:
-                root_logger.removeHandler(stream_handler)
-                lines = [ln for ln in buf.getvalue().splitlines() if ln.strip()]
-                end_ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
-                with self._lock:
-                    record["logs"].extend(lines[-400:])
-                    record["logs"].append(f"[{end_ts}] Finished with exit code {rc}")
-                    record["returncode"] = rc
-                    record["status"] = "DONE" if rc == 0 else "ERROR"
-                    record["finished_at"] = end_ts
+        cmd = [sys.executable, "-m", "wqb_harness.pipelines.harness_cli", *argv]
+        env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            cwd=str(self._project_root),
+            env=env,
+        )
+        with self._lock:
+            self._procs[job_id] = proc
 
-        threading.Thread(target=_worker, daemon=True).start()
+        def _reader() -> None:
+            lines: list[str] = []
+            assert proc.stdout is not None
+            try:
+                for line in proc.stdout:
+                    clean = line.rstrip()
+                    if clean.strip():
+                        lines.append(clean)
+                        # Keep only the last 2000 lines in memory.
+                        if len(lines) > 2000:
+                            lines.pop(0)
+            except Exception:
+                lines.append(traceback.format_exc())
+            rc = proc.wait()
+            end_ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+            with self._lock:
+                record["logs"].extend(lines)
+                record["logs"].append(f"[{end_ts}] Finished with exit code {rc}")
+                record["returncode"] = rc
+                record["status"] = "DONE" if rc == 0 else "ERROR"
+                record["finished_at"] = end_ts
+                self._procs.pop(job_id, None)
+
+        threading.Thread(target=_reader, daemon=True).start()
         return dict(record)
+
+    def terminate_all(self) -> None:
+        """Terminate any subprocesses still running (called on server shutdown)."""
+        with self._lock:
+            procs = list(self._procs.values())
+        for proc in procs:
+            if proc.poll() is None:
+                proc.terminate()
 
     def list_jobs(self, limit: int = 15) -> list[dict[str, Any]]:
         with self._lock:
@@ -137,7 +161,8 @@ class HarnessAppContext:
         self.kb_dir = kb_dir or (PACKAGE_ROOT / "kb")
         self.tasks_dir = tasks_dir or (PACKAGE_ROOT / str(self.cfg.get("harness", {}).get("tasks_dir", "workspace/tasks")))
         self.reports_dir = reports_dir or DEFAULT_REPORTS_DIR
-        self.jobs = JobRegistry()
+        self.jobs = JobRegistry(project_root=PACKAGE_ROOT.parent)
+        self.token = secrets.token_urlsafe(32)
         self.auth_status: dict[str, Any] = {"connected": False, "last_checked": None, "message": "未连接（点击顶部按钮验证登录）"}
 
     def storage_for(self, dry_run: bool) -> StorageManager:
@@ -251,6 +276,28 @@ def make_handler(ctx: HarnessAppContext) -> type[BaseHTTPRequestHandler]:
             raw = self.rfile.read(length) if length > 0 else b"{}"
             return json.loads(raw.decode("utf-8"))
 
+        def _check_auth(self) -> bool:
+            """Verify token, Origin and Content-Type before serving API requests."""
+            token = self.headers.get("X-Harness-Token") or ""
+            if not hmac.compare_digest(token, ctx.token):
+                self._send_json({"error": "Missing or invalid harness token"}, status=403)
+                return False
+            origin = (self.headers.get("Origin") or "").rstrip("/")
+            if origin:
+                port = self.server.server_port
+                allowed = {
+                    f"http://127.0.0.1:{port}",
+                    f"http://localhost:{port}",
+                }
+                if origin not in allowed:
+                    self._send_json({"error": "Forbidden Origin"}, status=403)
+                    return False
+            if self.command == "POST":
+                ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+                if ctype != "application/json":
+                    self._send_json({"error": "Content-Type must be application/json"}, status=415)
+                    return False
+            return True
         def _serve_static(self, rel_path: str) -> None:
             clean_rel = "index.html" if rel_path in {"", "/"} else rel_path.lstrip("/")
             target = (STATIC_DIR / clean_rel).resolve()
@@ -262,6 +309,10 @@ def make_handler(ctx: HarnessAppContext) -> type[BaseHTTPRequestHandler]:
                 return
             ctype, _ = mimetypes.guess_type(str(target))
             data = target.read_bytes()
+            if target.name == "index.html":
+                text = data.decode("utf-8")
+                text = text.replace("__HARNESS_TOKEN__", ctx.token)
+                data = text.encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", f"{ctype or 'text/plain'}; charset=utf-8")
             self.send_header("Content-Length", str(len(data)))
@@ -280,6 +331,9 @@ def make_handler(ctx: HarnessAppContext) -> type[BaseHTTPRequestHandler]:
 
                 if path == "/api/health":
                     self._send_json({"ok": True, "service": "wqb_harness_web"})
+                    return
+
+                if not self._check_auth():
                     return
 
                 if path == "/api/overview":
@@ -345,6 +399,9 @@ def make_handler(ctx: HarnessAppContext) -> type[BaseHTTPRequestHandler]:
             host_hdr = (self.headers.get("Host") or "").split(":")[0]
             if host_hdr not in {"127.0.0.1", "localhost"}:
                 self._send_json({"error": "Loopback access only"}, status=403)
+                return
+
+            if not self._check_auth():
                 return
 
             try:
@@ -566,7 +623,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-browser", action="store_true")
     args = parser.parse_args(argv)
 
-    server = create_server(args.host, args.port)
+    app_ctx = HarnessAppContext()
+    server = create_server(args.host, args.port, ctx=app_ctx)
     url = f"http://{args.host}:{server.server_port}/"
     print(f"=== WQB Alpha Harness Web Console running at {url} ===", flush=True)
     if not args.no_browser:
@@ -576,6 +634,7 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         print("\nShutting down Web Console...")
     finally:
+        app_ctx.jobs.terminate_all()
         server.server_close()
     return 0
 
