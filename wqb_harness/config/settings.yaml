@@ -202,6 +202,7 @@ knowledge_base:
   optional_embedding_enabled: false    # 默认关闭重型向量依赖，纯 SQLite FTS5 + 权重打分零延迟启动
 
 symptom_optimizer:
+  parent_rank_by: "portfolio_score"         # T06: portfolio_score | sharpe（旧行为）
   min_parent_sharpe: 0.80              # 触发查库优化的母本最低 Sharpe
   max_rounds_per_parent: 2             # 单母本最多允许查库优化 2 轮，防陷入局部过拟合
   convergent_slots: 3                  # Exact-4 中 3 个槽位严格按知识库处方收敛修改

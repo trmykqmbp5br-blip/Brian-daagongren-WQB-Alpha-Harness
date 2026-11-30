@@ -17,6 +17,7 @@ from wqb_harness.core.config import (
 from wqb_harness.core.gates import evaluate_ra_checks, is_dead_or_invalid_alpha
 from wqb_harness.core.local_corr import build_pnl_matrix, multichannel_decay_prune
 from wqb_harness.core.models import AlphaCandidate, SimResult, SimSettings
+from wqb_harness.core.portfolio_score import PortfolioBaseline, score_and_store
 from wqb_harness.core.storage import StorageManager, compute_alpha_md5
 from wqb_harness.core.wqb_adapter import WQBAdapter
 
@@ -138,6 +139,7 @@ class TieredEnhancerPipeline:
         self.templates = templates if templates is not None else load_enhancement_templates()
         self.deferred_queue: list[AlphaCandidate] = []
         self._pnl_cache: dict[str, dict[str, float]] = {}
+        self._baseline: PortfolioBaseline | None = None
 
     def _default_base_settings(
         self,
@@ -171,21 +173,15 @@ class TieredEnhancerPipeline:
         )
 
     def _count_promising(self, region: str, dataset_id: str) -> int:
-        region_cfg = get_region_config(self.cfg, region)
-        margin_min = float(region_cfg["margin_min_bps"])
-        tier3_thr = self.cfg.get("phase2", {}).get("tier_thresholds", {}).get("tier3", {})
-        min_sharpe = float(tier3_thr.get("min_sharpe", 1.25))
-        min_fitness = float(tier3_thr.get("min_fitness", 0.85))
-        rows = self.storage.fetch_alphas_by_tier(
-            region=region,
-            dataset_id=dataset_id,
-            exclude_tiers=[9],
-            min_sharpe=min_sharpe,
-            min_fitness=min_fitness,
-            min_margin_bps=margin_min,
-            max_fail_ra=0,
-        )
-        return len(rows)
+        # T06: early-stop counts by portfolio_score, not legacy tier thresholds.
+        min_score = float(self.cfg.get("portfolio_objective", {}).get("min_delta_for_promising", 0.0))
+        with self.storage._connect() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) AS n FROM alphas_record WHERE region = ? AND dataset_id = ? "
+                "AND tier != 9 AND portfolio_score > ?",
+                (region.upper(), dataset_id, min_score),
+            ).fetchone()
+        return int(row["n"]) if row else 0
 
     def _submit_candidates_exact4(
         self,
@@ -231,9 +227,7 @@ class TieredEnhancerPipeline:
             grouped[_settings_signature(item[0].settings)].append(item)
 
         strict_names = set(self.cfg.get("ra_strict_check_names", []))
-        tier3_thr = self.cfg.get("phase2", {}).get("tier_thresholds", {}).get("tier3", {})
-        promising_sharpe = float(tier3_thr.get("min_sharpe", 1.25))
-        promising_fitness = float(tier3_thr.get("min_fitness", 0.85))
+        min_score = float(self.cfg.get("portfolio_objective", {}).get("min_delta_for_promising", 0.0))
 
         results: list[SimResult] = []
         deferred_count = 0
@@ -263,18 +257,10 @@ class TieredEnhancerPipeline:
                     fail_ra_count, _, _ = evaluate_ra_checks(sim.checks, strict_names)
                     if sim.raw_error:
                         status = "ERROR"
-                    elif (
-                        sim.sharpe is not None
-                        and sim.fitness is not None
-                        and sim.margin_bps is not None
-                        and sim.sharpe >= promising_sharpe
-                        and sim.fitness >= promising_fitness
-                        and sim.margin_bps >= region_margin_min
-                        and fail_ra_count == 0
-                    ):
-                        status = "PROMISING"
                     else:
                         status = "SIMULATED"
+
+                    final_status = status
 
                     self.storage.record_sim_result(
                         sim,
@@ -283,11 +269,26 @@ class TieredEnhancerPipeline:
                         seed_id=cand.seed_id,
                         parent_alpha_id=cand.parent_alpha_id,
                         fail_ra_count=fail_ra_count,
-                        status=status,
+                        status=final_status,
                         tier=tier,
                     )
                     if sim.alpha_id and sim.pnl_series:
                         self._pnl_cache[sim.alpha_id] = sim.pnl_series
+                    score_result = None
+                    if self._baseline is not None and sim.alpha_id and sim.pnl_series:
+                        score_result = score_and_store(self.storage, self._baseline, sim, canonical)
+                    # Persist the score-derived status after scoring.
+                    if (
+                        final_status == "SIMULATED"
+                        and fail_ra_count == 0
+                        and sim.margin_bps is not None
+                        and sim.margin_bps >= region_margin_min
+                        and score_result is not None
+                        and score_result.score is not None
+                        and score_result.score > min_score
+                    ):
+                        final_status = "PROMISING"
+                        self.storage.update_alpha_audit_result(alpha_id=sim.alpha_id, status="PROMISING")
                     if cand.seed_id is not None:
                         self.storage.mark_seed_explored(
                             cand.seed_id,
@@ -345,12 +346,22 @@ class TieredEnhancerPipeline:
                 continue
             alive.append(sim)
 
+        # T06: score-first ordering (None last), then existing guardrails/pruning.
+        def _score_key(s: SimResult) -> float:
+            with self.storage._connect() as conn:
+                row = conn.execute(
+                    "SELECT portfolio_score FROM alphas_record WHERE alpha_id = ?",
+                    (s.alpha_id,),
+                ).fetchone()
+            val = row["portfolio_score"] if row else None
+            return float(val) if val is not None else float("-inf")
+
+        alive.sort(key=_score_key, reverse=True)
         if len(alive) <= 1:
             return alive
 
         pnl_matrix = build_pnl_matrix(alive, pnl_is_cumulative=True)
         return multichannel_decay_prune(alive, pnl_matrix, self.cfg, pnl_is_cumulative=False)
-
     def _expand_templates(
         self,
         parents: list[SimResult],
@@ -425,6 +436,8 @@ class TieredEnhancerPipeline:
         target_promising = int(phase2_cfg.get("target_promising_count", 5))
         default_max_sims = int(phase2_cfg.get("default_max_sims", 16))
         tracker = budget if budget is not None else SimBudgetTracker(default_max_sims)
+        # T06: baseline computed once per run; each backtest is scored immediately.
+        self._baseline = PortfolioBaseline.from_storage(self.storage, self.cfg, region=region_upper)
 
         summary = EnhancementSummary(
             region=region_upper,
