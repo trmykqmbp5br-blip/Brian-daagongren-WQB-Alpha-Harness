@@ -251,6 +251,17 @@ CREATE TABLE IF NOT EXISTS review_decisions (
     reason TEXT,
     decided_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
+
+-- 14. T13: notifications
+CREATE TABLE IF NOT EXISTS notifications (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    event TEXT NOT NULL,
+    level TEXT NOT NULL DEFAULT 'info',
+    title TEXT NOT NULL,
+    body TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    read_at TIMESTAMP
+);
 """
 
 # Tables whose absence in an existing DB counts as a schema migration (T00).
@@ -269,6 +280,7 @@ _TABLE_NAMES: tuple[str, ...] = (
     "daemon_state",
     "quota_ledger",
     "review_decisions",
+    "notifications",
 )
 
 # Column migrations keyed by table: (column_name, idempotent ALTER statement).
