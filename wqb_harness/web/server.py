@@ -164,22 +164,60 @@ class HarnessAppContext:
         self.jobs = JobRegistry(project_root=PACKAGE_ROOT.parent)
         self.token = secrets.token_urlsafe(32)
         self.auth_status: dict[str, Any] = {"connected": False, "last_checked": None, "message": "未连接（点击顶部按钮验证登录）"}
+        self._adapter_cache: dict[str, Any] = {}
+        self._auth_attempted = False
+        self._auth_lock = threading.Lock()
+    def adapter_for(self, *, dry_run: bool = False) -> Any:
+        """Reuse one authenticated adapter per mode; auto-login from configured credentials."""
+        key = "dry" if dry_run else "live"
+        with self._auth_lock:
+            cached = self._adapter_cache.get(key)
+            if cached is not None:
+                return cached
+            storage = self.storage_for(dry_run=dry_run)
+            from wqb_harness.pipelines.run_phase2 import DryRunWQBAdapter
+            if dry_run:
+                adapter: Any = DryRunWQBAdapter(data_dir=self.data_dir, config=self.cfg)
+            else:
+                adapter = WQBAdapter(config=self.cfg, data_dir=self.data_dir, storage=storage)
+                try:
+                    adapter.authenticate()
+                    self.auth_status = {"connected": True, "last_checked": datetime.now(timezone.utc).strftime("%H:%M:%S UTC"),
+                                        "message": "已自动连接 BRAIN（使用配置凭据）"}
+                except Exception as exc:
+                    self.auth_status = {"connected": False, "last_checked": None,
+                                        "message": f"自动连接失败: {type(exc).__name__}; 请检查凭据文件"}
+                    logger.warning("[Web] Auto-auth failed: %s", exc)
+            adapter.attach_storage(storage)
+            self._adapter_cache[key] = adapter
+            self._auth_attempted = True
+            return adapter
 
     def storage_for(self, dry_run: bool) -> StorageManager:
         db_name = "wqb_dry_run_state.db" if dry_run else "wqb_state.db"
         return StorageManager(db_path=self.data_dir / db_name, config=self.cfg)
-
     def exchange(self) -> TaskExchange:
         return TaskExchange(tasks_dir=self.tasks_dir, config=self.cfg)
 
     def kb(self) -> KBStore:
         return KBStore(kb_dir=self.kb_dir, config=self.cfg)
 
+    def _available_datasets(self) -> list[dict[str, str]]:
+        """Dataset IDs available in config + cached datafields (for the Web dropdown)."""
+        ids: list[str] = []
+        for target in self.cfg.get("radar", {}).get("candidate_targets", []) + self.cfg.get("daemon", {}).get("default_targets", []):
+            parts = str(target).strip().split("/")
+            if len(parts) >= 4 and parts[3] and parts[3] not in ids:
+                ids.append(parts[3])
+        for d in ("fundamental6", "price_volume", "analyst4", "sentiment2"):
+            if d not in ids:
+                ids.append(d)
+        return [{"id": d, "label": d} for d in ids]
+
     def _quota_status(self) -> dict[str, Any]:
         from wqb_harness.core.quota import QuotaGuard
         guard = QuotaGuard(self.storage_for(dry_run=True), self.cfg)
         return {"limit": guard.limit, "remaining": guard.remaining_today()}
-
     def build_overview(self, *, region: str = "USA", dataset: str = "", dry_run: bool = False) -> dict[str, Any]:
         reg = region.strip().upper() or "USA"
         ds = dataset.strip() or None
@@ -343,6 +381,9 @@ def make_handler(ctx: HarnessAppContext) -> type[BaseHTTPRequestHandler]:
                     return
 
                 if path == "/api/overview":
+                    # Auto-connect once using configured credentials (user_config.json / env).
+                    if not ctx._auth_attempted:
+                        ctx.adapter_for(dry_run=False)
                     reg = (qs.get("region") or ["USA"])[0]
                     ds = (qs.get("dataset") or [""])[0]
                     dry = (qs.get("dry_run") or ["false"])[0].lower() in {"1", "true", "yes"}
@@ -382,6 +423,10 @@ def make_handler(ctx: HarnessAppContext) -> type[BaseHTTPRequestHandler]:
                     hint = (qs.get("hint") or [""])[0]
                     qres = ctx.kb().retrieve_for_symptom(reg, cat, sym, query_hint=hint)
                     self._send_json(qres.model_dump())
+                    return
+
+                if path == "/api/datasets":
+                    self._send_json({"items": ctx._available_datasets()})
                     return
 
                 if path == "/api/metrics":
@@ -462,27 +507,24 @@ def make_handler(ctx: HarnessAppContext) -> type[BaseHTTPRequestHandler]:
                 if path == "/api/auth":
                     reg = str(body.get("region") or "USA").upper()
                     sync_os = bool(body.get("sync_os", True))
+                    adapter = ctx.adapter_for(dry_run=False)
                     storage = ctx.storage_for(dry_run=False)
-                    adapter = WQBAdapter(config=ctx.cfg, data_dir=ctx.data_dir, storage=storage)
-                    adapter.authenticate(allow_interactive_persona=bool(body.get("allow_persona", False)))
                     refreshed = 0
-                    if sync_os:
+                    if sync_os and ctx.auth_status.get("connected"):
                         refreshed = adapter.sync_os_alphas(reg, storage)
                     now_str = datetime.now(timezone.utc).strftime("%H:%M:%S UTC")
                     ctx.auth_status = {
-                        "connected": True,
+                        "connected": bool(ctx.auth_status.get("connected")),
                         "last_checked": now_str,
-                        "message": f"已连接 BRAIN（{reg} OS 同步更新 {refreshed} 条）",
+                        "message": ctx.auth_status.get("message", "") + (f"（{reg} OS 同步更新 {refreshed} 条）" if refreshed else ""),
                     }
-                    self._send_json({"ok": True, "auth": ctx.auth_status})
+                    self._send_json({"ok": bool(ctx.auth_status["connected"]), "auth": ctx.auth_status})
                     return
 
                 if path == "/api/radar":
                     dry = bool(body.get("dry_run", True))
                     storage = ctx.storage_for(dry_run=dry)
-                    adapter = WQBAdapter(config=ctx.cfg, data_dir=ctx.data_dir, storage=storage)
-                    if not dry:
-                        adapter.authenticate()
+                    adapter = ctx.adapter_for(dry_run=dry)
                     radar = AccountRadarPipeline(adapter, storage, config=ctx.cfg, reports_dir=ctx.reports_dir)
                     rep = radar.run(dry_run=dry)
                     self._send_json(rep.model_dump())
@@ -649,8 +691,7 @@ def make_handler(ctx: HarnessAppContext) -> type[BaseHTTPRequestHandler]:
                             continue
                         try:
                             if decision == "APPROVED" and not dry_run:
-                                adapter = WQBAdapter(config=ctx.cfg, data_dir=ctx.data_dir, storage=storage)
-                                adapter.authenticate()
+                                adapter = ctx.adapter_for(dry_run=False)
                                 adapter.mark_alpha_blue(aid, "Approved by WQB Harness review")
                             storage.update_alpha_audit_result(alpha_id=aid, status=decision)
                             storage.record_review_decision(aid, decision, reason or None)
@@ -676,8 +717,7 @@ def make_handler(ctx: HarnessAppContext) -> type[BaseHTTPRequestHandler]:
                         return
                     storage = ctx.storage_for(dry_run=dry_run)
                     if not dry_run:
-                        adapter = WQBAdapter(config=ctx.cfg, data_dir=ctx.data_dir, storage=storage)
-                        adapter.authenticate()
+                        adapter = ctx.adapter_for(dry_run=False)
                         adapter.mark_alpha_blue(aid, desc)
                     storage.update_alpha_audit_result(alpha_id=aid, status="BLUE")
                     self._send_json({"ok": True, "alpha_id": aid, "status": "BLUE", "dry_run": dry_run})

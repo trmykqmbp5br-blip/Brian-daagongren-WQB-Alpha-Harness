@@ -449,8 +449,21 @@ function startShortPolling() {
   }, 1200);
 }
 
-window.addEventListener("DOMContentLoaded", () => {
-  refreshAll();
+async function loadDatasets() {
+  try {
+    const data = await apiGet("/api/datasets");
+    const sel = document.getElementById("scopeDataset");
+    if (!sel || !data.items) return;
+    const current = sel.value || "fundamental6";
+    sel.innerHTML = data.items.map((d) => `<option value="${esc(d.id)}">${esc(d.label)}</option>`).join("");
+    if (Array.from(sel.options).some((o) => o.value === current)) sel.value = current;
+  } catch (e) { console.error(e); }
+}
+
+window.addEventListener("DOMContentLoaded", async () => {
+  await loadDatasets();
+  await refreshAll();
+  await checkAuth();  // auto-connect using configured credentials; no manual click needed
 });
 
 
