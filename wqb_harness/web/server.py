@@ -175,6 +175,11 @@ class HarnessAppContext:
     def kb(self) -> KBStore:
         return KBStore(kb_dir=self.kb_dir, config=self.cfg)
 
+    def _quota_status(self) -> dict[str, Any]:
+        from wqb_harness.core.quota import QuotaGuard
+        guard = QuotaGuard(self.storage_for(dry_run=True), self.cfg)
+        return {"limit": guard.limit, "remaining": guard.remaining_today()}
+
     def build_overview(self, *, region: str = "USA", dataset: str = "", dry_run: bool = False) -> dict[str, Any]:
         reg = region.strip().upper() or "USA"
         ds = dataset.strip() or None
@@ -254,6 +259,7 @@ class HarnessAppContext:
             "pending_tasks": pending_tasks,
             "reports": reports,
             "jobs": self.jobs.list_jobs(),
+            "quota": self._quota_status(),
         }
 
 

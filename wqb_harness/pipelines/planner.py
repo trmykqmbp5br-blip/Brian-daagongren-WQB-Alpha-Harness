@@ -44,6 +44,13 @@ class Planner:
     def tick(self) -> None:
         if self.scheduler.stop_file.exists():
             return
+        # T10: when the daily quota is exhausted, only misc jobs are processed.
+        quota_cfg = self.cfg.get("quota", {})
+        if int(quota_cfg.get("daily_sim_limit", 0)) > 0:
+            from wqb_harness.core.quota import QuotaGuard
+            guard = QuotaGuard(self.scheduler.storage, self.cfg)
+            if guard.exhausted_today():
+                return
         # daily/periodic misc jobs
         if self._recent("last_sync_os", "os_sync_interval_h", 24):
             if self.scheduler.enqueue("sync_os", {"region": "ALL"}, pool="misc", priority=100, dedup_key="sync_os") is not None:
