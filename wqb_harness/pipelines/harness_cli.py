@@ -877,6 +877,11 @@ def _build_parser(default_max_sims: int) -> argparse.ArgumentParser:
     p_rs.add_argument("--region", default="USA")
     p_rs.add_argument("--all", action="store_true", help="Rescore all regions")
 
+    # T14: metrics
+    p_mt = sub.add_parser("metrics", parents=[common], help="Funnel and ROI dashboard data")
+    p_mt.add_argument("--days", type=int, default=30)
+    p_mt.add_argument("--json", action="store_true")
+
     # T08: daemon / queue
     p_dm = sub.add_parser("daemon", parents=[common], help="Run the durable job daemon")
     p_dm.add_argument("--once", action="store_true", help="Run one planner tick + jobs then exit (tests)")
@@ -998,6 +1003,30 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         if args.command == "status":
             handle_status(args, cfg, exchange)
+            return 0
+        if args.command == "metrics":
+            from wqb_harness.pipelines.metrics import (
+                by_dataset, by_tactic, by_template, by_tier, daily_funnel, roi_per_100_sims,
+            )
+            db = Path(args.db_path) if args.db_path else (
+                DEFAULT_DATA_DIR / ("wqb_dry_run_state.db" if args.dry_run else "wqb_state.db")
+            )
+            st = StorageManager(db_path=db, config=cfg)
+            data = {
+                "daily_funnel": daily_funnel(st, args.days),
+                "roi_per_100_sims": roi_per_100_sims(st, args.days),
+                "by_dataset": by_dataset(st, args.days),
+                "by_tier": by_tier(st, args.days),
+                "by_tactic": by_tactic(st, args.days),
+                "by_template": by_template(st, args.days),
+            }
+            if args.json:
+                print(json.dumps(data, ensure_ascii=False, default=str))
+            else:
+                for key, rows in data.items():
+                    print("==", key, "==")
+                    for row in rows:
+                        print(row)
             return 0
         if args.command in {"daemon", "daemon-stop", "queue"}:
             from wqb_harness.pipelines.jobs import build_handlers

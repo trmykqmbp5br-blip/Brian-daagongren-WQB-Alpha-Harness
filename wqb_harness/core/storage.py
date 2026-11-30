@@ -296,6 +296,7 @@ _COLUMN_MIGRATIONS: dict[str, tuple[tuple[str, str], ...]] = {
         ("score_version", "ALTER TABLE alphas_record ADD COLUMN score_version TEXT"),
         ("scored_at", "ALTER TABLE alphas_record ADD COLUMN scored_at TIMESTAMP"),
         ("pnl_json", "ALTER TABLE alphas_record ADD COLUMN pnl_json TEXT"),
+        ("template_id", "ALTER TABLE alphas_record ADD COLUMN template_id TEXT"),
     ),
     "blocker_streaks": (
         (
