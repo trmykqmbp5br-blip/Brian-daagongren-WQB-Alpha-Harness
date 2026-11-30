@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import shutil
 import sqlite3
 import subprocess
@@ -71,6 +72,28 @@ class KBSyncManager:
                 return str(cand)
         return None
 
+    def _ensure_cli_auth(self, cli_path: str) -> dict[str, Any]:
+        """Best-effort login to wqb-cli using configured credentials (never written to repo)."""
+        from wqb_harness.core.auth import load_credentials
+        try:
+            email, password = load_credentials(self.cfg)
+            env = {**os.environ, "WQB_EMAIL": email, "WQB_PASSWORD": password}
+            # wqb-cli stores the secret in OS keyring / its own venv-local config.
+            for args in (
+                ["config", "set", "auth.email", email],
+                ["config", "set-secret", "auth.password", password],
+                ["auth", "login"],
+            ):
+                proc = self._runner(
+                    [cli_path] + args, env=env, capture_output=True, text=True,
+                    encoding="utf-8", check=False, timeout=120,
+                )
+                if getattr(proc, "returncode", 1) != 0:
+                    return {"ok": False, "step": args[0], "stderr": (getattr(proc, "stderr", "") or "")[:300]}
+            return {"ok": True}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)[:300]}
+
     def sync(self, *, source_dir: str | Path | None = None, auto_clean: bool = False) -> dict[str, Any]:
         """Run Channel B (local import) if ``source_dir`` given, else Channel A (``wqb_cli`` bridge)."""
         if source_dir is not None:
@@ -101,6 +124,8 @@ class KBSyncManager:
                 "kb_stats": self.kb_store.get_stats(),
             }
 
+        # Ensure wqb-cli is logged in using our configured credentials.
+        cli_auth = self._ensure_cli_auth(cli_path)
         # Run wqb_cli incremental sync commands gracefully (wqb 0.6+ uses `sqlitecom sync --sqlite <path>`)
         self.external_sqlite_path.parent.mkdir(parents=True, exist_ok=True)
         cmd_results: list[dict[str, Any]] = []
@@ -138,6 +163,7 @@ class KBSyncManager:
         return {
             "mode": "wqb_cli",
             "wqb_cli_found": True,
+            "cli_auth": cli_auth,
             "commands": cmd_results,
             "imported_items": imported,
             "auto_clean": clean_stats,

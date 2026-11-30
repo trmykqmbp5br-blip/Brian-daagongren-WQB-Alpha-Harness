@@ -8,6 +8,8 @@ wqb_harness/data/*.db-shm
 wqb_harness/data/*.lock
 wqb_harness/data/backups/
 wqb_harness/kb/external/*.db
+wqb_harness/kb/external/*.db-*
+wqb_harness/kb/external/*.lock
 wqb_harness/workspace/
 wqb_harness/reports/
 wqb_harness/logs/
