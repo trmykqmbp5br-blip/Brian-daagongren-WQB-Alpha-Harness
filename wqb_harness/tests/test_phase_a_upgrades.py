@@ -122,7 +122,6 @@ def test_inflight_batch_crash_recovery_avoids_duplicate_post(tmp_path: Path) -> 
 
     sess = _FakeSession()
     adapter = WQBAdapter(data_dir=tmp_path, session=sess, storage=storage)
-    adapter._ace_lib = None  # Use direct REST path to test raw POST/GET behavior
 
     exprs = ["rank(a)", "rank(b)", "rank(c)", "rank(d)"]
     settings = SimSettings(region="USA", delay=1, universe="TOP3000", neutralization="SUBINDUSTRY")
