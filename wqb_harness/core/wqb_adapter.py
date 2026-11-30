@@ -41,6 +41,7 @@ from wqb_harness.core.config import DEFAULT_DATA_DIR, load_settings
 from wqb_harness.core.http_client import (
     BrainHttp,
     RetryPolicy,
+    SimSlotPool,
     WQBAuthError,
     WQBConcurrencyLimitError,
     WQBHttpError,
@@ -385,6 +386,11 @@ class WQBAdapter:
             cfg=self.cfg,
             reauth_hook=self._force_reauthenticate,
         )
+        sim_cfg = self.cfg.get("simulation", {})
+        self.sim_pool = SimSlotPool(
+            initial=int(sim_cfg.get("max_concurrent_batches", 2)),
+            minimum=1,
+        )
         cooldown = float(self.cfg.get("correlation", {}).get("prod_corr_cooldown_seconds", 300))
         self.prod_corr_lock = prod_corr_lock or ProdCorrLock(
             lock_path=self.data_dir / "prod_corr_last_time.lock",
@@ -582,6 +588,20 @@ class WQBAdapter:
 
     def submit_multi_simulation(
         self,
+        expressions: list[str],
+        shared_settings: SimSettings,
+        *,
+        fetch_pnl: bool = True,
+        fetch_yearly_stats: bool = True,
+    ) -> list[SimResult]:
+        """Exact-4 submission under a bounded concurrent-simulation slot."""
+        with self.sim_pool:
+            return self._submit_multi_simulation_impl(
+                expressions, shared_settings,
+                fetch_pnl=fetch_pnl, fetch_yearly_stats=fetch_yearly_stats,
+            )
+
+    def _submit_multi_simulation_impl(        self,
         expressions: list[str],
         shared_settings: SimSettings,
         *,

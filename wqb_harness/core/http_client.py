@@ -243,3 +243,51 @@ class BrainHttp:
                     "Poll timed out after " + str(max_wait_s) + "s: " + str(url)
                 )
             self._sleep(wait)
+
+
+class SimSlotPool:
+    """Bounded semaphore of concurrent simulation slots with shrink-on-limit."""
+
+    def __init__(self, initial: int, minimum: int = 1) -> None:
+        import threading
+        self._min = max(1, int(minimum))
+        self._limit = max(self._min, int(initial))
+        self._cond = threading.Condition()
+        self._active = 0
+
+    @property
+    def limit(self) -> int:
+        with self._cond:
+            return self._limit
+
+    @property
+    def active(self) -> int:
+        with self._cond:
+            return self._active
+
+    def acquire(self, timeout: float | None = None) -> bool:
+        with self._cond:
+            if not self._cond.wait_for(lambda: self._active < self._limit, timeout=timeout):
+                return False
+            self._active += 1
+            return True
+
+    def release(self) -> None:
+        with self._cond:
+            self._active = max(0, self._active - 1)
+            self._cond.notify_all()
+
+    def shrink(self, reason: str = "") -> None:
+        with self._cond:
+            if self._limit > self._min:
+                self._limit -= 1
+                logger.warning("SimSlotPool shrunk to %d: %s", self._limit, reason)
+            self._cond.notify_all()
+
+    def __enter__(self) -> "SimSlotPool":
+        self.acquire()
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.release()
+
