@@ -1,0 +1,245 @@
+"""Robust HTTP client for WQB BRAIN (T02).
+
+Centralises retries, 401 re-authentication, 429 throttling, 5xx backoff,
+network errors and long-poll total timeout so the daemon can run unattended.
+"""
+from __future__ import annotations
+
+import logging
+import random
+import re
+import time
+from dataclasses import dataclass
+from typing import Any, Callable
+
+import requests
+
+from wqb_harness.core.config import PACKAGE_ROOT
+
+logger = logging.getLogger(__name__)
+BRAIN_API_URL = "https://api.worldquantbrain.com"
+
+
+class WQBAuthError(RuntimeError):
+    """Raised when WorldQuant BRAIN authentication fails or is unavailable."""
+
+
+class WQBHttpError(RuntimeError):
+    """Base class for WQB HTTP failures."""
+
+
+class WQBRateLimitError(WQBHttpError):
+    """429 retries exhausted."""
+
+
+class WQBQuotaExceededError(WQBHttpError):
+    """Daily simulation quota exhausted (matched by message markers)."""
+
+
+class WQBConcurrencyLimitError(WQBHttpError):
+    """Concurrent simulation limit reached (matched by message markers)."""
+
+
+class WQBPollTimeoutError(WQBHttpError):
+    """Long-poll exceeded its total wait budget."""
+
+
+@dataclass
+class RetryPolicy:
+    max_attempts: int = 8
+    base_delay: float = 2.0
+    max_delay: float = 120.0
+    connect_timeout: float = 10.0
+    read_timeout: float = 60.0
+
+
+def _scrub_headers(headers: Any) -> dict[str, str]:
+    """Drop sensitive headers before recording."""
+    out: dict[str, str] = {}
+    try:
+        items = headers.items()
+    except AttributeError:
+        return out
+    for key, value in items:
+        if str(key).lower() in {"cookie", "set-cookie", "authorization"}:
+            continue
+        out[str(key)] = str(value)
+    return out
+
+
+def _scrub_text(text: str) -> str:
+    """Replace e-mail addresses with masked form."""
+    return re.sub(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", "***@***", text)
+
+
+class BrainHttp:
+    def __init__(
+        self,
+        session_factory: Callable[[], requests.Session],
+        *,
+        policy: RetryPolicy,
+        cfg: dict[str, Any],
+        sleep_fn: Callable[[float], None] | None = None,
+        recorder: Callable[[dict[str, Any]], None] | None = None,
+        reauth_hook: Callable[[], None] | None = None,
+    ) -> None:
+        self._session_factory = session_factory
+        self._reauth_hook = reauth_hook
+        self.policy = policy
+        self.cfg = cfg
+        self._sleep = sleep_fn or time.sleep
+        self._recorder = recorder
+        self._session: Any = None  # lazily created on first request
+        self._auth_lock = __import__("threading").Lock()
+        http_cfg = cfg.get("http", {})
+        self._quota_markers = list(http_cfg.get(
+            "quota_exceeded_markers", ["SIMULATION_LIMIT", "daily limit", "quota"]
+        ))
+        self._concurrency_markers = list(http_cfg.get(
+            "concurrency_markers", ["CONCURRENT", "concurrent simulation"]
+        ))
+
+    def _url(self, url: str) -> str:
+        return url if str(url).startswith("http") else BRAIN_API_URL.rstrip("/") + "/" + str(url).lstrip("/")
+
+    def _record(self, method: str, url: str, resp: Any) -> None:
+        if self._recorder is None:
+            return
+        try:
+            body = _scrub_text(resp.text or "")[:200_000]
+        except Exception:
+            body = ""
+        self._recorder(
+            {
+                "method": method,
+                "url": url,
+                "status": getattr(resp, "status_code", None),
+                "headers": _scrub_headers(getattr(resp, "headers", {})),
+                "body": body,
+                "ts": time.time(),
+            }
+        )
+
+    def _backoff(self, attempt: int) -> float:
+        delay = min(self.policy.max_delay, self.policy.base_delay * (2 ** attempt))
+        return delay * random.uniform(0.8, 1.2)
+
+    def reauthenticate(self) -> None:
+        """Create a fresh authenticated session (called under _auth_lock)."""
+        if self._reauth_hook is not None:
+            self._reauth_hook()
+        old = self._session
+        self._session = self._session_factory()
+        close = getattr(old, "close", None)
+        if callable(close):
+            try:
+                close()
+            except Exception:  # pragma: no cover - defensive
+                pass
+
+    def request(self, method: str, url: str, **kw: Any) -> Any:
+        full_url = self._url(url)
+        kw.setdefault("timeout", (self.policy.connect_timeout, self.policy.read_timeout))
+        reauth_done = False
+        last_exc: Exception | None = None
+        for attempt in range(self.policy.max_attempts):
+            try:
+                resp = self._dispatch(method.upper(), full_url, **kw)
+            except (requests.ConnectionError, requests.Timeout) as exc:
+                last_exc = exc
+                if attempt + 1 >= self.policy.max_attempts:
+                    raise
+                self._sleep(self._backoff(attempt))
+                continue
+
+            self._record(method.upper(), full_url, resp)
+            status = getattr(resp, "status_code", 0)
+
+            if status == 401:
+                if reauth_done:
+                    raise WQBAuthError("Authentication failed after re-authentication")
+                with self._auth_lock:
+                    if not reauth_done:
+                        self.reauthenticate()
+                        reauth_done = True
+                self._sleep(self._backoff(0))
+                continue
+
+            if status == 429:
+                retry_after = self._retry_after(resp)
+                if attempt + 1 >= self.policy.max_attempts:
+                    raise WQBRateLimitError("Rate limited (429) after retries exhausted")
+                self._sleep(retry_after if retry_after > 0 else self._backoff(attempt))
+                continue
+
+            if status in {500, 502, 503, 504}:
+                last_exc = WQBHttpError("Server error " + str(status))
+                if attempt + 1 >= self.policy.max_attempts:
+                    raise last_exc
+                self._sleep(self._backoff(attempt))
+                continue
+
+            if 400 <= status < 500:
+                text = getattr(resp, "text", "") or ""
+                for marker in self._quota_markers:
+                    if marker.lower() in text.lower():
+                        raise WQBQuotaExceededError("Daily quota exceeded: " + text[:200])
+                for marker in self._concurrency_markers:
+                    if marker.lower() in text.lower():
+                        raise WQBConcurrencyLimitError("Concurrency limit: " + text[:200])
+                raise_for = getattr(resp, "raise_for_status", None)
+                if callable(raise_for):
+                    raise_for()
+                raise WQBHttpError("HTTP " + str(status))
+
+            return resp
+
+        if last_exc is not None:
+            raise last_exc
+        raise WQBHttpError("Request failed: " + method + " " + full_url)
+
+    def _get_session(self) -> Any:
+        if self._session is None:
+            self._session = self._session_factory()
+        return self._session
+
+    def _dispatch(self, method: str, url: str, **kw: Any) -> Any:
+        session = self._get_session()
+        helper = getattr(session, "request", None)
+        if callable(helper):
+            return helper(method, url, **kw)
+        # Fallback for simple fake sessions used in tests.
+        fn = getattr(session, method.lower(), None)
+        if fn is None:
+            raise WQBHttpError("Session has no method " + method)
+        return fn(url, **kw)
+
+    @staticmethod
+    def _retry_after(resp: Any) -> float:
+        try:
+            return float((resp.headers or {}).get("Retry-After", 0) or 0)
+        except (TypeError, ValueError):
+            return 0.0
+
+    def poll(
+        self,
+        url: str,
+        *,
+        max_wait_s: float,
+        done: Callable[[Any], bool],
+    ) -> Any:
+        """GET url repeatedly until done(resp) or total wait budget expires."""
+        elapsed = 0.0
+        while True:
+            resp = self.request("GET", url)
+            if done(resp):
+                return resp
+            wait = self._retry_after(resp)
+            if wait <= 0:
+                wait = 1.0
+            elapsed += wait
+            if elapsed > max_wait_s:
+                raise WQBPollTimeoutError(
+                    "Poll timed out after " + str(max_wait_s) + "s: " + str(url)
+                )
+            self._sleep(wait)

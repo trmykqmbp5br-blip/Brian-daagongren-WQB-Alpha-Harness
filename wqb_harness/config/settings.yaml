@@ -1,5 +1,10 @@
+http:                                  # T02 健壮 HTTP 层
+  quota_exceeded_markers: ["SIMULATION_LIMIT", "daily limit", "quota"]  # 额度用尽报错关键字（T04 真实冒烟后校准）
+  concurrency_markers: ["CONCURRENT", "concurrent simulation"]          # 并发超限报错关键字（T04 校准）
+
 simulation:
   exact_batch_size: 4                  # 强制 exact-4 multi-simulation，严禁降级单跑
+  poll_max_wait_seconds: 1800          # T02 长轮询总超时（秒）；超过抛 WQBPollTimeoutError
   default_language: "FASTEXPR"
   default_pasteurization: "ON"
   default_nan_handling: "OFF"
