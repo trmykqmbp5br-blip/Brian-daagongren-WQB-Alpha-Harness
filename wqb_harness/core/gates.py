@@ -103,6 +103,19 @@ def evaluate_ra_checks(
     return len(failed_checks), failed_checks, diagnostic_warnings
 
 
+def passes_official_checks(checks: list[dict[str, Any]]) -> tuple[bool, list[str]]:
+    """T07: FAIL means blocked; PENDING checks are deferred to later stages."""
+    failed: list[str] = []
+    for chk in checks or []:
+        if not isinstance(chk, dict):
+            continue
+        name = str(chk.get("name") or "").strip().upper()
+        result = str(chk.get("result") or "").strip().upper()
+        if name and result == "FAIL":
+            failed.append(name)
+    return (not failed), failed
+
+
 def check_step1_funnel(
     batch_results: list[SimResult],
     cfg: dict[str, Any] | None = None,

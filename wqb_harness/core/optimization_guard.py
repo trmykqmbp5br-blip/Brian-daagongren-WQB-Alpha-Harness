@@ -149,11 +149,19 @@ def passes_stage_b_finetune_gate(
     *,
     min_sharpe: float = 1.40,
     min_fitness: float = 0.90,
+    cfg: dict[str, Any] | None = None,
 ) -> bool:
-    """Return True iff the parent alpha already qualifies for Stage B parameter fine-tuning."""
+    """Return True iff the parent qualifies for Stage B parameter fine-tuning.
+
+    T07: thresholds fall back to official LOW_SHARPE/LOW_FITNESS limits when a config
+    is supplied, multiplied by the configured factors (default 1.0).
+    """
     if parent_sharpe is None or parent_fitness is None:
         return False
-    return float(parent_sharpe) > min_sharpe and float(parent_fitness) > min_fitness
+    guard_cfg = (cfg or {}).get("optimization_guard", {})
+    mult_sharpe = float(guard_cfg.get("stage_a_sharpe_mult", 1.0))
+    mult_fitness = float(guard_cfg.get("stage_a_fitness_mult", 1.0))
+    return float(parent_sharpe) > min_sharpe * mult_sharpe and float(parent_fitness) > min_fitness * mult_fitness
 
 
 def check_candidate_optimization_guard(
@@ -210,7 +218,7 @@ def check_candidate_optimization_guard(
                 f"Core field freeze violated: child retained none of parent core fields {sorted(parent_fields)}"
             )
 
-        if not passes_stage_b_finetune_gate(parent_sharpe, parent_fitness):
+        if not passes_stage_b_finetune_gate(parent_sharpe, parent_fitness, cfg=full_cfg):
             if is_pure_parameter_finetune(parent_expr, child_expr):
                 errors.append(
                     "Stage A forbids pure parameter fine-tuning when parent has not reached "
