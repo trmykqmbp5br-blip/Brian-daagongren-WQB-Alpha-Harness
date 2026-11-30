@@ -124,6 +124,22 @@ def get_datafields(
     return results
 
 
+def get_datasets(
+    http: BrainHttp,
+    *,
+    instrument_type: str = "EQUITY",
+    region: str = "USA",
+    delay: int = 1,
+    universe: str = "TOP3000",
+) -> list[dict[str, Any]]:
+    """Fetch real dataset catalogue from the platform /data-sets endpoint."""
+    params = {"instrumentType": instrument_type, "region": region.upper(),
+              "delay": int(delay), "universe": universe.upper()}
+    resp = http.request("GET", API + "/data-sets", params=params)
+    payload = resp.json() or {}
+    return list(payload.get("results") or [])
+
+
 def get_operators(http: BrainHttp) -> list[dict[str, Any]]:
     raw = http.request("GET", API + "/operators").json()
     if isinstance(raw, list):
@@ -136,5 +152,5 @@ def get_operators(http: BrainHttp) -> list[dict[str, Any]]:
 __all__ = [
     "start_simulation", "multisimulation_progress", "get_simulation_result_json",
     "get_alpha_pnl", "get_alpha_yearly_stats", "get_prod_corr",
-    "set_alpha_properties", "get_datafields", "get_operators",
+    "set_alpha_properties", "get_datafields", "get_operators", "get_datasets",
 ]

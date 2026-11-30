@@ -259,14 +259,17 @@ function runPrepareAudit() {
   runCliJob("prepare-audit", { skip_prod_corr });
 }
 
-async function checkAuth() {
+async function checkAuth(opts = {}) {
+  const { silent = false } = opts;
   try {
     const sc = getScope();
     const res = await apiPost("/api/auth", { region: sc.region, sync_os: true });
-    alert(res.auth.message);
+    if (!silent) alert(res.auth.message);
     await refreshAll();
+    return res;
   } catch (err) {
-    alert(`鉴权失败: ${err.message}`);
+    if (!silent) alert(`鉴权失败: ${err.message}`);
+    return null;
   }
 }
 
@@ -451,7 +454,8 @@ function startShortPolling() {
 
 async function loadDatasets() {
   try {
-    const data = await apiGet("/api/datasets");
+    const sc = getScope();
+    const data = await apiGet(`/api/datasets?region=${encodeURIComponent(sc.region)}&delay=${sc.delay}&universe=${encodeURIComponent(sc.universe)}`);
     const sel = document.getElementById("scopeDataset");
     if (!sel || !data.items) return;
     const current = sel.value || "fundamental6";
@@ -463,7 +467,7 @@ async function loadDatasets() {
 window.addEventListener("DOMContentLoaded", async () => {
   await loadDatasets();
   await refreshAll();
-  await checkAuth();  // auto-connect using configured credentials; no manual click needed
+  await checkAuth({ silent: true });  // auto-connect with configured credentials; no popup on failure
 });
 
 

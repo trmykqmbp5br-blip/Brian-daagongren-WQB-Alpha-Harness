@@ -202,18 +202,25 @@ class HarnessAppContext:
     def kb(self) -> KBStore:
         return KBStore(kb_dir=self.kb_dir, config=self.cfg)
 
-    def _available_datasets(self) -> list[dict[str, str]]:
-        """Dataset IDs available in config + cached datafields (for the Web dropdown)."""
+    def _available_datasets(self, region: str = "USA", delay: int = 1, universe: str = "TOP3000") -> list[dict[str, str]]:
+        """Dataset IDs from the platform /data-sets endpoint; config targets as fallback."""
         ids: list[str] = []
-        for target in self.cfg.get("radar", {}).get("candidate_targets", []) + self.cfg.get("daemon", {}).get("default_targets", []):
-            parts = str(target).strip().split("/")
-            if len(parts) >= 4 and parts[3] and parts[3] not in ids:
-                ids.append(parts[3])
-        for d in ("fundamental6", "price_volume", "analyst4", "sentiment2"):
-            if d not in ids:
-                ids.append(d)
+        try:
+            from wqb_harness.core.brain_api import get_datasets
+            adapter = self.adapter_for(dry_run=False)
+            if self.auth_status.get("connected"):
+                for row in get_datasets(adapter.http, region=region, delay=delay, universe=universe):
+                    did = str(row.get("id") or "").strip()
+                    if did and did not in ids:
+                        ids.append(did)
+        except Exception as exc:
+            logger.warning("[Web] dataset catalogue fetch failed: %s", exc)
+        if not ids:
+            for target in self.cfg.get("radar", {}).get("candidate_targets", []) + self.cfg.get("daemon", {}).get("default_targets", []):
+                parts = str(target).strip().split("/")
+                if len(parts) >= 4 and parts[3] and parts[3] not in ids:
+                    ids.append(parts[3])
         return [{"id": d, "label": d} for d in ids]
-
     def _quota_status(self) -> dict[str, Any]:
         from wqb_harness.core.quota import QuotaGuard
         guard = QuotaGuard(self.storage_for(dry_run=True), self.cfg)
@@ -426,7 +433,10 @@ def make_handler(ctx: HarnessAppContext) -> type[BaseHTTPRequestHandler]:
                     return
 
                 if path == "/api/datasets":
-                    self._send_json({"items": ctx._available_datasets()})
+                    reg = (qs.get("region") or ["USA"])[0]
+                    delay = int((qs.get("delay") or ["1"])[0])
+                    univ = (qs.get("universe") or ["TOP3000"])[0]
+                    self._send_json({"items": ctx._available_datasets(reg, delay, univ)})
                     return
 
                 if path == "/api/metrics":
@@ -696,7 +706,6 @@ def make_handler(ctx: HarnessAppContext) -> type[BaseHTTPRequestHandler]:
                             storage.update_alpha_audit_result(alpha_id=aid, status=decision)
                             storage.record_review_decision(aid, decision, reason or None)
                             if decision == "REJECTED_BY_USER" and reason:
-                                from datetime import datetime
                                 month = datetime.now().strftime("%Y-%m")
                                 rej_dir = ctx.kb_dir / "memory" / "rejections"
                                 rej_dir.mkdir(parents=True, exist_ok=True)
