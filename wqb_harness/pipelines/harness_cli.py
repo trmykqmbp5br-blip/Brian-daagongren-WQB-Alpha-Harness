@@ -860,6 +860,7 @@ def _build_parser(default_max_sims: int) -> argparse.ArgumentParser:
     common.add_argument("--reports-dir", type=str, default=None, help="Override reports dir")
     common.add_argument("--kb-dir", type=str, default=None, help="Override Layer 1 kb dir")
     common.add_argument("--dry-run", action="store_true", help="Offline dry-run (0 WQB quota, isolated DB)")
+    common.add_argument("--replay", action="store_true", help="T19: replay mode from a copied production DB (implies --dry-run)")
     common.add_argument("--allow-interactive-persona", action="store_true")
 
     parser = argparse.ArgumentParser(
@@ -993,6 +994,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     default_max_sims = int(cfg.get("phase2", {}).get("default_max_sims", 16))
     parser = _build_parser(default_max_sims)
     args = parser.parse_args(argv)
+    if args.replay:
+        args.dry_run = True
 
     if args.config:
         cfg = load_settings(args.config)
