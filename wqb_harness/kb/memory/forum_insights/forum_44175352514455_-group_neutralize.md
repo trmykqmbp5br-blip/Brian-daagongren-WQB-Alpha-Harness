@@ -42,7 +42,60 @@ Self Correlation (SC)
 base = ts_rank(close, 20)
 
 # 关键：先去行业再 rank
-signal = rank(group_neutralize(base, ind
+signal = rank(group_neutralize(base, industry))
+
+# 其余标准化
+signal = ts_zscore(signal, 252)
+signal = ts_decay_linear(signal, 10)`
+
+把
+`group_neutralize`
+放在最外层
+`rank`
+之前，哪怕只这一层调整，往往就能把 PC 从 0.75+ 压到 0.66-0.68 区间，同时不损 Sharpe、甚至提升两年窗。
+
+实操建议
+
+在现有表达式里找到最后一个
+`rank`
+/
+`ts_rank`
+/
+`group_rank`
+；
+
+把它外层包一层
+`group_neutralize(..., industry)`
+（或
+`sector`
+/
+`subindustry`
+）；
+
+保持其余设置（delay=1, decay=0, neutralization=NONE, truncation=0.08）不变，直接回测对比；
+
+若 PC 仍超线，尝试把中性化组别改为
+`subindustry`
+或叠加
+`group_neutralize(..., market)`
+做二次去均值。
+
+避坑提醒
+
+不要在 rank 之后再做 group_neutralize
+——那是“买了已经不需要的保险”，相关性反而会升；
+
+若表达式里有多层 rank，只需把
+最外层
+那层前置即可，内层保持不动；
+
+配合
+`truncation=0.08`
+与
+`decay=6-12`
+组合测，通常能同时把 Turnover 控在 20%-40% 区间。
+
+希望这条“把刀往前挪一层”的经验能帮各位在 PC 关口少走弯路。欢迎在评论区交流你的实测数据！
 - [code_template] `ts_rank(close, 20)`
 - [code_template] `rank(group_neutralize(base, industry))`
 - [code_template] `ts_zscore(signal, 252)`

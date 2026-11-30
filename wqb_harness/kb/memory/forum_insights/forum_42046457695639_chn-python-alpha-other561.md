@@ -32,7 +32,8 @@ Power 3.0 vs 2.5 vs 3.5 — 3.0最优
 ：
 1. 论坛常见的 signal*(1+rank(reversal)) 模板对bs_ratio不适用 — 从+1.32降到-0.63
 2. other715 (Snapshot Grouping/行业分类) 在Python Alpha里全部FAIL
-3. other561的其他字段 (first_buy, total_active, avg_tr
+3. other561的其他字段 (first_buy, total_active, avg_trade) 独立信号都很弱
+结论：CHN Python Alpha中，other类数据集只有buy/sell ratio能产出可提交alpha，参数选择比信号构造更重要。
 - [code_template] `rank(reversal))`
 
 ## Relations

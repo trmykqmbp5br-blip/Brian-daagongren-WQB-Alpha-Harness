@@ -46,7 +46,26 @@ PEAD（盈余公告后价格漂移）在分析师修正维度上的翻版
 
 三个决策背后其实是对"数据语义"的判断：
 
-向量怎么塌缩成标量
+向量怎么塌缩成标量，要服从字段本身的语义
+——"排名类输出"用均值，而不是 max/min/any；
+
+字段已经"长得很干净"时，不要再叠清洗
+——百分位字段直接 rank 即可，多一层 winsorize/quantile 大多是重复劳动；
+
+辅助腿的权重本身就是一种先验
+——加速度信息有价值但噪声大，减半权重是"结构上承认它次要与主信号"。
+
+这条因子的数据翻译成本几乎全部花在"类型处理 + 权重结构"上，而不是清洗——字段本身是模型输出（百分位/排名空间），天然对齐、天然耐极值。
+
+三、实现方式：一种可复用的三层结构
+
+完整结构可以抽象成下面这个
+模板
+（字段名用占位符，避免任何具体依赖）：
+
+`group_neutralize( rank(<revision_aggregation>)            # 主信号：分析师修正类字段的聚合排名 + rank(<short_momentum>)                  # 动量水平 + rank(ts_zscore(<short_momentum>, <W>)) / <w>,   # 动量加速度（半权） bucket(rank(<long_momentum>), range=<buckets>))   # 长期动量分桶，桶内中性化`
+
+结构的三层用意：
 - [code_template] `group_neutralize( rank(<revision_aggregation>) # 主信号：分析师修正类字段的聚合排名 + rank(<short_momentum>)`
 - [code_template] `rank(ts_zscore(<short_momentum>, <W>)) / <w>, # 动量加速度（半权） bucket(rank(<long_momentum>), range=<buckets>))`
 

@@ -37,7 +37,48 @@ PROD_CORRELATION 0.758~0.934
 
 数据集：
 `dl_riskfree_returns`
-（ASI/D1/MI
+（ASI/D1/MINVOL1M），纯风险中性收益基准源。
+
+主核字段
+：
+`probability_label3_4quantile_60day_ohlcv`
+（未来收益 3/4 分位标签，60 天窗口）——winsorize(std=3) 后 ts_zscore 20 天，按 subindustry 分组中性化；
+
+稀释腿字段
+：
+`quantile_label_2bucket_5day_ohlcv_2`
+（2-bucket 标签，
+5 天窗口
+）、
+`quantile_label_1bucket_5day_ohlcv_2`
+、
+`quantile_label_2bucket_20day_ohlcv`
+、
+`2bucket_60day`
+等（对照实验用）；
+
+形态选择
+：腿一律
+`winsorize(std=3) → ts_zscore(20) → group_zscore(market)`
+（zscore 形态）；对照 rank 形态（
+`ts_rank(ts_backfill, 20)`
+）；
+
+组合方式
+：主核转 group_zscore(subindustry) 后与腿相加，外层再
+`group_neutralize(densify(subindustry))`
+收口。
+
+三、实现方式与迭代
+
+成功表达式（提交版）：
+
+`group_neutralize((
+group_zscore(ts_zscore(winsorize(probability_label3_4quantile_60day_ohlcv,std=3),20), densify(subindustry))
++ group_zscore(ts_zscore(winsorize(quantile_label_2bucket_5day_ohlcv_2,std=3),20), densify(market))
+), densify(subindustry))`
+
+但这条路是试错试出来的，前三轮全失败：
 - [code_template] `winsorize(std=3)`
 - [code_template] `winsorize(std=3) → ts_zscore(20) → group_zscore(market)`
 - [code_template] `ts_rank(ts_backfill, 20)`

@@ -25,7 +25,29 @@ SJ65808
 
 这里让Gemini生成了个官方例子的简易说明版：vector_neut(open,close)
 
-那么，vector_neut如何帮我们省下一个操作符，来等价{data} - group_mean({data},1,
+那么，vector_neut如何帮我们省下一个操作符，来等价{data} - group_mean({data},1,market)呢？
+
+答案就是 vector_neut(x,1)
+
+vector_neut(x,1)和 x - group_mean(x,1,market)是完全等价的
+
+这里同样让Gemini为我们生成一下大致的计算过程
+
+同样的，我们可以在Brain中计算来验证一下：
+
+可以看到vector_neut(close,1)和close-group_mean(close,1,market)计算结果完全等价
+
+看到这里，你也就又学会了一种省下一个操作符的方法！
+
+2026.01.09更新
+
+今天更新了Genius权限，拿到了
+group_vector_neut
+这个操作符的权限，刚好可以顺便更新一下帖子
+
+可以看到，group_vector_neut(close,1,sector)和 close - group_mean(close,1,sector)也是完全等价的
+
+这样就可以做到group在非mark
 - [code_template] `group_mean({data},1,market)`
 - [code_template] `vector_neut(open,close)`
 - [code_template] `vector_neut(x,1)`

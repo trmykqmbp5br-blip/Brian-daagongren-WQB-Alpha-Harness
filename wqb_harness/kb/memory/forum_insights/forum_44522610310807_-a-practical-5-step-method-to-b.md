@@ -26,7 +26,33 @@ For example:
 — measures relative standing across stocks.
 
 `ts_rank(x, 252)`
-— measures the current value against its historical rang
+— measures the current value against its historical range.
+
+`ts_delta(x, 20)`
+— captures the change over 20 periods.
+
+`group_rank(x, industry)`
+— compares stocks within their industry.
+
+Each transformation tests a different hypothesis. Avoid assuming that one is automatically superior.
+
+Step 3: Combine Complementary Signals
+
+Try combining different information sources rather than duplicating the same signal.
+
+Example:
+
+`add(group_rank(fundamental_signal, industry), ts_rank(momentum_signal, 252))`
+
+This combines industry-relative fundamentals with historical momentum. Test whether both components contribute value and whether their scales and directions are appropriate.
+
+Step 4: Optimize With Evidence, Not Guesswork
+
+Evaluate Sharpe, Fitness, turnover, drawdown, and sub-universe performance. Change one meaningful element at a time so you can identify what actually improves the results.
+
+Step 5: Test Robustness and Uniqueness
+
+Check performance across different periods and relevant universes. Examine self-correlation and correlation with
 - [code_template] `ts_rank(x, 252)`
 - [code_template] `ts_delta(x, 20)`
 - [code_template] `group_rank(x, industry)`

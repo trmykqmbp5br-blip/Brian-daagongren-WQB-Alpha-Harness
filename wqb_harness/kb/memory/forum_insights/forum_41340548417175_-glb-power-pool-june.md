@@ -52,7 +52,43 @@ GLB 我这边会轮换
 `LOW_GLB_AMER / EMEA / APAC_SHARPE`
 经常比总 Sharpe 更早卡人。
 
-3. Neutralization 优先 COUNT
+3. Neutralization 优先 COUNTRY / SLOW_AND_FAST
+
+analyst、fundamental 类 dataset 我优先试
+`COUNTRY`
+和
+`SLOW_AND_FAST`
+；earnings 类有时
+`SUBINDUSTRY`
+也能出信号，但要看具体字段覆盖率。model 类（如
+`mdl238`
+）
+`SECTOR`
+中性化有时 turnover 会飙得很高，要配合 decay 和 truncation 一起看。
+
+4. 提交前必看 MATCHES_THEMES
+
+平台 checks 里会出现
+`MATCHES_THEMES`
+，主题名应为
+GLB/D1 Dataset Power Pool June`26
+。我这边有些 alpha 同时命中
+`GLB High Turnover Theme`
+，注意别和另一个高换手主题搞混设置。
+
+5. 批量节奏
+
+主题 dataset 多、单 dataset 字段也多，建议：
+
+按 dataset 大类分批（analyst / fundamental / model / pv …），每批控制并发，避免 simulation 队列堵死；
+
+每轮结束留间隔再发下一批（我本地脚本默认几分钟级 gap）；
+
+先筛
+`MATCHES_THEMES + 区域 Sharpe`
+，再花时间做二阶，避免在无效底子上浪费 slot。
+
+大家 GLB 主题这边有什么好用的 dataset 组合或中性化套路？尤其是 EMEA 区域 Sharpe 比较难的情况，欢迎交流。
 - [code_template] `group_rank(..., country)`
 
 ## Relations

@@ -38,7 +38,18 @@ ts_decay_linear 替代 ts_mean
 
 5.
 trade_when(condition, signal, -1)
-：只在条件触发时更
+：只在条件触发时更新仓位，事件驱动数据（财报、评级变动）的神器。但用错条件会让信号长时间"躺平"。
+
+6.
+rank() 截面标准化
+：对原始信号做 rank 后再用，能降低尾部股票的频繁换手。但 rank 会丢失幅度信息，对依赖极端值的信号不友好。
+
+一个原则
+
+每做一步，同时观察 Turnover 和 Sharpe 两个指标。如果 Turnover 降了 5% 但 Sharpe 掉了 0.2，说明这一步的代价太高，回退。
+降 Turnover 的目标是"降得巧"，不是"降得多"。
+
+你们平时降 Turnover 第一招用什么？欢迎分享。
 - [code_template] `hump(signal, 0.01)`
 - [code_template] `ts_rank(x, 250) 比 ts_rank(x, 20)`
 - [code_template] `trade_when(condition, signal, -1)`

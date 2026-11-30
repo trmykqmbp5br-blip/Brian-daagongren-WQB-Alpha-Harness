@@ -51,7 +51,69 @@ rank(fnd17_rhsfcfmtt / fnd17_spvbq),
 
 我最开始也测试过其他比较标准的 FCF profitability 表达。
 
-例如，把 Book
+例如，把 Book Equity 换成 Total Capital 或 Total Assets 后，样本内指标还能继续提高：
+
+构造
+
+Sharpe
+
+Prod Corr
+
+TTM FCF / Book
+
+2.41 左右
+
+0.7981
+
+TTM FCF / Total Capital
+
+2.55
+
+0.8518
+
+TTM FCF / Assets
+
+2.63
+
+0.8882
+
+也就是说，越接近标准的 cash profitability 表达，Sharpe 虽然更高，Prod Correlation 也更高。
+
+因此我重新回到
+`FCF / Book`
+本身。
+
+1.2 负账面权益让我重新检查这个比率的定义
+
+`FCF / Book Equity`
+有一个比较明显但很容易直接略过的问题：Book Equity 可以是负数。
+
+当 Book Equity 为正时：
+
+`FCF / Book Equity`
+
+可以理解成每单位普通股账面资本对应的自由现金流。
+
+但如果 Book Equity 为负，同一个除法虽然数学上仍然成立，经济解释已经发生变化。
+
+所以我先单独测试正账面权益：
+
+`signed_power(
+rank(
+if_else(
+fnd17_spvbq > 0,
+fnd17_rhsfcfmtt / fnd17_spvbq,
+nan
+)
+),
+1.5
+)`
+
+结果：
+
+指标
+
+Positive Book only
 - [code_template] `rank(fnd17_rhsfcfmtt / fnd17_spvbq)`
 
 ## Relations

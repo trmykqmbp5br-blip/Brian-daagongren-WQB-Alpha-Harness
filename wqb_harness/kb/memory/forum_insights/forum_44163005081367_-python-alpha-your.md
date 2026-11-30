@@ -49,7 +49,40 @@ Python Alpha 实战踩坑与经验总结：从「秒 FAIL」「跑超时」到�
 上，三条腿各一个
 
 4 条回测全部被掐
-，t+5416s / 5418s / 542
+，t+5416s / 5418s / 5424s / 5454s，报错固定是
+`Your simulation has been running too long. If you are running simulations in batch, consider to reduce number of concurrent simulations or input data.`
+
+案例二
+
+两段嵌套
+`ts_zscore(ts_backfill(…))`
+，最外层
+`group_backfill(…, 250)`
+作用在
+已算好的信号
+上
+
+顺利跑完
+，784s（冷启动版）、1829s（预热版）
+
+平台会在
+5400s 上下
+掐断跑太久的仿真：本次被掐的 4 条分别停在 t+5416s / 5418s / 5424s / 5454s，
+而
+另一条在 t+5423s 刚好跑完
+。也就是说 90 分钟附近是一道"差之毫厘"的死亡区——相差几秒就是完赛与出局之别，
+没有余量
+更刺眼的是：同一个表达式，
+FASTEXPR 版 103–230 秒就出结果
+，Python 版要 784–1830 秒，
+慢 3–18 倍
+
+2. 先做算术，再改代码
+
+Python Alpha 的函数是
+逐日被调用
+的：
+`data.<field>`
 - [code_template] `group_backfill(…, 504)`
 - [code_template] `ts_zscore(ts_backfill(…))`
 - [code_template] `group_backfill(…, 250)`

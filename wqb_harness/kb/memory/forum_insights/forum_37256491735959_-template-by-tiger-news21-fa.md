@@ -1,0 +1,63 @@
+---
+title: "【Template by Tiger】 关于news21中的fast_d1的一个思路"
+type: forum_insight
+permalink: memory/forum_insights/forum_37256491735959_-template-by-tiger-news21-fa
+item_id: 37256491735959
+votes: 0
+tags: [forum, general]
+---
+
+# 【Template by Tiger】 关于news21中的fast_d1的一个思路
+
+## Observations
+- [summary] 话不多说，直接上模版：
+
+group_rank(winsorize(ts_backfill(news21_a/news21_b,252),std=4),gr)
+
+表现还不错，出货也可以，pc在USA还能低于0.7也实属难得
+
+news21的fast_d1字段如下，全在这了：
+
+event_end_date_is_estimated_fast_d1
+event_end_date_type_fast_d1
+event_end_time_fast_d1
+event_fiscal_year_fast_d1
+event_quarter_label_fast_d1
+event_start_date_is_estimated_fast_d1
+event_start_date_type_fast_d1
+event_start_time_2_fast_d1
+info10_event_type_code_simple_fast_d1
+info10_expiration_date_simple_fast_d1
+info10_expiration_time_simple_fast_d1
+info10_last_update_date_simple_fast_d1
+info10_last_update_time_simple_fast_d1
+info10_negative_sentiment_score_simple_fast_d1
+info10_negative_word_count_simple_fast_d1
+info10_positive_sentiment_score_simple_fast_d1
+info10_positive_word_count_simple_fast_d1
+info10_start_date_simple_fast_d1
+info10_start_time_simple_fast_d1
+info10_tone_score_simple_fast_d1
+info10_version_label_simple_fast_d1
+last_event_timestamp_info10_simple_fast_d1
+last_event_timestamp_streetevents2_fast_d1
+nws21_abz4s2_eventtype_fast_d1
+nws21_abz4s2_neg_freq_fast_d1
+nws21_abz4s2_neg_sc_fast_d1
+nws21_abz4s2_pos_freq_fast_d1
+nws21_abz4s2_pos_sc_fast_d1
+nws21_abz4s2_tone_sc_fast_d1
+nws21_abz4s2_version_fast_d1
+nws21_participants_fast_d1
+nws21_qa_count_fast_d1
+streetevents2_expiration_date_fast_d1
+streetevents2_expiration_time_fast_d1
+streetevents2_last_update_date_fast_d1
+streetevents2_last_update_time_fast_d1
+streetevents2_start_date_fast_d1
+streetevents2_start_time_fast_d1
+- [code_template] `group_rank(winsorize(ts_backfill(news21_a/news21_b,252),std=4),gr)`
+
+## Relations
+- informs [[MASTER_DECISION_TREE]]
+- relates_to [[GENERAL]]

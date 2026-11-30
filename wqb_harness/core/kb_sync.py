@@ -317,6 +317,7 @@ class KBSyncManager:
     def import_sqlite_file(self, path: Path) -> int:
         """Best-effort importer for ``wqb_cli`` or arbitrary forum SQLite databases."""
         imported = 0
+        batch: list[tuple[Any, ...]] = []
         with sqlite3.connect(str(path)) as conn:
             conn.row_factory = sqlite3.Row
             tables = [
@@ -324,6 +325,10 @@ class KBSyncManager:
                 for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
             ]
             for tbl in tables:
+                # forum_comments are not standalone docs: they share topic_id and would
+                # overwrite the topic entry. Topic content + votes carry the signal.
+                if tbl in {"forum_comments"} or tbl.endswith("_fts") or "_fts_" in tbl:
+                    continue
                 cols = {r[1].lower() for r in conn.execute(f"PRAGMA table_info({tbl})").fetchall()}
                 if not (cols & {"title", "subject", "body", "content", "qa_summary", "post_content", "comment_content"}):
                     continue
@@ -340,21 +345,28 @@ class KBSyncManager:
                         d.get("vote_count") or d.get("votes") or d.get("vote_num") or 0
                     )
                     comment_count = int(d.get("comment_count") or d.get("comment_num") or 0 or 0)
-                    self.kb_store.upsert_community_item(
-                        item_id=iid,
-                        source_type=f"sqlite:{tbl}",
-                        title=title,
-                        symptom_tags=str(d.get("symptom_tags") or ""),
-                        keywords=str(d.get("keywords") or ""),
-                        qa_summary=body[:2000],
-                        code_templates=str(d.get("code_templates") or ""),
-                        vote_count=vote_count,
-                        comment_count=comment_count,
-                        post_date=str(d.get("post_date") or d.get("created_at") or ""),
-                        raw_url=str(d.get("raw_url") or d.get("url") or ""),
-                        is_cleaned=int(d.get("is_cleaned") or 0),
-                    )
+                    batch.append((
+                        iid, f"sqlite:{tbl}", title,
+                        str(d.get("symptom_tags") or ""), str(d.get("keywords") or ""),
+                        body[:2000], str(d.get("code_templates") or ""),
+                        vote_count, comment_count,
+                        str(d.get("post_date") or d.get("created_at") or ""),
+                        str(d.get("raw_url") or d.get("url") or ""),
+                        int(d.get("is_cleaned") or 0),
+                    ))
                     imported += 1
+        # Batch write with a single connection (per-row connections are very slow).
+        if batch:
+            with self.kb_store._connect_fts() as dest:
+                dest.executemany(
+                    "INSERT INTO community_items (item_id, source_type, title, symptom_tags, keywords, "
+                    "qa_summary, code_templates, vote_count, comment_count, post_date, raw_url, is_cleaned, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP) "
+                    "ON CONFLICT(item_id) DO UPDATE SET title=excluded.title, qa_summary=excluded.qa_summary, "
+                    "code_templates=excluded.code_templates, vote_count=excluded.vote_count, "
+                    "comment_count=excluded.comment_count, updated_at=CURRENT_TIMESTAMP",
+                    batch,
+                )
         return imported
 
     # ------------------------------------------------------------------

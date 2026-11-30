@@ -54,7 +54,23 @@ Double Neutralization（双重中性化）
 提高 Alpha 的稳定性：
 
 Country Neutralization（国家中性化）：
-通过相对于各个国家的
+通过相对于各个国家的均值进行中性化，降低国家层面的系统性风险。
+
+Sector/Industry Neutralization（行业/产业中性化）：
+在国家中性化的基础上，进一步消除 Sector 或 Industry 因素带来的影响。
+
+例如：
+`new_group = group_cartesian_product(country, industry)`
+
+可以从
+TOP3000
+或
+MINVOL1M
+Universe 中选择合适的 Component Alphas，并在
+GLB TOPDIV3000
+Universe 下将它们组合成
+SuperAlphas
+，以进一步提升整体表现。
 - [code_template] `group_cartesian_product(country, industry)`
 
 ## Relations

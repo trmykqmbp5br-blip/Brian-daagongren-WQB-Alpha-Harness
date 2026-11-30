@@ -45,7 +45,55 @@ tags: [forum, concentrated_weight, self_correlation]
 | neutralization | `NONE` |
 | truncation | `0.0` |
 | nanHandling | `OFF` |
-| langua
+| language | `FASTEXPR` |
+
+该因子的经济逻辑：用 SmartEstimate 未来 12 个月盈利收益率刻画 Value；先在行业内部回填缺失，再转换为个股自身过去 252 日的历史估值分位，最后在 `industry × country` 联合分组中消除国家与行业暴露。
+
+---
+
+## 2. wqb_cli 在体系中的职责
+
+`wqb_cli` 是连接本地研究框架与 WorldQuant BRAIN API 的执行层，主要负责：
+
+1. 认证与账户状态检查；
+2. 数据集、字段、算子元数据读取；
+3. Alpha 与 simulation 的只读查询；
+4. 模板、结果、年度表现与相关性报告生成；
+5. Durable SQLite simulation 的队列、checkpoint、导出与报告；
+6. Alpha 提交前检查。
+
+常用命令：
+
+`wqb quick whoami`\
+`wqb data datasets`\
+`wqb data fields`\
+`wqb data operators`\
+`wqb quick alpha-report <alpha_id>`\
+`wqb alpha get <alpha_id>`\
+`wqb alpha check <alpha_id>`
+
+认证信息、字段查询与报告统一保存在本地目录：
+
+`{项目根目录}\arc_ra_data\{ALPHA_ID}\parent.json`\
+`{项目根目录}\arc_ra_data\{ALPHA_ID}\children\`
+
+这样一来，研究结论不依赖聊天上下文，后续人员可以从 JSON、SQLite、Markdown 和日志重建全过程。
+
+---
+
+## 3. 5-Agent Skill 的分工
+
+本地 5-Agent 框架位于 `{项目根目录}\agent_framework`。
+
+### 3.1 brain-alpha-orchestrator
+
+负责：
+
+- 定义研究目标；
+- 决定使用 Regular smoke、ARC RA 或 repair run；
+- 管理 simulation 授权与提交边界；
+- 维护 run manifest 与事件账本；
+- 确认不同 shard/checkpoint 互不
 - [code_template] `group_cartesian_product(industry, country)`
 
 ## Relations

@@ -35,7 +35,27 @@ A small decay such as
 
 `ts_decay_linear(signal,5)`
 
-smooths rapid chan
+smooths rapid changes.
+
+Decay must be an integer ≥ 0, and more is not always better.
+
+Step 4: Decay liquid and illiquid stocks separately.
+
+Liquid names can take faster decay and illiquid names slower:
+
+`ts_decay_linear(signal,5)*rank(volume*close) + ts_decay_linear(signal,10)*(1-rank(volume*close))`
+
+Step 5: Add a slow fundamental anchor.
+
+If Fitness is low because returns are weak, blend in a slow-moving fundamental signal with a small weight.
+
+Step 6: Smooth the inputs.
+
+Backfill NaN gaps so values don’t flicker in and out.
+
+Gate your trades, decay thoughtfully, and anchor with slow data.
+
+Let us try this Quants.
 - [code_template] `trade_when(volume > adv20, signal, -1)`
 - [code_template] `ts_decay_linear(signal,5)`
 - [code_template] `ts_decay_linear(signal,5)*rank(volume*close) + ts_decay_linear(signal,10)*(1-rank(volume*close))`

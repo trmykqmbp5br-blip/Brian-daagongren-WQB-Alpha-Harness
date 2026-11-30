@@ -39,7 +39,52 @@ tags: [forum, high_turnover, low_fitness, low_sharpe, low_margin]
 
 初版很朴素，sector 内 z-score：
 
-`group_zscore(rank(est_12m_gps_raised_1wk) + rank(est_12m_gps_raisednum_4wks)
+`group_zscore(rank(est_12m_gps_raised_1wk) + rank(est_12m_gps_raisednum_4wks), sector)`
+
+DEU/TOP500/D1，MARKET 中性，S=1.70/F=1.38/TO=14%，零 FAIL，能用。
+
+但我想多抠点 margin。让 AI 把没用过的算子列出来挨个试，撞上一个反直觉的：
+`group_scale`
+（组内 min-max）比
+`group_zscore`
+更好：
+
+`group_scale(rank(est_12m_gps_raised_1wk) + rank(est_12m_gps_raisednum_4wks), sector) + MARKET`
+
+Sharpe 差不多，但 Fitness 涨、换手降、margin 涨。为啥？组内 min-max 把"组内相对差"拉满，极端票权重还被压住，换手自然低。
+
+反直觉点：另一条 ASI 线上我用
+`ts_scale`
+（时序 min-max）反而烂了——
+min-max 好不好，看它作用在截面还是时序
+。decay 我也扫了 0/2/3，纯调 decay 没用（TO 降了但收益降更快，F 反降），所以终版 decay=0。
+
+四、潜在抽象的模板
+
+往上抽一层，这是个能复用的模板：
+
+组内相对强度 = 组内归一( rank(A) + rank(B), 分组维度 ) + 全局中性化
+
+信号 A/B：任意有方向的字段，不限于分析师
+
+分组维度：sector / industry（我验过 sector 更好）
+
+组内归一：截面层用
+`group_scale`
+，别用
+`group_zscore`
+
+要不要"短期 + 中期"双腿
+
+不是空说，有交叉验证。另一条 DEU 运营效率因子，同构思路——"水平 + 自身变化量双腿"：
+
+`ts_mean( rank(operating_efficiency_component_raw_score) + rank(ts_delta(operating_efficiency_component_raw_score, 36)), 2 ) + MARKET`
+
+S=1.73/F=1.58/TO=9.91%，零 FAIL，权重集中也过。两条因子说明：
+别裸排名，做组内相对 + 双腿互补
+，在 DEU 至少两次成立。
+
+换市场呢？我把这模板挪到 ASI
 - [code_template] `group_zscore(rank(est_12m_gps_raised_1wk) + rank(est_12m_gps_raisednum_4wks), sector)`
 - [code_template] `group_scale(rank(est_12m_gps_raised_1wk) + rank(est_12m_gps_raisednum_4wks), sector)`
 - [code_template] `rank(A) + rank(B), 分组维度 )`

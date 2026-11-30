@@ -26,7 +26,14 @@ or
 
 Decay liquid and illiquid parts separately, using
 `rank(volume*close)`
-or cap as a liquidit
+or cap as a liquidity proxy:
+`ts_decay_linear(signal, 5) * rank(volume*close) + ts_decay_linear(signal, 10) * (1 - rank(volume*close))`
+
+Test changes step by step to catch the one that improved stats but broke the sub-universe test.
+
+Improve overall Sharpe using BRAIN’s general tips.
+
+Accept when needed: if nothing works, the signal probably isn’t robust. Discarding it protects your out-of-sample performance.
 - [code_template] `rank(-assets)`
 - [code_template] `rank(cap)`
 - [code_template] `rank(volume*close)`

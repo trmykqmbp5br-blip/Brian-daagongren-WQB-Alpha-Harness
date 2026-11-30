@@ -22,7 +22,15 @@ Multipliers like
 `1/price`
 , or
 `1/volume`
-artificial
+artificially inflate the weight of small-cap stocks
+. When moving to the TOP1000 where those small caps are excluded, the multiplier has nothing to act upon, causing the signal to collapse
+. Strip these out entirely, or use a pure
+`rank(cap)`
+adjustment instead
+
+Patch Data Holes:
+Fundamental datasets often suffer from low coverage, reporting quarterly and leaving NaNs for most days
+. In smaller sub-universes, these NaNs force the alpha to dump all portfolio weight into a handful of surviving stock
 - [code_template] `rank(cap)`
 
 ## Relations

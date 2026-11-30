@@ -30,7 +30,29 @@ group = densify(group_cartesian_product(industry, country))
 group_neutralize(alpha, group)`
 
 USA example
-(secto
+(sector plus another grouping):
+
+`group = group_cartesian_product(sector, sta1_top1000c50)
+alpha = group_rank(ts_rank(eps, 252), group)
+group_neutralize(alpha, group)`
+
+Using the same combined group in all group operators means every step works on the same peer set.
+
+Tips
+
+Use the combined group in both
+`group_rank`
+and
+`group_neutralize`
+so they stay consistent.
+
+Use
+`densify`
+on combined groups. It keeps group ids compact, which is especially helpful for large cartesian products.
+
+Watch group sizes. Too many tiny groups (for example subindustry × country) leave few stocks per group and can add noise. Start with industry × country.
+
+Tr
 - [code_template] `group_neutralize(group_neutralize(alpha, industry), country)`
 - [code_template] `ts_rank(eps, 252)`
 - [code_template] `group_cartesian_product(industry, country))`

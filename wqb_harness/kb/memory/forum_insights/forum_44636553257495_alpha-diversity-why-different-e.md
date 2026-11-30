@@ -18,7 +18,29 @@ For this reason, alpha diversity should be treated as a research objective rathe
 
 1. Distinguish syntactic diversity from informational diversity
 
-Consider two hypothetical exp
+Consider two hypothetical expressions:
+
+`rank(ts_mean(returns, 20))`
+
+`rank(ts_mean(returns, 20)) * -1`
+
+These expressions differ in direction, but they are closely related because they originate from the same underlying signal. Depending on the evaluation method, their relationship may be highly predictable.
+
+Now consider an alpha built from analyst estimate revisions and another built from changes in trading activity. These signals may capture different aspects of market behavior, although their actual independence must still be tested.
+
+The key lesson is that changing an operator or adding another transformation does not automatically create a new source of information.
+
+2. Examine correlations systematically
+
+Correlation analysis can help identify redundant alphas.
+
+When comparing candidate signals, investigate whether their performance or positions move together. In a BRAIN research workflow, production correlation is particularly relevant when evaluating a candidate against existing production alphas.
+
+However, low correlation alone does not guarantee quality. An alpha can be uncorrelated with existing signals and still have weak predictive power, excessive turnover, or unstable performance.
+
+3. Explore different economic hypotheses
+
+One
 - [code_template] `rank(ts_mean(returns, 20))`
 
 ## Relations

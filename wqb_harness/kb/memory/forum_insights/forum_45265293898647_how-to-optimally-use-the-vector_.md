@@ -27,7 +27,24 @@ toward a known factor, such as momentum, volatility, size, liquidity, or another
 vector_neut() aims to retain the first part while stripping out the second.
 
 Why is this useful?
-An Alpha can 
+An Alpha can look strong in isolation but still carry hidden exposure to a factor that is already present in your production pool. When that factor underperforms, your Alpha may experience drawdowns—even if its core idea remains valid.
+By neutralizing against an appropriate factor, you can:
+
+Reduce factor-driven drawdowns
+by removing unwanted directional exposure.
+
+Improve diversification
+by reducing overlap with existing production Alphas.
+
+Lower production correlation
+, which is especially valuable when developing Regular Alphas.
+
+Make the Alpha’s intended source of return clearer
+, rather than relying on a broad risk premium by accident.
+
+The goal is not to neutralize against everything. It is to remove the exposures that are
+unwanted
+, while preserving the signal that makes
 - [code_template] `vector_neut(x, y)`
 
 ## Relations

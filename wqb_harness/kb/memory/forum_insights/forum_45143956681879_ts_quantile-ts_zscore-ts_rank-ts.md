@@ -55,7 +55,23 @@ ts_quantile
 丢失幅度信息。例如，历史最高值比第二高值大 1% 或 100%，排名可能没有明显区别。
 三、什么情况下使用 ts_zscore？
 表达式：
-`ts_zscore(x, 120
+`ts_zscore(x, 120)`
+它衡量当前值与过去 120 天均值的距离，并以标准差为单位表示。
+例如：
+
+Z-score = 2：当前值比历史均值高 2 个标准差。
+
+Z-score = -2：当前值比历史均值低 2 个标准差。
+
+Z-score = 0：当前值等于历史均值。
+
+适合的场景：
+
+构建均值回归 Alpha。
+
+检测价格、成交量或基本面数据的异常变化。
+
+希望保留信号偏离历史正常水平的强度。
 - [code_template] `ts_rank(x, 120)`
 - [code_template] `ts_rank(volume, 120)`
 - [code_template] `ts_zscore(x, 120)`

@@ -20,7 +20,7 @@ tags: [forum, general]
 
 一个实用的排查顺序：新 alpha 出来先看 PC 是哪个区域/哪个已提交 alpha 贡献的，再决定门控加在哪条腿上。稀里糊涂把六个操作符全部重排一遍，成本是一整批回测，收益常常为零。
 
-另外一个与 PC 有关的常识：字段使用尽量选用户
+另外一个与 PC 有关的常识：字段使用尽量选用户人数中上、覆盖度高的，冷门且覆盖低的字段即使信号漂亮，也很容易和某些特定持仓形态重叠，后期修 PC 的成本远高于一开始选字段的成本。
 - [code_template] `trade_when(greater(rank(ts_backfill(SPARSE_FLAG, 130)), 0.5), MAIN_SIGNAL, nan)`
 - [code_template] `quantile(driver='gaussian')`
 

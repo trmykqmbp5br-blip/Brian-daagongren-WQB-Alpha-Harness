@@ -35,7 +35,57 @@ PowerPool / ATOMs / Regular / SuperAlpha
 
 三、我的挖矿流水线（数据集 → 算子 → 回测 → 提升）
 
-参考知识库
+参考知识库里那份「AI Alpha 工作流」笔记（5 个 Skills + Loop Engineering），我把自主挖矿固化成一个有界的循环：
+
+VECTOR 字段必须先
+`vec_avg`
+转成矩阵字段，否则表达式无法聚合；
+
+每批
+≥2 条
+、批内同家族同 settings，PC 才好横向比对；
+
+用
+`trade_when`
+控制信号触发条件，避免无效调仓。
+
+四、算子与中性化：平滑信号的两把刀
+
+「量化零星知识点」笔记里把降换手（Turnover）按优先级排了序，最实用的是：
+
+Decay 平滑
+：回测设置里
+`Decay=5~10`
+，或用
+`ts_decay_linear(x,d)`
+/
+`ts_mean(x,d)`
+手动平滑，直接降低每日权重剧变；
+
+hump 算子
+平抑信号突变；
+
+双层中性化
+：
+`group_neutralize`
+同时按行业 + 国家等分组正交，降低暴露与拥挤。
+
+中性化文档（Neutralization）提醒：根据宇宙流动性选分组粒度，最后一步再叠中性化算子，别本末倒置。
+
+五、回测与门禁：RA 到底看什么
+
+最容易浪费额度的是"回测好看就以为能交"。知识库里「RA 判定标准全解」把规则说透了：
+
+判定原则
+：只看"影响 RA"的 check 项；有阈值的过数值门槛。
+
+提交前必过
+：
+`Clear these tests before submitting an Alpha`
+列出的性能/稳健性测试（含 Sub-universe、Test Period）。
+
+Test Period
+要在提交前显示；
 - [code_template] `ts_decay_linear(x,d)`
 - [code_template] `ts_mean(x,d)`
 

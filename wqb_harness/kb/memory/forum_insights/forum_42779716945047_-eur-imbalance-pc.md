@@ -42,7 +42,28 @@ TOP2500 → TOP400 想躲开拥挤的池子
 ，Fitness
 1.34 → 1.22
 ，Turnover 1.9%，
-所有检
+所有检查零 FAIL
+（SUB_UNIVERSE 1.21 过线）
+
+信号逻辑没变，换的是承担的风险结构
+
+这几次折腾的结论
+：
+
+PC 高优先动
+结构层
+（中性化层级、数据类别、信号构成），decay/truncation 只是次要杠杆——换中性化这一项就够
+
+universe 收窄是"看起来快、实际翻车"的降 PC 手段
+
+单字段模板本身可以过全部检查，关键是找对设置组合
+
+同 dataset 内扫字段/算子比换类别更划算（institutions6 上 0.49 vs 0.96，同数据集差近一倍）
+
+还在继续的
+：SUBINDUSTRY 版的 PROD 相关性结果还没出（出结果后再来汇报）；2Y 档 Sharpe 只有 1.04（warning，limit 1.58）——这族信号近两年在衰减，下一步准备按"换信号构造"而不是"微调参数"来处理。
+
+有没有人也遇到过"IS 全过、PC 卡死、换中性化就过"的情况？欢迎补充其他有效的结构层杠杆。
 - [code_template] `group_rank(ts_mean(ts_backfill(imb5_score, 120), 140), industry)`
 
 ## Relations

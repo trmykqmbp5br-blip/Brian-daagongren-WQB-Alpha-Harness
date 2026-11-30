@@ -31,7 +31,30 @@ predictive_starmine 的 ep 收益率
 🟢 全部 FAIL 的字段家族（ROB 实测值）
 
 A. fnd94 其它盈利比率
-：ROE(qin/qqec) 0.85、净利率(qin/qta) 0.51、营业利润率(qp
+：ROE(qin/qqec) 0.85、净利率(qin/qta) 0.51、营业利润率(qpdaio/qta) 0.46、毛利率 0.59、P/TM(qpdaio/csho) 0.61、EPS 0.94——全部 FAIL。
+
+B. fnd94 资产负债表比率
+（÷总资产，ts_delta(126) 动量）：现金/资产 0.28、应收/资产 -0.06、固定资产/资产 -0.76、流动资产/资产 0.22、权益/资产 0.26——全部 FAIL。
+
+C. 盈利惊喜 / SmartEstimate
+：predicted_surprise_fy1/f12m_earnings、predicted_surprise_pct_*、smest_growth、smest_f12m——最佳仅 0.40，全部 FAIL。说明 ROB 墙认的是"收益率/盈利能力"而非"盈利惊喜"。
+
+D. 分析师修正（ARM）
+：analyst_upgrade_count_30d、recommendation_mean_change、arm_global_rank_score——最佳仅 0.45，全部 FAIL（与美股/GBR 上 analyst 有效不同，IND 大盘股不买账）。
+
+E. 估值 / IBES
+：rel_val_region_rank、market_implied_5yr_eps_cagr、mean_estimate_price_ratio(P/E)、eq_vr_dlra1(P/B变化)、iv_projected_earnings——全部 FAIL（多为负值）。
+
+F. 其它已证伪
+：fundamental89 应计(Sloan) 天花板 0.43、fundamental90 GAM <0.1、fundamental86 单腿天花板 0.68（需 add 双腿才过，但本账号禁用 add）、ts_av_diff 变换比 ts_delta 更差、流动性过滤+行业回填+max_trade=ON 反而恶化 ROB（毛利率加过滤后 ROB 崩到 -0.70，证明这些信号的 edge 纯属小票/低流动性尾部效应）。
+
+📌 结论
+
+IND 的 ROB 墙是
+结构性
+的、极窄的：只认「净收益/总资产 的 126 日动量」或「StarMine ep 收益率」这两类 profitability/yield 信号。任何 surprise / value / liquidity / balance-sheet / analyst-revision 变体都过不了。想挖更多 IND fundamental alpha，要么接受这个上限，要么转去没有 ROB 墙的区域（如 USA/TOP3000）用同样的 ROA/earnings 配方挖正交低相关信号。
+
+欢迎同区域朋友补充你们破墙的字段——如果有人用非 ROA/非 StarMine ep 的信号过过 ROB 墙，请一定贴出来，我也很想被打脸 😄
 - [code_template] `ts_backfill(group_rank(ts_decay_linear(ts_delta(divide(fnd94_q_q_qbi,fnd94_q_q_qta),126),150),INDUSTRY),20)`
 - [code_template] `ts_delta(126)`
 

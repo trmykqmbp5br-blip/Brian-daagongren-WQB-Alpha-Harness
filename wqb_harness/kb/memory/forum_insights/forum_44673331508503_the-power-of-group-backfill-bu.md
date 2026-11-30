@@ -22,7 +22,7 @@ This approach uses available information from stocks within the same subindustry
 
 However, effective use requires careful consideration of the grouping method, lookback period, data availability and potential cross-sectional biases.
 
-The goal is not simply to fill missing val
+The goal is not simply to fill missing values but to preserve meaningful information while improving signal reliability.
 - [code_template] `group_backfill(ts_rank(field, 252),subindustry,63,std=2)`
 
 ## Relations

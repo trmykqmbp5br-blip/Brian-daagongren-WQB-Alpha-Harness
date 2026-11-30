@@ -53,7 +53,9 @@ group_rank(ts_arg_min(vec_avg(<向量字段>), <回看窗口>), country) - 0.5,
 表达式是由AI帮我生成，后续重新回测时，发现去掉了 -0.5会导致sub-universe sharpe检测项不通过；而添加了 -0.5可以通过sub-universe shape测试。
 
 以下为
-`group_ra
+`group_rank(x, country) - 0.5：`
+
+以下为没有 - 0.5：
 - [code_template] `group_rank(x , country)`
 - [code_template] `group_rank(ts_arg_min(vec_avg(<向量字段>), <回看窗口>), country)`
 - [code_template] `group_rank(x, country)`
