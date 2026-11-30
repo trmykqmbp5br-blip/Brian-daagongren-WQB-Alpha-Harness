@@ -27,7 +27,8 @@ logger = logging.getLogger(__name__)
 class SimBudgetTracker:
     """Hard simulation quota controller enforcing positive multiples of 4."""
 
-    def __init__(self, max_sims: int) -> None:
+    def __init__(self, max_sims: int, *, quota: Any | None = None) -> None:
+        self.quota = quota
         if not isinstance(max_sims, int) or max_sims <= 0 or max_sims % 4 != 0:
             raise ValueError(f"max_sims must be a positive multiple of 4, got {max_sims}")
         self.max_sims = max_sims
@@ -38,10 +39,13 @@ class SimBudgetTracker:
         return max(0, self.max_sims - self.spent)
 
     def can_spend(self, n: int = 4) -> bool:
-        if self.spent + n <= self.max_sims:
-            return True
-        self.budget_exhausted = True
-        return False
+        if self.spent + n > self.max_sims:
+            self.budget_exhausted = True
+            return False
+        if self.quota is not None and not self.quota.try_reserve(n):
+            self.budget_exhausted = True
+            return False
+        return True
 
     def spend(self, n: int = 4) -> None:
         if n <= 0 or n % 4 != 0:
@@ -52,6 +56,8 @@ class SimBudgetTracker:
                 f"Simulation budget exceeded: tried to spend {n}, remaining={self.remaining()} (max={self.max_sims})"
             )
         self.spent += n
+        if self.quota is not None:
+            self.quota.commit(n)
         if self.spent >= self.max_sims:
             self.budget_exhausted = True
 

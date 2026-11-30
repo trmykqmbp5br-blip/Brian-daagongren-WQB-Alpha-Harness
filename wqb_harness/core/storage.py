@@ -232,6 +232,16 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_job_dedup ON job_queue(dedup_key)
 CREATE TABLE IF NOT EXISTS daemon_state (
     key TEXT PRIMARY KEY, value TEXT, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
+
+-- 12. T10: daily simulation quota ledger
+CREATE TABLE IF NOT EXISTS quota_ledger (
+    quota_date TEXT PRIMARY KEY,
+    sims_reserved INTEGER NOT NULL DEFAULT 0,
+    sims_spent INTEGER NOT NULL DEFAULT 0,
+    exhausted INTEGER NOT NULL DEFAULT 0,
+    exhausted_reason TEXT,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
 """
 
 # Tables whose absence in an existing DB counts as a schema migration (T00).
@@ -248,6 +258,7 @@ _TABLE_NAMES: tuple[str, ...] = (
     "official_check_limits",
     "job_queue",
     "daemon_state",
+    "quota_ledger",
 )
 
 # Column migrations keyed by table: (column_name, idempotent ALTER statement).

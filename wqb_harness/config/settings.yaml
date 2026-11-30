@@ -202,6 +202,11 @@ knowledge_base:
   max_total_prescriptions_in_task: 5   # 注入单次优化任务包的处方总数硬上限（防上下文膨胀）
   optional_embedding_enabled: false    # 默认关闭重型向量依赖，纯 SQLite FTS5 + 权重打分零延迟启动
 
+quota:                                 # T10 每日额度账本
+  daily_sim_limit: 0                   # 🔴 用户提供；0 表示未设置，实盘守护进程拒绝启动
+  reset_timezone: "UTC"                # 🔴 用户确认平台按哪个时区重置
+  reserve_ratio_for_audit: 0.15        # 预留给终审/优化的比例
+
 daemon:                                # T08 守护进程
   planner_interval_s: 30
   os_sync_interval_h: 24
