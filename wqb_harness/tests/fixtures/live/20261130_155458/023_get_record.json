@@ -1,0 +1,23 @@
+{
+  "method": "GET",
+  "url": "https://api.worldquantbrain.com/simulations/3JuKWJdEd4Bj8ZDBilPVPwI",
+  "status": 200,
+  "headers": {
+    "Date": "Mon, 30 Nov 2026 07:56:34 GMT",
+    "Content-Type": "application/json",
+    "Content-Length": "332",
+    "Connection": "keep-alive",
+    "Allow": "GET, DELETE, HEAD, OPTIONS",
+    "X-Frame-Options": "SAMEORIGIN",
+    "Vary": "Accept-Language, Cookie, Accept-Encoding, Origin",
+    "Content-Language": "en",
+    "Content-Encoding": "gzip",
+    "X-Request-ID": "93668914909e4db3af2ded0ed4c0e174",
+    "Access-Control-Allow-Origin": "https://platform.worldquantbrain.com",
+    "Access-Control-Allow-Credentials": "true",
+    "Access-Control-Expose-Headers": "Location,Retry-After",
+    "Strict-Transport-Security": "max-age=31536000; includeSubDomains"
+  },
+  "body": "{\"children\":[\"3z5KRS2BU4OG94qQUItpw8K\",\"3FMMAv2uL4UVbhs16QBsSCvV\",\"1bwVbzblb5j8cff16BkWGFMS\",\"1Xygn7Ft4Afb1VUkcVbRjT\"],\"type\":\"REGULAR\",\"settings\":{\"instrumentType\":\"EQUITY\",\"region\":\"USA\",\"universe\":\"TOP3000\",\"delay\":1,\"decay\":0,\"neutralization\":\"SUBINDUSTRY\",\"truncation\":0.08,\"pasteurization\":\"ON\",\"unitHandling\":\"VERIFY\",\"nanHandling\":\"OFF\",\"maxTrade\":\"OFF\",\"maxPosition\":\"OFF\",\"language\":\"FASTEXPR\",\"visualization\":true},\"status\":\"COMPLETE\"}",
+  "ts": 1796025404.1912827
+}

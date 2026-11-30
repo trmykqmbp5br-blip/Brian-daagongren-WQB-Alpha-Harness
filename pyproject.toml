@@ -22,3 +22,5 @@ dev = [
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["wqb_harness/tests"]
+markers = ["live: hits real WQB API, skipped by default"]
+addopts = "-m 'not live'"

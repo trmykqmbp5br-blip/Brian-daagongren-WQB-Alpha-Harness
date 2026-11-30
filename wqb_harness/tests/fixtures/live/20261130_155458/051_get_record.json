@@ -1,0 +1,27 @@
+{
+  "method": "GET",
+  "url": "https://api.worldquantbrain.com/alphas/VkM7odNw/correlations/prod",
+  "status": 200,
+  "headers": {
+    "Date": "Mon, 30 Nov 2026 07:58:51 GMT",
+    "Content-Length": "0",
+    "Connection": "keep-alive",
+    "X-RateLimit-Remaining-Minute": "57",
+    "X-RateLimit-Limit-Minute": "60",
+    "RateLimit-Remaining": "57",
+    "RateLimit-Reset": "9",
+    "RateLimit-Limit": "60",
+    "Retry-After": "1.0",
+    "Allow": "GET, HEAD, OPTIONS",
+    "X-Frame-Options": "SAMEORIGIN",
+    "Vary": "Accept-Language, Cookie, Origin",
+    "Content-Language": "en",
+    "X-Request-ID": "276f3772dabb49749f8faaea073f9d0f",
+    "Access-Control-Allow-Origin": "https://platform.worldquantbrain.com",
+    "Access-Control-Allow-Credentials": "true",
+    "Access-Control-Expose-Headers": "Location,Retry-After",
+    "Strict-Transport-Security": "max-age=31536000; includeSubDomains"
+  },
+  "body": "",
+  "ts": 1796025541.2755353
+}

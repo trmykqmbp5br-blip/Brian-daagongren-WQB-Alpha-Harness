@@ -1,0 +1,28 @@
+{
+  "method": "GET",
+  "url": "https://api.worldquantbrain.com/alphas/np67bAaa/recordsets/yearly-stats",
+  "status": 200,
+  "headers": {
+    "Date": "Mon, 30 Nov 2026 07:58:44 GMT",
+    "Content-Type": "application/json",
+    "Content-Length": "604",
+    "Connection": "keep-alive",
+    "RateLimit-Reset": "76",
+    "RateLimit-Remaining": "1993",
+    "X-RateLimit-Remaining-Hour": "1993",
+    "X-RateLimit-Limit-Hour": "2000",
+    "RateLimit-Limit": "2000",
+    "Allow": "GET, HEAD, OPTIONS",
+    "X-Frame-Options": "SAMEORIGIN",
+    "Vary": "Accept-Language, Cookie, Accept-Encoding, Origin",
+    "Content-Language": "en",
+    "Content-Encoding": "gzip",
+    "X-Request-ID": "12c3a29e11cd4a268402c85bee1f1dda",
+    "Access-Control-Allow-Origin": "https://platform.worldquantbrain.com",
+    "Access-Control-Allow-Credentials": "true",
+    "Access-Control-Expose-Headers": "Location,Retry-After",
+    "Strict-Transport-Security": "max-age=31536000; includeSubDomains"
+  },
+  "body": "{\"schema\":{\"name\":\"yearly-stats\",\"title\":\"Yearly Stats\",\"properties\":[{\"name\":\"year\",\"title\":\"Year\",\"type\":\"year\"},{\"name\":\"pnl\",\"title\":\"PnL\",\"type\":\"amount\"},{\"name\":\"bookSize\",\"title\":\"Book Size\",\"type\":\"amount\"},{\"name\":\"longCount\",\"title\":\"Long Count\",\"type\":\"integer\"},{\"name\":\"shortCount\",\"title\":\"Short Count\",\"type\":\"integer\"},{\"name\":\"turnover\",\"title\":\"Turnover\",\"type\":\"percent\"},{\"name\":\"sharpe\",\"title\":\"Sharpe\",\"type\":\"decimal\"},{\"name\":\"returns\",\"title\":\"Returns\",\"type\":\"percent\"},{\"name\":\"drawdown\",\"title\":\"Drawdown\",\"type\":\"percent\"},{\"name\":\"margin\",\"title\":\"Margin\",\"type\":\"permyriad\"},{\"name\":\"fitness\",\"title\":\"Fitness\",\"type\":\"decimal\"},{\"name\":\"stage\",\"title\":\"Stage\",\"type\":\"string\"}]},\"records\":[[\"2014\",586903.0,20000000,1523,1514,0.4271,1.32,0.0582,0.0324,0.000273,0.49,\"IS\"],[\"2015\",364262.0,20000000,1538,1534,0.449,0.9,0.0361,0.0574,0.000161,0.26,\"IS\"],[\"2016\",1365413.0,20000000,1542,1521,0.4368,3.39,0.1355,0.0209,0.00062,1.89,\"IS\"],[\"2017\",58970.0,20000000,1517,1516,0.4442,0.2,0.0059,0.0273,2.6e-05,0.02,\"IS\"],[\"2018\",392667.0,20000000,1519,1530,0.4312,0.94,0.0391,0.0274,0.000181,0.28,\"IS\"],[\"2019\",455008.0,20000000,1516,1521,0.4294,1.15,0.0451,0.0368,0.00021,0.37,\"IS\"],[\"2020\",2419512.0,20000000,1518,1516,0.4626,3.03,0.2619,0.051,0.001132,2.28,\"IS\"],[\"2021\",806683.0,20000000,1548,1541,0.4452,0.74,0.08,0.0692,0.00036,0.31,\"IS\"],[\"2022\",296895.0,20000000,1542,1548,0.4472,0.32,0.0296,0.0533,0.000132,0.08,\"IS\"],[\"2023\",1276954.0,20000000,1556,1549,0.4294,2.37,0.1277,0.0348,0.000595,1.29,\"IS\"]]}",
+  "ts": 1796025534.516416
+}

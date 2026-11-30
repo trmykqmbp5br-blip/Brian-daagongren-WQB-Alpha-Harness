@@ -1,0 +1,27 @@
+{
+  "method": "GET",
+  "url": "https://api.worldquantbrain.com/alphas/VkM7odNw/recordsets/yearly-stats",
+  "status": 200,
+  "headers": {
+    "Date": "Mon, 30 Nov 2026 07:56:35 GMT",
+    "Content-Length": "0",
+    "Connection": "keep-alive",
+    "X-RateLimit-Remaining-Hour": "1998",
+    "X-RateLimit-Limit-Hour": "2000",
+    "RateLimit-Reset": "205",
+    "RateLimit-Remaining": "1998",
+    "RateLimit-Limit": "2000",
+    "Retry-After": "1.0",
+    "Allow": "GET, HEAD, OPTIONS",
+    "X-Frame-Options": "SAMEORIGIN",
+    "Vary": "Accept-Language, Cookie, Origin",
+    "Content-Language": "en",
+    "X-Request-ID": "1abb0a6921ad479e8cff0f6e3ace0420",
+    "Access-Control-Allow-Origin": "https://platform.worldquantbrain.com",
+    "Access-Control-Allow-Credentials": "true",
+    "Access-Control-Expose-Headers": "Location,Retry-After",
+    "Strict-Transport-Security": "max-age=31536000; includeSubDomains"
+  },
+  "body": "",
+  "ts": 1796025405.6102214
+}

@@ -36,6 +36,9 @@ class FakeHttp:
         self.calls.append((method, url, kw))
         return self.resp
 
+    def poll(self, url: str, *, max_wait_s: float, done: Any) -> FakeResp:
+        return self.request("GET", url)
+
 
 def test_load_credentials_env_first(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setenv("WQB_EMAIL", "env_user@example.com")

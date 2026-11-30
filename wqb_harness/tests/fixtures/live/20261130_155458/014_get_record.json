@@ -1,0 +1,23 @@
+{
+  "method": "GET",
+  "url": "https://api.worldquantbrain.com/simulations/3JuKWJdEd4Bj8ZDBilPVPwI",
+  "status": 200,
+  "headers": {
+    "Date": "Mon, 30 Nov 2026 07:55:46 GMT",
+    "Content-Type": "application/json",
+    "Content-Length": "17",
+    "Connection": "keep-alive",
+    "Retry-After": "5.0",
+    "Allow": "GET, DELETE, HEAD, OPTIONS",
+    "X-Frame-Options": "SAMEORIGIN",
+    "Vary": "Accept-Language, Cookie, Origin",
+    "Content-Language": "en",
+    "X-Request-ID": "dc895767d9924a2dac4dfbb0c3ed5d0f",
+    "Access-Control-Allow-Origin": "https://platform.worldquantbrain.com",
+    "Access-Control-Allow-Credentials": "true",
+    "Access-Control-Expose-Headers": "Location,Retry-After",
+    "Strict-Transport-Security": "max-age=31536000; includeSubDomains"
+  },
+  "body": "{\"progress\":0.35}",
+  "ts": 1796025356.401862
+}

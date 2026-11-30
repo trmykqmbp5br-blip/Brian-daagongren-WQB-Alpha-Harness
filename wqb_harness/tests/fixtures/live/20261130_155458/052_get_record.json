@@ -1,0 +1,28 @@
+{
+  "method": "GET",
+  "url": "https://api.worldquantbrain.com/alphas/VkM7odNw/correlations/prod",
+  "status": 200,
+  "headers": {
+    "Date": "Mon, 30 Nov 2026 07:58:52 GMT",
+    "Content-Type": "application/json",
+    "Content-Length": "330",
+    "Connection": "keep-alive",
+    "X-RateLimit-Remaining-Minute": "56",
+    "X-RateLimit-Limit-Minute": "60",
+    "RateLimit-Remaining": "56",
+    "RateLimit-Reset": "8",
+    "RateLimit-Limit": "60",
+    "Allow": "GET, HEAD, OPTIONS",
+    "X-Frame-Options": "SAMEORIGIN",
+    "Vary": "Accept-Language, Cookie, Accept-Encoding, Origin",
+    "Content-Language": "en",
+    "Content-Encoding": "gzip",
+    "X-Request-ID": "1e80cf7b8a234ea3a5eee32c27fd3429",
+    "Access-Control-Allow-Origin": "https://platform.worldquantbrain.com",
+    "Access-Control-Allow-Credentials": "true",
+    "Access-Control-Expose-Headers": "Location,Retry-After",
+    "Strict-Transport-Security": "max-age=31536000; includeSubDomains"
+  },
+  "body": "{\"schema\":{\"name\":\"prodCorrelation\",\"title\":\"Prod Correlated\",\"properties\":[{\"name\":\"min\",\"title\":\"Min\",\"type\":\"decimal\"},{\"name\":\"max\",\"title\":\"Max\",\"type\":\"decimal\"},{\"name\":\"alphas\",\"title\":\"№ Production Alphas\",\"type\":\"integer\"}]},\"records\":[[-1.0,-0.9,0],[-0.9,-0.8,0],[-0.8,-0.7,20],[-0.7,-0.6,27],[-0.6,-0.5,50],[-0.5,-0.4,224],[-0.4,-0.3,8600],[-0.3,-0.2,92922],[-0.2,-0.1,329203],[-0.1,0.0,594149],[0.0,0.1,541982],[0.1,0.2,348481],[0.2,0.3,280464],[0.3,0.4,205823],[0.4,0.5,119483],[0.5,0.6,70598],[0.6,0.7,42676],[0.7,0.8,23532],[0.8,0.9,5832],[0.9,1,206]],\"max\":0.9915,\"min\":-0.7947}",
+  "ts": 1796025542.5669165
+}
