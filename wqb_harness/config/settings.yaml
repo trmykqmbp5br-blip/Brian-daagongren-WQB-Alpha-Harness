@@ -186,7 +186,7 @@ phase2:
     tier3: { min_sharpe: 1.25, min_fitness: 0.85 }
 
 harness:
-  mode: "host_harness"                 # 默认零 Key 宿主模式；可选 fallback: "api_client"
+  mode: "auto_llm"               # T11: 守护进程默认 AI 全自动；可选 host_harness / api_client                 # 默认零 Key 宿主模式；可选 fallback: "api_client"
   tasks_dir: "workspace/tasks"
   archive_completed_tasks: true
 
