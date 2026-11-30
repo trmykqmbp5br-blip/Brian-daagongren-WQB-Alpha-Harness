@@ -1,0 +1,26 @@
+{
+  "method": "POST",
+  "url": "https://api.worldquantbrain.com/simulations",
+  "status": 201,
+  "headers": {
+    "Date": "Mon, 30 Nov 2026 07:54:52 GMT",
+    "Content-Length": "0",
+    "Connection": "keep-alive",
+    "Retry-After": "5.0",
+    "Location": "https://api.worldquantbrain.com/simulations/3JuKWJdEd4Bj8ZDBilPVPwI",
+    "x-ratelimit-limit": "5000",
+    "x-ratelimit-remaining": "4996",
+    "x-ratelimit-reset": "75908",
+    "Allow": "POST, OPTIONS",
+    "X-Frame-Options": "SAMEORIGIN",
+    "Vary": "Accept-Language, Cookie, Origin",
+    "Content-Language": "en",
+    "X-Request-ID": "0f26341975df46a79a2f4ed55c6ee6e4",
+    "Access-Control-Allow-Origin": "https://platform.worldquantbrain.com",
+    "Access-Control-Allow-Credentials": "true",
+    "Access-Control-Expose-Headers": "Location,Retry-After",
+    "Strict-Transport-Security": "max-age=31536000; includeSubDomains"
+  },
+  "body": "",
+  "ts": 1796025302.7963681
+}

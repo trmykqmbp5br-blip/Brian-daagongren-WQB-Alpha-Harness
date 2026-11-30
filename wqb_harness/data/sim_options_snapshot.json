@@ -1,35 +1,1222 @@
 {
-  "brain_api_url": "https://api.worldquantbrain.com",
+  "schema_version": 1,
+  "source": {
+    "api_origin": "https://api.worldquantbrain.com",
+    "endpoint": "/simulations",
+    "method": "OPTIONS",
+    "observed_at": "2026-11-30T07:55:00.717988+00:00",
+    "raw_sha256": "f6eb4600c6a0392e81127741d7812e3a2fcbe4635691768082020bd372940882",
+    "payload_sha256": "f6eb4600c6a0392e81127741d7812e3a2fcbe4635691768082020bd372940882"
+  },
+  "raw": {
+    "actions": {
+      "POST": {
+        "id": {
+          "type": "string",
+          "required": false,
+          "readOnly": true,
+          "label": "Id"
+        },
+        "parent": {
+          "type": "string",
+          "required": false,
+          "readOnly": true,
+          "label": "Parent"
+        },
+        "children": {
+          "type": "list",
+          "required": false,
+          "readOnly": false,
+          "label": "Children",
+          "child": {
+            "type": "string",
+            "required": true,
+            "readOnly": false
+          }
+        },
+        "type": {
+          "type": "choice",
+          "required": true,
+          "readOnly": false,
+          "label": "Type",
+          "choices": [
+            {
+              "value": "REGULAR",
+              "label": "Regular"
+            },
+            {
+              "value": "REGION_AGNOSTIC",
+              "label": "Region Agnostic"
+            }
+          ]
+        },
+        "settings": {
+          "type": "nested object",
+          "required": true,
+          "readOnly": false,
+          "label": "Settings",
+          "children": {
+            "instrumentType": {
+              "type": "choice",
+              "required": true,
+              "readOnly": false,
+              "label": "Instrument type",
+              "choices": [
+                {
+                  "value": "EQUITY",
+                  "label": "Equity"
+                }
+              ]
+            },
+            "region": {
+              "type": "choice",
+              "required": true,
+              "readOnly": false,
+              "label": "Region",
+              "choices": {
+                "instrumentType": {
+                  "EQUITY": [
+                    {
+                      "value": "ALL",
+                      "label": "ALL"
+                    },
+                    {
+                      "value": "USA",
+                      "label": "USA"
+                    },
+                    {
+                      "value": "GLB",
+                      "label": "GLB"
+                    },
+                    {
+                      "value": "EUR",
+                      "label": "EUR"
+                    },
+                    {
+                      "value": "ASI",
+                      "label": "ASI"
+                    },
+                    {
+                      "value": "CHN",
+                      "label": "CHN"
+                    },
+                    {
+                      "value": "JPN",
+                      "label": "JPN"
+                    },
+                    {
+                      "value": "AMR",
+                      "label": "AMR"
+                    },
+                    {
+                      "value": "IND",
+                      "label": "IND"
+                    },
+                    {
+                      "value": "DEU",
+                      "label": "DEU"
+                    },
+                    {
+                      "value": "GBR",
+                      "label": "GBR"
+                    }
+                  ]
+                }
+              }
+            },
+            "universe": {
+              "type": "choice",
+              "required": true,
+              "readOnly": false,
+              "label": "Universe",
+              "choices": {
+                "instrumentType": {
+                  "EQUITY": {
+                    "region": {
+                      "ALL": [
+                        {
+                          "value": "LARGE",
+                          "label": "LARGE"
+                        },
+                        {
+                          "value": "MEDIUM",
+                          "label": "MEDIUM"
+                        },
+                        {
+                          "value": "SMALL",
+                          "label": "SMALL"
+                        }
+                      ],
+                      "USA": [
+                        {
+                          "value": "TOP3000",
+                          "label": "TOP3000"
+                        },
+                        {
+                          "value": "TOP2000",
+                          "label": "TOP2000"
+                        },
+                        {
+                          "value": "TOP1000",
+                          "label": "TOP1000"
+                        },
+                        {
+                          "value": "TOP500",
+                          "label": "TOP500"
+                        },
+                        {
+                          "value": "TOP200",
+                          "label": "TOP200"
+                        },
+                        {
+                          "value": "TOPSP500",
+                          "label": "TOPSP500"
+                        }
+                      ],
+                      "GLB": [
+                        {
+                          "value": "TOP3000",
+                          "label": "TOP3000"
+                        },
+                        {
+                          "value": "MINVOL1M",
+                          "label": "MINVOL1M"
+                        },
+                        {
+                          "value": "MINVOL10M",
+                          "label": "MINVOL10M"
+                        },
+                        {
+                          "value": "TOPDIV3000",
+                          "label": "TOPDIV3000"
+                        }
+                      ],
+                      "EUR": [
+                        {
+                          "value": "TOP2500",
+                          "label": "TOP2500"
+                        },
+                        {
+                          "value": "TOP1200",
+                          "label": "TOP1200"
+                        },
+                        {
+                          "value": "TOP800",
+                          "label": "TOP800"
+                        },
+                        {
+                          "value": "TOP400",
+                          "label": "TOP400"
+                        },
+                        {
+                          "value": "TOPCS1600",
+                          "label": "TOPCS1600"
+                        }
+                      ],
+                      "ASI": [
+                        {
+                          "value": "MINVOL1M",
+                          "label": "MINVOL1M"
+                        },
+                        {
+                          "value": "MINVOL10M",
+                          "label": "MINVOL10M"
+                        },
+                        {
+                          "value": "TOP500",
+                          "label": "TOP500"
+                        }
+                      ],
+                      "CHN": [
+                        {
+                          "value": "TOP2000U",
+                          "label": "TOP2000U"
+                        }
+                      ],
+                      "JPN": [
+                        {
+                          "value": "TOP1600",
+                          "label": "TOP1600"
+                        },
+                        {
+                          "value": "TOP1200",
+                          "label": "TOP1200"
+                        }
+                      ],
+                      "AMR": [
+                        {
+                          "value": "TOP600",
+                          "label": "TOP600"
+                        }
+                      ],
+                      "IND": [
+                        {
+                          "value": "TOP500",
+                          "label": "TOP500"
+                        }
+                      ],
+                      "DEU": [
+                        {
+                          "value": "TOP500",
+                          "label": "TOP500"
+                        }
+                      ],
+                      "GBR": [
+                        {
+                          "value": "TOP700",
+                          "label": "TOP700"
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            },
+            "delay": {
+              "type": "choice",
+              "required": true,
+              "readOnly": false,
+              "label": "Delay",
+              "choices": {
+                "instrumentType": {
+                  "EQUITY": {
+                    "region": {
+                      "ALL": [
+                        {
+                          "value": 1,
+                          "label": "1"
+                        }
+                      ],
+                      "USA": [
+                        {
+                          "value": 1,
+                          "label": "1"
+                        },
+                        {
+                          "value": 0,
+                          "label": "0"
+                        }
+                      ],
+                      "GLB": [
+                        {
+                          "value": 1,
+                          "label": "1"
+                        }
+                      ],
+                      "EUR": [
+                        {
+                          "value": 1,
+                          "label": "1"
+                        },
+                        {
+                          "value": 0,
+                          "label": "0"
+                        }
+                      ],
+                      "ASI": [
+                        {
+                          "value": 1,
+                          "label": "1"
+                        }
+                      ],
+                      "CHN": [
+                        {
+                          "value": 0,
+                          "label": "0"
+                        },
+                        {
+                          "value": 1,
+                          "label": "1"
+                        }
+                      ],
+                      "JPN": [
+                        {
+                          "value": 1,
+                          "label": "1"
+                        },
+                        {
+                          "value": 0,
+                          "label": "0"
+                        }
+                      ],
+                      "AMR": [
+                        {
+                          "value": 1,
+                          "label": "1"
+                        },
+                        {
+                          "value": 0,
+                          "label": "0"
+                        }
+                      ],
+                      "IND": [
+                        {
+                          "value": 1,
+                          "label": "1"
+                        }
+                      ],
+                      "DEU": [
+                        {
+                          "value": 1,
+                          "label": "1"
+                        },
+                        {
+                          "value": 0,
+                          "label": "0"
+                        }
+                      ],
+                      "GBR": [
+                        {
+                          "value": 1,
+                          "label": "1"
+                        },
+                        {
+                          "value": 0,
+                          "label": "0"
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            },
+            "decay": {
+              "type": "integer",
+              "required": true,
+              "readOnly": false,
+              "label": "Decay",
+              "minValue": 0,
+              "maxValue": 512
+            },
+            "neutralization": {
+              "type": "choice",
+              "required": true,
+              "readOnly": false,
+              "label": "Neutralization",
+              "choices": {
+                "instrumentType": {
+                  "EQUITY": {
+                    "region": {
+                      "ALL": [
+                        {
+                          "value": "NONE",
+                          "label": "None"
+                        },
+                        {
+                          "value": "REVERSION_AND_MOMENTUM",
+                          "label": "RAM"
+                        },
+                        {
+                          "value": "STATISTICAL",
+                          "label": "Statistical"
+                        },
+                        {
+                          "value": "CROWDING",
+                          "label": "Crowding Factors"
+                        },
+                        {
+                          "value": "FAST",
+                          "label": "Fast Factors"
+                        },
+                        {
+                          "value": "SLOW",
+                          "label": "Slow Factors"
+                        },
+                        {
+                          "value": "MARKET",
+                          "label": "Market"
+                        },
+                        {
+                          "value": "SECTOR",
+                          "label": "Sector"
+                        },
+                        {
+                          "value": "INDUSTRY",
+                          "label": "Industry"
+                        },
+                        {
+                          "value": "SUBINDUSTRY",
+                          "label": "Subindustry"
+                        },
+                        {
+                          "value": "SLOW_AND_FAST",
+                          "label": "Slow + Fast Factors"
+                        }
+                      ],
+                      "USA": [
+                        {
+                          "value": "NONE",
+                          "label": "None"
+                        },
+                        {
+                          "value": "REVERSION_AND_MOMENTUM",
+                          "label": "RAM"
+                        },
+                        {
+                          "value": "STATISTICAL",
+                          "label": "Statistical"
+                        },
+                        {
+                          "value": "CROWDING",
+                          "label": "Crowding Factors"
+                        },
+                        {
+                          "value": "FAST",
+                          "label": "Fast Factors"
+                        },
+                        {
+                          "value": "SLOW",
+                          "label": "Slow Factors"
+                        },
+                        {
+                          "value": "MARKET",
+                          "label": "Market"
+                        },
+                        {
+                          "value": "SECTOR",
+                          "label": "Sector"
+                        },
+                        {
+                          "value": "INDUSTRY",
+                          "label": "Industry"
+                        },
+                        {
+                          "value": "SUBINDUSTRY",
+                          "label": "Subindustry"
+                        },
+                        {
+                          "value": "SLOW_AND_FAST",
+                          "label": "Slow + Fast Factors"
+                        }
+                      ],
+                      "GLB": [
+                        {
+                          "value": "NONE",
+                          "label": "None"
+                        },
+                        {
+                          "value": "REVERSION_AND_MOMENTUM",
+                          "label": "RAM"
+                        },
+                        {
+                          "value": "STATISTICAL",
+                          "label": "Statistical"
+                        },
+                        {
+                          "value": "CROWDING",
+                          "label": "Crowding Factors"
+                        },
+                        {
+                          "value": "FAST",
+                          "label": "Fast Factors"
+                        },
+                        {
+                          "value": "SLOW",
+                          "label": "Slow Factors"
+                        },
+                        {
+                          "value": "MARKET",
+                          "label": "Market"
+                        },
+                        {
+                          "value": "SECTOR",
+                          "label": "Sector"
+                        },
+                        {
+                          "value": "INDUSTRY",
+                          "label": "Industry"
+                        },
+                        {
+                          "value": "SUBINDUSTRY",
+                          "label": "Subindustry"
+                        },
+                        {
+                          "value": "COUNTRY",
+                          "label": "Country / Region"
+                        },
+                        {
+                          "value": "SLOW_AND_FAST",
+                          "label": "Slow + Fast Factors"
+                        }
+                      ],
+                      "EUR": [
+                        {
+                          "value": "NONE",
+                          "label": "None"
+                        },
+                        {
+                          "value": "REVERSION_AND_MOMENTUM",
+                          "label": "RAM"
+                        },
+                        {
+                          "value": "STATISTICAL",
+                          "label": "Statistical"
+                        },
+                        {
+                          "value": "CROWDING",
+                          "label": "Crowding Factors"
+                        },
+                        {
+                          "value": "FAST",
+                          "label": "Fast Factors"
+                        },
+                        {
+                          "value": "SLOW",
+                          "label": "Slow Factors"
+                        },
+                        {
+                          "value": "MARKET",
+                          "label": "Market"
+                        },
+                        {
+                          "value": "SECTOR",
+                          "label": "Sector"
+                        },
+                        {
+                          "value": "INDUSTRY",
+                          "label": "Industry"
+                        },
+                        {
+                          "value": "SUBINDUSTRY",
+                          "label": "Subindustry"
+                        },
+                        {
+                          "value": "COUNTRY",
+                          "label": "Country / Region"
+                        },
+                        {
+                          "value": "SLOW_AND_FAST",
+                          "label": "Slow + Fast Factors"
+                        }
+                      ],
+                      "ASI": [
+                        {
+                          "value": "NONE",
+                          "label": "None"
+                        },
+                        {
+                          "value": "REVERSION_AND_MOMENTUM",
+                          "label": "RAM"
+                        },
+                        {
+                          "value": "STATISTICAL",
+                          "label": "Statistical"
+                        },
+                        {
+                          "value": "CROWDING",
+                          "label": "Crowding Factors"
+                        },
+                        {
+                          "value": "FAST",
+                          "label": "Fast Factors"
+                        },
+                        {
+                          "value": "SLOW",
+                          "label": "Slow Factors"
+                        },
+                        {
+                          "value": "MARKET",
+                          "label": "Market"
+                        },
+                        {
+                          "value": "SECTOR",
+                          "label": "Sector"
+                        },
+                        {
+                          "value": "INDUSTRY",
+                          "label": "Industry"
+                        },
+                        {
+                          "value": "SUBINDUSTRY",
+                          "label": "Subindustry"
+                        },
+                        {
+                          "value": "COUNTRY",
+                          "label": "Country / Region"
+                        },
+                        {
+                          "value": "SLOW_AND_FAST",
+                          "label": "Slow + Fast Factors"
+                        }
+                      ],
+                      "CHN": [
+                        {
+                          "value": "NONE",
+                          "label": "None"
+                        },
+                        {
+                          "value": "REVERSION_AND_MOMENTUM",
+                          "label": "RAM"
+                        },
+                        {
+                          "value": "STATISTICAL",
+                          "label": "Statistical"
+                        },
+                        {
+                          "value": "CROWDING",
+                          "label": "Crowding Factors"
+                        },
+                        {
+                          "value": "FAST",
+                          "label": "Fast Factors"
+                        },
+                        {
+                          "value": "SLOW",
+                          "label": "Slow Factors"
+                        },
+                        {
+                          "value": "MARKET",
+                          "label": "Market"
+                        },
+                        {
+                          "value": "SECTOR",
+                          "label": "Sector"
+                        },
+                        {
+                          "value": "INDUSTRY",
+                          "label": "Industry"
+                        },
+                        {
+                          "value": "SUBINDUSTRY",
+                          "label": "Subindustry"
+                        },
+                        {
+                          "value": "SLOW_AND_FAST",
+                          "label": "Slow + Fast Factors"
+                        }
+                      ],
+                      "JPN": [
+                        {
+                          "value": "NONE",
+                          "label": "None"
+                        },
+                        {
+                          "value": "REVERSION_AND_MOMENTUM",
+                          "label": "RAM"
+                        },
+                        {
+                          "value": "STATISTICAL",
+                          "label": "Statistical"
+                        },
+                        {
+                          "value": "CROWDING",
+                          "label": "Crowding Factors"
+                        },
+                        {
+                          "value": "FAST",
+                          "label": "Fast Factors"
+                        },
+                        {
+                          "value": "SLOW",
+                          "label": "Slow Factors"
+                        },
+                        {
+                          "value": "MARKET",
+                          "label": "Market"
+                        },
+                        {
+                          "value": "SECTOR",
+                          "label": "Sector"
+                        },
+                        {
+                          "value": "INDUSTRY",
+                          "label": "Industry"
+                        },
+                        {
+                          "value": "SUBINDUSTRY",
+                          "label": "Subindustry"
+                        },
+                        {
+                          "value": "SLOW_AND_FAST",
+                          "label": "Slow + Fast Factors"
+                        }
+                      ],
+                      "AMR": [
+                        {
+                          "value": "NONE",
+                          "label": "None"
+                        },
+                        {
+                          "value": "STATISTICAL",
+                          "label": "Statistical"
+                        },
+                        {
+                          "value": "MARKET",
+                          "label": "Market"
+                        },
+                        {
+                          "value": "SECTOR",
+                          "label": "Sector"
+                        },
+                        {
+                          "value": "INDUSTRY",
+                          "label": "Industry"
+                        },
+                        {
+                          "value": "SUBINDUSTRY",
+                          "label": "Subindustry"
+                        },
+                        {
+                          "value": "COUNTRY",
+                          "label": "Country / Region"
+                        }
+                      ],
+                      "IND": [
+                        {
+                          "value": "NONE",
+                          "label": "None"
+                        },
+                        {
+                          "value": "REVERSION_AND_MOMENTUM",
+                          "label": "RAM"
+                        },
+                        {
+                          "value": "STATISTICAL",
+                          "label": "Statistical"
+                        },
+                        {
+                          "value": "CROWDING",
+                          "label": "Crowding Factors"
+                        },
+                        {
+                          "value": "FAST",
+                          "label": "Fast Factors"
+                        },
+                        {
+                          "value": "SLOW",
+                          "label": "Slow Factors"
+                        },
+                        {
+                          "value": "MARKET",
+                          "label": "Market"
+                        },
+                        {
+                          "value": "SECTOR",
+                          "label": "Sector"
+                        },
+                        {
+                          "value": "INDUSTRY",
+                          "label": "Industry"
+                        },
+                        {
+                          "value": "SUBINDUSTRY",
+                          "label": "Subindustry"
+                        },
+                        {
+                          "value": "SLOW_AND_FAST",
+                          "label": "Slow + Fast Factors"
+                        }
+                      ],
+                      "DEU": [
+                        {
+                          "value": "NONE",
+                          "label": "None"
+                        },
+                        {
+                          "value": "REVERSION_AND_MOMENTUM",
+                          "label": "RAM"
+                        },
+                        {
+                          "value": "STATISTICAL",
+                          "label": "Statistical"
+                        },
+                        {
+                          "value": "CROWDING",
+                          "label": "Crowding Factors"
+                        },
+                        {
+                          "value": "FAST",
+                          "label": "Fast Factors"
+                        },
+                        {
+                          "value": "SLOW",
+                          "label": "Slow Factors"
+                        },
+                        {
+                          "value": "MARKET",
+                          "label": "Market"
+                        },
+                        {
+                          "value": "SECTOR",
+                          "label": "Sector"
+                        },
+                        {
+                          "value": "INDUSTRY",
+                          "label": "Industry"
+                        },
+                        {
+                          "value": "SUBINDUSTRY",
+                          "label": "Subindustry"
+                        },
+                        {
+                          "value": "SLOW_AND_FAST",
+                          "label": "Slow + Fast Factors"
+                        }
+                      ],
+                      "GBR": [
+                        {
+                          "value": "NONE",
+                          "label": "None"
+                        },
+                        {
+                          "value": "REVERSION_AND_MOMENTUM",
+                          "label": "RAM"
+                        },
+                        {
+                          "value": "STATISTICAL",
+                          "label": "Statistical"
+                        },
+                        {
+                          "value": "CROWDING",
+                          "label": "Crowding Factors"
+                        },
+                        {
+                          "value": "FAST",
+                          "label": "Fast Factors"
+                        },
+                        {
+                          "value": "SLOW",
+                          "label": "Slow Factors"
+                        },
+                        {
+                          "value": "MARKET",
+                          "label": "Market"
+                        },
+                        {
+                          "value": "SECTOR",
+                          "label": "Sector"
+                        },
+                        {
+                          "value": "INDUSTRY",
+                          "label": "Industry"
+                        },
+                        {
+                          "value": "SUBINDUSTRY",
+                          "label": "Subindustry"
+                        },
+                        {
+                          "value": "SLOW_AND_FAST",
+                          "label": "Slow + Fast Factors"
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            },
+            "truncation": {
+              "type": "float",
+              "required": true,
+              "readOnly": false,
+              "label": "Truncation",
+              "minValue": 0,
+              "maxValue": 1
+            },
+            "lookback": {
+              "type": "integer",
+              "required": false,
+              "readOnly": false,
+              "label": "Lookback",
+              "minValue": 0,
+              "maxValue": 1024
+            },
+            "pasteurization": {
+              "type": "choice",
+              "required": true,
+              "readOnly": false,
+              "label": "Pasteurization",
+              "choices": [
+                {
+                  "value": "ON",
+                  "label": "On"
+                },
+                {
+                  "value": "OFF",
+                  "label": "Off"
+                }
+              ]
+            },
+            "unitHandling": {
+              "type": "choice",
+              "required": true,
+              "readOnly": false,
+              "label": "Unit handling",
+              "choices": [
+                {
+                  "value": "VERIFY",
+                  "label": "Verify"
+                }
+              ]
+            },
+            "nanHandling": {
+              "type": "choice",
+              "required": true,
+              "readOnly": false,
+              "label": "Nan handling",
+              "choices": [
+                {
+                  "value": "ON",
+                  "label": "On"
+                },
+                {
+                  "value": "OFF",
+                  "label": "Off"
+                }
+              ]
+            },
+            "selectionHandling": {
+              "type": "choice",
+              "required": true,
+              "readOnly": false,
+              "label": "Selection handling",
+              "choices": [
+                {
+                  "value": "POSITIVE",
+                  "label": "Positive"
+                },
+                {
+                  "value": "NON_ZERO",
+                  "label": "Non-Zero"
+                },
+                {
+                  "value": "NON_NAN",
+                  "label": "Non-Nan"
+                }
+              ]
+            },
+            "selectionLimit": {
+              "type": "integer",
+              "required": true,
+              "readOnly": false,
+              "label": "Selection limit",
+              "minValue": 10,
+              "maxValue": 1000
+            },
+            "maxTrade": {
+              "type": "choice",
+              "required": false,
+              "readOnly": false,
+              "label": "Max trade",
+              "choices": [
+                {
+                  "value": "OFF",
+                  "label": "Off"
+                },
+                {
+                  "value": "ON",
+                  "label": "On"
+                }
+              ]
+            },
+            "maxPosition": {
+              "type": "choice",
+              "required": false,
+              "readOnly": false,
+              "label": "Max position",
+              "choices": [
+                {
+                  "value": "OFF",
+                  "label": "Off"
+                },
+                {
+                  "value": "ON",
+                  "label": "On"
+                }
+              ]
+            },
+            "language": {
+              "type": "choice",
+              "required": true,
+              "readOnly": false,
+              "label": "Language",
+              "choices": [
+                {
+                  "value": "PYTHON",
+                  "label": "Python"
+                },
+                {
+                  "value": "FASTEXPR",
+                  "label": "Fast Expression"
+                }
+              ]
+            },
+            "visualization": {
+              "type": "boolean",
+              "required": true,
+              "readOnly": false,
+              "label": "Visualization"
+            },
+            "testPeriod": {
+              "type": "string",
+              "required": false,
+              "readOnly": false,
+              "label": "Test period",
+              "minValue": "P0Y0M0D",
+              "maxValue": "P6Y0M0D"
+            },
+            "simulationMode": {
+              "type": "choice",
+              "required": false,
+              "readOnly": false,
+              "label": "Simulation mode",
+              "choices": [
+                {
+                  "value": "FULL",
+                  "label": "FULL"
+                },
+                {
+                  "value": "QUICK",
+                  "label": "QUICK"
+                }
+              ],
+              "default": "FULL"
+            }
+          }
+        },
+        "regular": {
+          "type": "string",
+          "required": true,
+          "readOnly": false,
+          "label": "Regular",
+          "maxLength": 60000
+        },
+        "combo": {
+          "type": "string",
+          "required": true,
+          "readOnly": false,
+          "label": "Combo"
+        },
+        "selection": {
+          "type": "string",
+          "required": true,
+          "readOnly": false,
+          "label": "Selection"
+        },
+        "status": {
+          "type": "string",
+          "required": false,
+          "readOnly": true,
+          "label": "Status"
+        },
+        "message": {
+          "type": "string",
+          "required": false,
+          "readOnly": true,
+          "label": "Message"
+        },
+        "location": {
+          "type": "nested object",
+          "required": false,
+          "readOnly": true,
+          "label": "Location",
+          "child": {
+            "type": "field",
+            "required": true,
+            "readOnly": false
+          }
+        },
+        "links": {
+          "type": "nested object",
+          "required": false,
+          "readOnly": true,
+          "label": "Links",
+          "child": {
+            "type": "field",
+            "required": true,
+            "readOnly": false
+          }
+        },
+        "progress": {
+          "type": "float",
+          "required": false,
+          "readOnly": true,
+          "label": "Progress"
+        },
+        "alpha": {
+          "type": "string",
+          "required": false,
+          "readOnly": true,
+          "label": "Alpha"
+        },
+        "visualizations": {
+          "type": "list",
+          "required": false,
+          "readOnly": true,
+          "label": "Visualizations",
+          "child": {
+            "type": "field",
+            "required": true,
+            "readOnly": false
+          }
+        },
+        "is": {
+          "type": "nested object",
+          "required": false,
+          "readOnly": true,
+          "label": "Is ",
+          "child": {
+            "type": "field",
+            "required": true,
+            "readOnly": false
+          }
+        },
+        "origin": {
+          "type": "string",
+          "required": false,
+          "readOnly": false,
+          "label": "Origin"
+        }
+      }
+    }
+  },
   "rows": [
+    {
+      "InstrumentType": "EQUITY",
+      "Region": "ALL",
+      "Delay": 1,
+      "Universe": [
+        "LARGE",
+        "MEDIUM",
+        "SMALL"
+      ],
+      "Neutralization": [
+        "NONE",
+        "REVERSION_AND_MOMENTUM",
+        "STATISTICAL",
+        "CROWDING",
+        "FAST",
+        "SLOW",
+        "MARKET",
+        "SECTOR",
+        "INDUSTRY",
+        "SUBINDUSTRY",
+        "SLOW_AND_FAST"
+      ]
+    },
     {
       "InstrumentType": "EQUITY",
       "Region": "USA",
       "Delay": 1,
       "Universe": [
         "TOP3000",
+        "TOP2000",
         "TOP1000",
         "TOP500",
         "TOP200",
-        "ILLIQUID_MINVOL1M",
         "TOPSP500"
       ],
       "Neutralization": [
         "NONE",
         "REVERSION_AND_MOMENTUM",
         "STATISTICAL",
-        "STATISTICAL_Q",
         "CROWDING",
-        "CROWDING_Q",
         "FAST",
-        "FAST_Q",
         "SLOW",
-        "SLOW_Q",
         "MARKET",
         "SECTOR",
         "INDUSTRY",
         "SUBINDUSTRY",
-        "SLOW_AND_FAST",
-        "SLOW_AND_FAST_Q"
+        "SLOW_AND_FAST"
       ]
     },
     {
@@ -38,128 +1225,245 @@
       "Delay": 0,
       "Universe": [
         "TOP3000",
+        "TOP2000",
         "TOP1000",
         "TOP500",
         "TOP200",
-        "ILLIQUID_MINVOL1M",
         "TOPSP500"
       ],
       "Neutralization": [
         "NONE",
         "REVERSION_AND_MOMENTUM",
         "STATISTICAL",
-        "STATISTICAL_Q",
         "CROWDING",
-        "CROWDING_Q",
         "FAST",
-        "FAST_Q",
         "SLOW",
-        "SLOW_Q",
         "MARKET",
         "SECTOR",
         "INDUSTRY",
         "SUBINDUSTRY",
-        "SLOW_AND_FAST",
-        "SLOW_AND_FAST_Q"
+        "SLOW_AND_FAST"
       ]
     },
     {
       "InstrumentType": "EQUITY",
-      "Region": "TWN",
+      "Region": "GLB",
       "Delay": 1,
       "Universe": [
-        "TOP500",
-        "TOP100"
+        "TOP3000",
+        "MINVOL1M",
+        "MINVOL10M",
+        "TOPDIV3000"
       ],
       "Neutralization": [
         "NONE",
         "REVERSION_AND_MOMENTUM",
+        "STATISTICAL",
         "CROWDING",
-        "CROWDING_Q",
         "FAST",
-        "FAST_Q",
         "SLOW",
-        "SLOW_Q",
         "MARKET",
         "SECTOR",
         "INDUSTRY",
         "SUBINDUSTRY",
-        "SLOW_AND_FAST",
-        "SLOW_AND_FAST_Q"
+        "COUNTRY",
+        "SLOW_AND_FAST"
       ]
     },
     {
       "InstrumentType": "EQUITY",
-      "Region": "KOR",
+      "Region": "EUR",
+      "Delay": 1,
+      "Universe": [
+        "TOP2500",
+        "TOP1200",
+        "TOP800",
+        "TOP400",
+        "TOPCS1600"
+      ],
+      "Neutralization": [
+        "NONE",
+        "REVERSION_AND_MOMENTUM",
+        "STATISTICAL",
+        "CROWDING",
+        "FAST",
+        "SLOW",
+        "MARKET",
+        "SECTOR",
+        "INDUSTRY",
+        "SUBINDUSTRY",
+        "COUNTRY",
+        "SLOW_AND_FAST"
+      ]
+    },
+    {
+      "InstrumentType": "EQUITY",
+      "Region": "EUR",
+      "Delay": 0,
+      "Universe": [
+        "TOP2500",
+        "TOP1200",
+        "TOP800",
+        "TOP400",
+        "TOPCS1600"
+      ],
+      "Neutralization": [
+        "NONE",
+        "REVERSION_AND_MOMENTUM",
+        "STATISTICAL",
+        "CROWDING",
+        "FAST",
+        "SLOW",
+        "MARKET",
+        "SECTOR",
+        "INDUSTRY",
+        "SUBINDUSTRY",
+        "COUNTRY",
+        "SLOW_AND_FAST"
+      ]
+    },
+    {
+      "InstrumentType": "EQUITY",
+      "Region": "ASI",
+      "Delay": 1,
+      "Universe": [
+        "MINVOL1M",
+        "MINVOL10M",
+        "TOP500"
+      ],
+      "Neutralization": [
+        "NONE",
+        "REVERSION_AND_MOMENTUM",
+        "STATISTICAL",
+        "CROWDING",
+        "FAST",
+        "SLOW",
+        "MARKET",
+        "SECTOR",
+        "INDUSTRY",
+        "SUBINDUSTRY",
+        "COUNTRY",
+        "SLOW_AND_FAST"
+      ]
+    },
+    {
+      "InstrumentType": "EQUITY",
+      "Region": "CHN",
+      "Delay": 0,
+      "Universe": [
+        "TOP2000U"
+      ],
+      "Neutralization": [
+        "NONE",
+        "REVERSION_AND_MOMENTUM",
+        "STATISTICAL",
+        "CROWDING",
+        "FAST",
+        "SLOW",
+        "MARKET",
+        "SECTOR",
+        "INDUSTRY",
+        "SUBINDUSTRY",
+        "SLOW_AND_FAST"
+      ]
+    },
+    {
+      "InstrumentType": "EQUITY",
+      "Region": "CHN",
+      "Delay": 1,
+      "Universe": [
+        "TOP2000U"
+      ],
+      "Neutralization": [
+        "NONE",
+        "REVERSION_AND_MOMENTUM",
+        "STATISTICAL",
+        "CROWDING",
+        "FAST",
+        "SLOW",
+        "MARKET",
+        "SECTOR",
+        "INDUSTRY",
+        "SUBINDUSTRY",
+        "SLOW_AND_FAST"
+      ]
+    },
+    {
+      "InstrumentType": "EQUITY",
+      "Region": "JPN",
+      "Delay": 1,
+      "Universe": [
+        "TOP1600",
+        "TOP1200"
+      ],
+      "Neutralization": [
+        "NONE",
+        "REVERSION_AND_MOMENTUM",
+        "STATISTICAL",
+        "CROWDING",
+        "FAST",
+        "SLOW",
+        "MARKET",
+        "SECTOR",
+        "INDUSTRY",
+        "SUBINDUSTRY",
+        "SLOW_AND_FAST"
+      ]
+    },
+    {
+      "InstrumentType": "EQUITY",
+      "Region": "JPN",
+      "Delay": 0,
+      "Universe": [
+        "TOP1600",
+        "TOP1200"
+      ],
+      "Neutralization": [
+        "NONE",
+        "REVERSION_AND_MOMENTUM",
+        "STATISTICAL",
+        "CROWDING",
+        "FAST",
+        "SLOW",
+        "MARKET",
+        "SECTOR",
+        "INDUSTRY",
+        "SUBINDUSTRY",
+        "SLOW_AND_FAST"
+      ]
+    },
+    {
+      "InstrumentType": "EQUITY",
+      "Region": "AMR",
       "Delay": 1,
       "Universe": [
         "TOP600"
       ],
       "Neutralization": [
         "NONE",
-        "REVERSION_AND_MOMENTUM",
-        "CROWDING",
-        "CROWDING_Q",
-        "FAST",
-        "FAST_Q",
-        "SLOW",
-        "SLOW_Q",
+        "STATISTICAL",
         "MARKET",
         "SECTOR",
         "INDUSTRY",
         "SUBINDUSTRY",
-        "SLOW_AND_FAST",
-        "SLOW_AND_FAST_Q"
+        "COUNTRY"
       ]
     },
     {
       "InstrumentType": "EQUITY",
-      "Region": "JPN",
-      "Delay": 1,
-      "Universe": [
-        "TOP1600",
-        "TOP1200"
-      ],
-      "Neutralization": [
-        "NONE",
-        "REVERSION_AND_MOMENTUM",
-        "CROWDING",
-        "CROWDING_Q",
-        "FAST",
-        "FAST_Q",
-        "SLOW",
-        "SLOW_Q",
-        "MARKET",
-        "SECTOR",
-        "INDUSTRY",
-        "SUBINDUSTRY",
-        "SLOW_AND_FAST",
-        "SLOW_AND_FAST_Q"
-      ]
-    },
-    {
-      "InstrumentType": "EQUITY",
-      "Region": "JPN",
+      "Region": "AMR",
       "Delay": 0,
       "Universe": [
-        "TOP1600",
-        "TOP1200"
+        "TOP600"
       ],
       "Neutralization": [
         "NONE",
-        "REVERSION_AND_MOMENTUM",
-        "CROWDING",
-        "CROWDING_Q",
-        "FAST",
-        "FAST_Q",
-        "SLOW",
-        "SLOW_Q",
+        "STATISTICAL",
         "MARKET",
         "SECTOR",
         "INDUSTRY",
         "SUBINDUSTRY",
-        "SLOW_AND_FAST",
-        "SLOW_AND_FAST_Q"
+        "COUNTRY"
       ]
     },
     {
@@ -172,242 +1476,99 @@
       "Neutralization": [
         "NONE",
         "REVERSION_AND_MOMENTUM",
+        "STATISTICAL",
         "CROWDING",
-        "CROWDING_Q",
         "FAST",
-        "FAST_Q",
         "SLOW",
-        "SLOW_Q",
         "MARKET",
         "SECTOR",
         "INDUSTRY",
         "SUBINDUSTRY",
-        "SLOW_AND_FAST",
-        "SLOW_AND_FAST_Q"
+        "SLOW_AND_FAST"
       ]
     },
     {
       "InstrumentType": "EQUITY",
-      "Region": "HKG",
+      "Region": "DEU",
       "Delay": 1,
       "Universe": [
-        "TOP800",
         "TOP500"
       ],
       "Neutralization": [
         "NONE",
         "REVERSION_AND_MOMENTUM",
-        "CROWDING",
-        "CROWDING_Q",
-        "FAST",
-        "FAST_Q",
-        "SLOW",
-        "SLOW_Q",
-        "MARKET",
-        "SECTOR",
-        "INDUSTRY",
-        "SUBINDUSTRY",
-        "SLOW_AND_FAST",
-        "SLOW_AND_FAST_Q"
-      ]
-    },
-    {
-      "InstrumentType": "EQUITY",
-      "Region": "GLB",
-      "Delay": 1,
-      "Universe": [
-        "TOP3000",
-        "MINVOL1M",
-        "TOPDIV3000"
-      ],
-      "Neutralization": [
-        "NONE",
-        "REVERSION_AND_MOMENTUM",
         "STATISTICAL",
-        "STATISTICAL_Q",
         "CROWDING",
-        "CROWDING_Q",
         "FAST",
-        "FAST_Q",
         "SLOW",
-        "SLOW_Q",
         "MARKET",
         "SECTOR",
         "INDUSTRY",
         "SUBINDUSTRY",
-        "COUNTRY",
-        "SLOW_AND_FAST",
-        "SLOW_AND_FAST_Q"
+        "SLOW_AND_FAST"
       ]
     },
     {
       "InstrumentType": "EQUITY",
-      "Region": "EUR",
-      "Delay": 1,
-      "Universe": [
-        "TOP2500",
-        "TOP1200",
-        "TOP800",
-        "TOP400",
-        "ILLIQUID_MINVOL1M"
-      ],
-      "Neutralization": [
-        "NONE",
-        "REVERSION_AND_MOMENTUM",
-        "STATISTICAL",
-        "STATISTICAL_Q",
-        "CROWDING",
-        "CROWDING_Q",
-        "FAST",
-        "FAST_Q",
-        "SLOW",
-        "SLOW_Q",
-        "MARKET",
-        "SECTOR",
-        "INDUSTRY",
-        "SUBINDUSTRY",
-        "COUNTRY",
-        "SLOW_AND_FAST",
-        "SLOW_AND_FAST_Q"
-      ]
-    },
-    {
-      "InstrumentType": "EQUITY",
-      "Region": "EUR",
+      "Region": "DEU",
       "Delay": 0,
       "Universe": [
-        "TOP2500",
-        "TOP1200",
-        "TOP800",
-        "TOP400",
-        "ILLIQUID_MINVOL1M"
+        "TOP500"
       ],
       "Neutralization": [
         "NONE",
         "REVERSION_AND_MOMENTUM",
         "STATISTICAL",
-        "STATISTICAL_Q",
         "CROWDING",
-        "CROWDING_Q",
         "FAST",
-        "FAST_Q",
         "SLOW",
-        "SLOW_Q",
         "MARKET",
         "SECTOR",
         "INDUSTRY",
         "SUBINDUSTRY",
-        "COUNTRY",
-        "SLOW_AND_FAST",
-        "SLOW_AND_FAST_Q"
+        "SLOW_AND_FAST"
       ]
     },
     {
       "InstrumentType": "EQUITY",
-      "Region": "CHN",
+      "Region": "GBR",
       "Delay": 1,
       "Universe": [
-        "TOP2000U"
-      ],
-      "Neutralization": [
-        "NONE",
-        "REVERSION_AND_MOMENTUM",
-        "CROWDING",
-        "CROWDING_Q",
-        "FAST",
-        "FAST_Q",
-        "SLOW",
-        "SLOW_Q",
-        "MARKET",
-        "SECTOR",
-        "INDUSTRY",
-        "SUBINDUSTRY",
-        "SLOW_AND_FAST",
-        "SLOW_AND_FAST_Q"
-      ]
-    },
-    {
-      "InstrumentType": "EQUITY",
-      "Region": "CHN",
-      "Delay": 0,
-      "Universe": [
-        "TOP2000U"
-      ],
-      "Neutralization": [
-        "NONE",
-        "REVERSION_AND_MOMENTUM",
-        "CROWDING",
-        "CROWDING_Q",
-        "FAST",
-        "FAST_Q",
-        "SLOW",
-        "SLOW_Q",
-        "MARKET",
-        "SECTOR",
-        "INDUSTRY",
-        "SUBINDUSTRY",
-        "SLOW_AND_FAST",
-        "SLOW_AND_FAST_Q"
-      ]
-    },
-    {
-      "InstrumentType": "EQUITY",
-      "Region": "ASI",
-      "Delay": 1,
-      "Universe": [
-        "MINVOL1M",
-        "ILLIQUID_MINVOL1M"
+        "TOP700"
       ],
       "Neutralization": [
         "NONE",
         "REVERSION_AND_MOMENTUM",
         "STATISTICAL",
-        "STATISTICAL_Q",
         "CROWDING",
-        "CROWDING_Q",
         "FAST",
-        "FAST_Q",
         "SLOW",
-        "SLOW_Q",
         "MARKET",
         "SECTOR",
         "INDUSTRY",
         "SUBINDUSTRY",
-        "COUNTRY",
-        "SLOW_AND_FAST",
-        "SLOW_AND_FAST_Q"
+        "SLOW_AND_FAST"
       ]
     },
     {
       "InstrumentType": "EQUITY",
-      "Region": "AMR",
-      "Delay": 1,
-      "Universe": [
-        "TOP600"
-      ],
-      "Neutralization": [
-        "NONE",
-        "MARKET",
-        "SECTOR",
-        "INDUSTRY",
-        "SUBINDUSTRY",
-        "COUNTRY"
-      ]
-    },
-    {
-      "InstrumentType": "EQUITY",
-      "Region": "AMR",
+      "Region": "GBR",
       "Delay": 0,
       "Universe": [
-        "TOP600"
+        "TOP700"
       ],
       "Neutralization": [
         "NONE",
+        "REVERSION_AND_MOMENTUM",
+        "STATISTICAL",
+        "CROWDING",
+        "FAST",
+        "SLOW",
         "MARKET",
         "SECTOR",
         "INDUSTRY",
         "SUBINDUSTRY",
-        "COUNTRY"
+        "SLOW_AND_FAST"
       ]
     }
   ]

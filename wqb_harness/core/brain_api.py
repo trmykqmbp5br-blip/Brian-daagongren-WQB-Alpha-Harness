@@ -41,13 +41,21 @@ def get_simulation_result_json(http: BrainHttp, alpha_id: str) -> dict[str, Any]
     return resp.json() or {}
 
 
-def get_alpha_pnl(http: BrainHttp, alpha_id: str) -> dict[str, Any]:
-    resp = http.request("GET", API + "/alphas/" + alpha_id + "/recordsets/pnl")
+def get_alpha_pnl(http: BrainHttp, alpha_id: str, *, max_wait_s: float = 1800) -> dict[str, Any]:
+    resp = http.poll(
+        API + "/alphas/" + alpha_id + "/recordsets/pnl",
+        max_wait_s=max_wait_s,
+        done=lambda r: bool((r.text or "").strip()),
+    )
     return resp.json() if (resp.text or "").strip() else {}
 
 
-def get_alpha_yearly_stats(http: BrainHttp, alpha_id: str) -> list[dict[str, Any]]:
-    resp = http.request("GET", API + "/alphas/" + alpha_id + "/recordsets/yearly-stats")
+def get_alpha_yearly_stats(http: BrainHttp, alpha_id: str, *, max_wait_s: float = 1800) -> list[dict[str, Any]]:
+    resp = http.poll(
+        API + "/alphas/" + alpha_id + "/recordsets/yearly-stats",
+        max_wait_s=max_wait_s,
+        done=lambda r: bool((r.text or "").strip()),
+    )
     payload = resp.json() if (resp.text or "").strip() else {}
     records = payload.get("records") or []
     props = payload.get("schema", {}).get("properties", [])
@@ -57,8 +65,12 @@ def get_alpha_yearly_stats(http: BrainHttp, alpha_id: str) -> list[dict[str, Any
     return []
 
 
-def get_prod_corr(http: BrainHttp, alpha_id: str) -> dict[str, Any]:
-    resp = http.request("GET", API + "/alphas/" + alpha_id + "/correlations/prod")
+def get_prod_corr(http: BrainHttp, alpha_id: str, *, max_wait_s: float = 1800) -> dict[str, Any]:
+    resp = http.poll(
+        API + "/alphas/" + alpha_id + "/correlations/prod",
+        max_wait_s=max_wait_s,
+        done=lambda r: bool((r.text or "").strip()),
+    )
     return resp.json() if (resp.text or "").strip() else {}
 
 
