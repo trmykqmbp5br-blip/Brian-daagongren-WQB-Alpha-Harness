@@ -1001,7 +1001,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         cfg = load_settings(args.config)
 
     reports_dir = Path(args.reports_dir) if args.reports_dir else DEFAULT_REPORTS_DIR
-    _configure_logging(reports_dir)
+    from wqb_harness.core.logging_setup import configure as _configure_rotating
+    _configure_rotating(PACKAGE_ROOT / "logs")
     exchange = TaskExchange(tasks_dir=args.tasks_dir, config=cfg)
 
     if hasattr(args, "max_sims"):

@@ -164,6 +164,8 @@ class Scheduler:
                 threading.Thread(target=self._worker, args=(pool, pool + "-" + str(i)), daemon=True).start()
         while not self.stop_file.exists():
             try:
+                from wqb_harness.core.ops import write_heartbeat
+                write_heartbeat(self.storage)
                 self.tick()
             except Exception as exc:
                 logger.warning("[daemon] planner tick failed: %s", exc)
