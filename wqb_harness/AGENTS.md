@@ -1,12 +1,15 @@
 # WQB Alpha Harness — Universal Agent Manual
 
-You are running in **Zero-Key Host Harness Mode** (`host_harness`). Python owns all deterministic simulation, AST repair, dedup, KB retrieval, correlation, and gating; you only read task envelopes under `workspace/tasks/`, reason, and write schema-valid JSON results.
+Primary workflow: **unattended daemon** (`harness_cli daemon`, durable `job_queue`); CLI is secondary. AI envelopes auto-solve (`harness.mode: auto_llm`); humans only approve/reject on the Web 待确认 page. See `../改进实施交接文档.md`. Python owns deterministic sim/repair/dedup/KB/corr/gating and the single metric `portfolio_score` (ΔSharpe).
 
 ## Hard Safety Redlines (Never Violate)
 1. **Do NOT weaken `core/` guardrails**: Exact-4 multi-simulation, 90-day submitted field ban, 300s cross-process ProdCorr lock, and `--max-sims` hard budgets (positive multiples of 4).
 2. **NEVER expose or call `submit_alpha`**: Highest platform action is `mark_alpha_blue` + human review report export.
 3. **Zero heavy dependencies**: Keep Layer 2 on built-in SQLite FTS5. Never hardcode API keys.
-4. **Protect production DB**: `--dry-run` always isolates to `data/wqb_dry_run_state.db`; never delete `data/wqb_state.db`.
+4. **Protect production DB**: `--dry-run` always isolates to `data/wqb_dry_run_state.db`; never delete `data/wqb_state.db`. Schema changes must be idempotent and backup first (T00).
+5. **No plaintext secrets**: never commit credentials/cookies/tokens; test fixtures must scrub e-mails to `***@***`.
+6. **Online authorization required**: live quota-consuming commands need explicit user approval; mark live network tests `@pytest.mark.live` (skipped by default).
+7. **Human review only**: passing audit sets `PENDING_REVIEW`, never auto-blue; approval is done by a human on the review page.
 
 ## Standard Zero-Key Workflow (`python -m wqb_harness.pipelines.harness_cli ...` or `start_web.bat`)
 1. **Inspect & Radar**: `status [--region USA]` | `radar` | `probe-fields --region USA --universe TOP3000 --dataset <ds>`
