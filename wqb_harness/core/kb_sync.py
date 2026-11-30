@@ -325,13 +325,21 @@ class KBSyncManager:
             ]
             for tbl in tables:
                 cols = {r[1].lower() for r in conn.execute(f"PRAGMA table_info({tbl})").fetchall()}
-                if not (cols & {"title", "subject", "body", "content", "qa_summary"}):
+                if not (cols & {"title", "subject", "body", "content", "qa_summary", "post_content", "comment_content"}):
                     continue
+                # wqb-cli community DB uses post_content/comment_content, comment_num/vote_num.
                 for idx, row in enumerate(conn.execute(f"SELECT * FROM {tbl}").fetchall()):
                     d = {k.lower(): row[k] for k in row.keys()}
                     title = str(d.get("title") or d.get("subject") or f"{tbl}_{idx}").strip()
-                    body = str(d.get("qa_summary") or d.get("body") or d.get("content") or "").strip()
-                    iid = str(d.get("item_id") or d.get("id") or f"{tbl}_{idx}")
+                    body = str(
+                        d.get("qa_summary") or d.get("body") or d.get("content")
+                        or d.get("post_content") or d.get("comment_content") or ""
+                    ).strip()
+                    iid = str(d.get("item_id") or d.get("id") or d.get("topic_id") or f"{tbl}_{idx}")
+                    vote_count = int(
+                        d.get("vote_count") or d.get("votes") or d.get("vote_num") or 0
+                    )
+                    comment_count = int(d.get("comment_count") or d.get("comment_num") or 0 or 0)
                     self.kb_store.upsert_community_item(
                         item_id=iid,
                         source_type=f"sqlite:{tbl}",
@@ -340,8 +348,8 @@ class KBSyncManager:
                         keywords=str(d.get("keywords") or ""),
                         qa_summary=body[:2000],
                         code_templates=str(d.get("code_templates") or ""),
-                        vote_count=int(d.get("vote_count") or d.get("votes") or 0),
-                        comment_count=int(d.get("comment_count") or 0),
+                        vote_count=vote_count,
+                        comment_count=comment_count,
                         post_date=str(d.get("post_date") or d.get("created_at") or ""),
                         raw_url=str(d.get("raw_url") or d.get("url") or ""),
                         is_cleaned=int(d.get("is_cleaned") or 0),
