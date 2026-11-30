@@ -203,6 +203,10 @@ knowledge_base:
   max_total_prescriptions_in_task: 5   # 注入单次优化任务包的处方总数硬上限（防上下文膨胀）
   optional_embedding_enabled: false    # 默认关闭重型向量依赖，纯 SQLite FTS5 + 权重打分零延迟启动
 
+allocator:                             # T18 自适应额度分配
+  window_days: 14
+  explore_ratio: 0.15
+
 radar:                                 # T16 分散化雷达
   pyramid_weight: 0.1
   candidate_targets:
