@@ -13,5 +13,6 @@ wqb_harness/kb/external/*.lock
 wqb_harness/workspace/
 wqb_harness/reports/
 wqb_harness/logs/
+wqb_harness/reports/*.log
 wqb_harness/tests/fixtures/live/**/raw_unscrubbed/
 .env
