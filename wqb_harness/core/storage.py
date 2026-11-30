@@ -216,6 +216,11 @@ _COLUMN_MIGRATIONS: dict[str, tuple[tuple[str, str], ...]] = {
         ("review_json", "ALTER TABLE alphas_record ADD COLUMN review_json TEXT"),
         ("rank_sign_ratio", "ALTER TABLE alphas_record ADD COLUMN rank_sign_ratio REAL"),
         ("parent_alpha_ids_json", "ALTER TABLE alphas_record ADD COLUMN parent_alpha_ids_json TEXT"),
+        ("portfolio_delta_sharpe", "ALTER TABLE alphas_record ADD COLUMN portfolio_delta_sharpe REAL"),
+        ("portfolio_score", "ALTER TABLE alphas_record ADD COLUMN portfolio_score REAL"),
+        ("portfolio_max_corr", "ALTER TABLE alphas_record ADD COLUMN portfolio_max_corr REAL"),
+        ("score_version", "ALTER TABLE alphas_record ADD COLUMN score_version TEXT"),
+        ("scored_at", "ALTER TABLE alphas_record ADD COLUMN scored_at TIMESTAMP"),
     ),
     "blocker_streaks": (
         (
@@ -339,6 +344,10 @@ class StorageManager:
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_alphas_region_dataset_tier "
             "ON alphas_record(region, dataset_id, tier)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_alphas_score "
+            "ON alphas_record(region, portfolio_score)"
         )
 
     # ------------------------------------------------------------------
@@ -583,6 +592,28 @@ class StorageManager:
         with self._connect() as conn:
             rows = conn.execute(sql, params).fetchall()
         return {row["alpha_id"]: json.loads(row["pnl_json"]) for row in rows}
+
+    def get_all_os_pnls(self) -> dict[str, dict[str, float]]:
+        """Return OS cumulative PnL for all regions (T05 all_regions baseline)."""
+        with self._connect() as conn:
+            rows = conn.execute("SELECT alpha_id, pnl_json FROM os_alphas_pnl").fetchall()
+        return {row["alpha_id"]: json.loads(row["pnl_json"]) for row in rows}
+
+    def update_alpha_score(self, alpha_id: str, result: Any) -> None:
+        """Persist T05 portfolio score columns for an alpha record (idempotent)."""
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE alphas_record SET portfolio_delta_sharpe = ?, portfolio_score = ?, "
+                "portfolio_max_corr = ?, score_version = ?, scored_at = CURRENT_TIMESTAMP "
+                "WHERE alpha_id = ?",
+                (
+                    getattr(result, "delta_sharpe", None),
+                    getattr(result, "score", None),
+                    getattr(result, "max_corr", None),
+                    getattr(result, "version", "v1"),
+                    alpha_id,
+                ),
+            )
 
     # ------------------------------------------------------------------
     # Table 3: submitted_field_usage (90-day ban & none/seen/heavy tiers)
