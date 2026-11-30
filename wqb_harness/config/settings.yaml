@@ -84,6 +84,7 @@ correlation:
 anti_overfit_and_dedup:
   submitted_field_ban_days: 90         # 滚动 90 天内已提交字段全角色硬禁
   max_duplicates_per_batch: 2          # 单批命中历史 MD5 超过此值直接截断并抛错
+  max_variants_per_family: 48          # T15 单家族最大变体数
   rank_sign_min_sharpe_ratio: 0.50     # rank(alpha) 和 sign(alpha) 的 Sharpe 不得低于原值的 50%
   atom_single_dataset_lock: true       # 默认锁死单数据集 ATOM 模式（免测严苛 IS Ladder）；手动深水区才解锁跨数据集
   max_turnover: 0.40                   # [内部更严：软提示; 实际硬拦截用官方 HIGH_TURNOVER limit，见 T07] 换手率软提示上限
@@ -201,6 +202,10 @@ knowledge_base:
   layer2_random_explore: 2             # Layer 2 随机探索抽样数（防 RAG 信息茧房）
   max_total_prescriptions_in_task: 5   # 注入单次优化任务包的处方总数硬上限（防上下文膨胀）
   optional_embedding_enabled: false    # 默认关闭重型向量依赖，纯 SQLite FTS5 + 权重打分零延迟启动
+
+overfit:                               # T15 防过拟合
+  min_dsr: 0.90                        # 终审 DSR 下限；低于则 REJECTED (LOW_DSR)
+  neutralization_swap_test: false      # 换中性化复测（消耗额度，默认关闭）
 
 notify:                                # T13 通知
   webhook_format: "wecom"              # wecom | dingtalk（WQB_NOTIFY_WEBHOOK 环境变量）

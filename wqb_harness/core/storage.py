@@ -297,6 +297,8 @@ _COLUMN_MIGRATIONS: dict[str, tuple[tuple[str, str], ...]] = {
         ("scored_at", "ALTER TABLE alphas_record ADD COLUMN scored_at TIMESTAMP"),
         ("pnl_json", "ALTER TABLE alphas_record ADD COLUMN pnl_json TEXT"),
         ("template_id", "ALTER TABLE alphas_record ADD COLUMN template_id TEXT"),
+        ("family_id", "ALTER TABLE alphas_record ADD COLUMN family_id TEXT"),
+        ("dsr", "ALTER TABLE alphas_record ADD COLUMN dsr REAL"),
     ),
     "blocker_streaks": (
         (
@@ -466,8 +468,8 @@ class StorageManager:
             dataset_id, seed_id, parent_alpha_id,
             sharpe, fitness, turnover, margin, long_count, short_count,
             fail_ra_count, self_corr, prod_corr, status, checks_json, yearly_stats_json,
-            tier, review_json, rank_sign_ratio, pnl_json
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            tier, review_json, rank_sign_ratio, pnl_json, family_id
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(md5_hash) DO UPDATE SET
             alpha_id = COALESCE(excluded.alpha_id, alphas_record.alpha_id),
             sharpe = COALESCE(excluded.sharpe, alphas_record.sharpe),
@@ -518,6 +520,7 @@ class StorageManager:
             review_json,
             rank_sign_ratio,
             json.dumps(result.pnl_series, ensure_ascii=False) if result.pnl_series else None,
+            self._family_for(tier, dataset_id, seed_id, parent_alpha_id),
         )
         with self._connect() as conn:
             conn.execute(sql, params)
@@ -679,6 +682,18 @@ class StorageManager:
         with self._connect() as conn:
             rows = conn.execute(sql, params).fetchall()
         return {row["alpha_id"]: json.loads(row["pnl_json"]) for row in rows}
+
+    def _family_for(self, tier: int, dataset_id: str | None, seed_id: int | None, parent_alpha_id: str | None) -> str:
+        if tier == 0:
+            return "seed:" + str(seed_id or dataset_id or "tier0")
+        if parent_alpha_id:
+            with self._connect() as conn:
+                found = conn.execute(
+                    "SELECT family_id FROM alphas_record WHERE alpha_id = ?", (parent_alpha_id,)
+                ).fetchone()
+            if found and found["family_id"]:
+                return str(found["family_id"])
+        return "seed:" + str(seed_id or parent_alpha_id or dataset_id or "unknown")
 
     def upsert_official_check_limits(
         self,
