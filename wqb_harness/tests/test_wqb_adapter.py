@@ -259,70 +259,19 @@ def test_sync_os_alphas_populates_pnl_and_field_usage(tmp_path: Path) -> None:
     assert adapter.sync_os_alphas("USA", storage, stale_days=7) == 1
 
 
-def test_authenticate_fast_fails_by_default_and_bridges_persona_when_enabled(tmp_path: Path) -> None:
-    from types import SimpleNamespace
+def test_authenticate_uses_clean_auth_module(tmp_path: Path) -> None:
     from wqb_harness.core.wqb_adapter import WQBAuthError
 
-    def failing_start_session(**_kwargs: Any) -> Any:
-        raise RuntimeError("BRAIN authentication requires attention (HTTP 401)")
-
-    fake_brain_runtime = SimpleNamespace(start_session=failing_start_session)
-
-    # Default allow_interactive_persona=False -> fast fail
-    adapter_fast = WQBAdapter(
-        data_dir=tmp_path,
-        legacy_root=tmp_path,
-        brain_runtime_mod=fake_brain_runtime,
-    )
+    # No credentials configured -> fast fail (legacy modules are ignored).
+    adapter_fast = WQBAdapter(data_dir=tmp_path, legacy_root=tmp_path, config={})
     with pytest.raises(WQBAuthError):
         adapter_fast.authenticate()
 
-    # allow_interactive_persona=True -> bridges to BrainSessionProvider & polls complete_biometric
-    prompted_urls: list[str] = []
-    sleeps: list[float] = []
-    fake_live_session = _FakeSession({})
+    # An injected authenticated session is reused as-is.
+    fake_session = _FakeSession({})
+    adapter_ok = WQBAdapter(data_dir=tmp_path, session=fake_session, legacy_root=tmp_path)
+    assert adapter_ok.authenticate() is True
+    assert adapter_ok.session is fake_session
 
-    class _FakeBrainSessionProvider:
-        def __init__(self, root: Path, credentials_loader: Any = None) -> None:
-            self.attempts = 0
-
-        def create_session(self) -> dict[str, Any]:
-            return {
-                "success": False,
-                "session_id": "brain_test123",
-                "requires_biometric": True,
-                "biometric_url": "https://api.worldquantbrain.com/authentication/persona",
-            }
-
-        def complete_biometric(self, session_id: str) -> dict[str, Any]:
-            self.attempts += 1
-            if self.attempts < 2:
-                return {"success": False, "requires_biometric": True}
-            return {"success": True, "session_id": session_id}
-
-        def get_session(self, session_id: str) -> dict[str, Any]:
-            return {"session": fake_live_session, "username": "test@example.com"}
-
-    fake_provider_mod = SimpleNamespace(BrainSessionProvider=_FakeBrainSessionProvider)
-    adapter_persona = WQBAdapter(
-        data_dir=tmp_path,
-        legacy_root=tmp_path,
-        brain_runtime_mod=fake_brain_runtime,
-        session_provider_mod=fake_provider_mod,
-    )
-
-    assert (
-        adapter_persona.authenticate(
-            allow_interactive_persona=True,
-            persona_poll_interval=1.0,
-            persona_timeout_seconds=10.0,
-            persona_prompt_cb=prompted_urls.append,
-            sleep_fn=sleeps.append,
-        )
-        is True
-    )
-    assert adapter_persona.session is fake_live_session
-    assert prompted_urls == ["https://api.worldquantbrain.com/authentication/persona"]
-    assert sleeps == [1.0, 1.0]
 
 

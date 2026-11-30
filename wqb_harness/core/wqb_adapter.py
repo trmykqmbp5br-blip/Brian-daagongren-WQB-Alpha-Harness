@@ -10,22 +10,33 @@ when available, while enforcing Phase 1 harness guardrails:
 from __future__ import annotations
 
 import ast
-import importlib.util
 import json
 import logging
 import os
 import re
 import sys
 import time
+import warnings
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from types import ModuleType
 from typing import Any, Callable, Iterator
 
 import pandas as pd
 import requests
 
+from wqb_harness.core.auth import create_session
+from wqb_harness.core.brain_api import (
+    get_alpha_pnl as api_get_alpha_pnl,
+    get_alpha_yearly_stats as api_get_alpha_yearly_stats,
+    get_datafields as api_get_datafields,
+    get_operators as api_get_operators,
+    get_prod_corr as api_get_prod_corr,
+    get_simulation_result_json as api_get_simulation_result,
+    multisimulation_progress as api_multisimulation_progress,
+    set_alpha_properties as api_set_alpha_properties,
+    start_simulation as api_start_simulation,
+)
 from wqb_harness.core.config import DEFAULT_DATA_DIR, load_settings
 from wqb_harness.core.http_client import (
     BrainHttp,
@@ -48,13 +59,7 @@ from wqb_harness.core.official_settings import (
 logger = logging.getLogger(__name__)
 
 BRAIN_API_URL = "https://api.worldquantbrain.com"
-DEFAULT_LEGACY_ROOT = Path(os.environ.get("WQB_LEGACY_ROOT", r"D:\打工人"))
-_LEGACY_ACE_CANDIDATES = (
-    Path(".agents") / "skills" / "brain-inspectrawtemplate-create-setting" / "ace_lib.py",
-    Path(".claude") / "skills" / "brain-inspectRawTemplate-create-Setting" / "ace_lib.py",
-    Path("untracked") / "skills" / "brain-inspectRawTemplate-create-Setting" / "ace_lib.py",
-    Path("ace_lib.py"),
-)
+DEFAULT_LEGACY_ROOT = Path(r"D:\打工人")  # deprecated: credentials data source only
 _GROUP_BUILTINS = {"market", "sector", "industry", "subindustry", "country", "exchange"}
 
 
@@ -62,42 +67,16 @@ class BatchSizeError(ValueError):
     """Raised when multi-simulation batch size violates the strict exact-4 rule."""
 
 
-def _load_module_from_file(module_name: str, file_path: Path) -> ModuleType | None:
-    """Dynamically load a Python module from an explicit file path (supporting sibling imports)."""
-    if not file_path.is_file():
-        return None
-    parent_dir = str(file_path.parent)
-    added_to_path = False
-    try:
-        if parent_dir not in sys.path:
-            sys.path.insert(0, parent_dir)
-            added_to_path = True
-        spec = importlib.util.spec_from_file_location(module_name, str(file_path))
-        if spec is None or spec.loader is None:
-            return None
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        return module
-    except Exception as exc:  # pragma: no cover - defensive guard for optional legacy import
-        logger.warning("Failed to load legacy module %s from %s: %s", module_name, file_path, exc)
-        return None
-    finally:
-        if added_to_path and parent_dir in sys.path:
-            sys.path.remove(parent_dir)
-
-
 def _basic_extract_fields(expression: str) -> set[str]:
-    """Lightweight AST/regex fallback field extractor to avoid circular import with ast_corrector."""
+    """Lightweight AST/regex fallback field extractor (no legacy imports)."""
     if not expression or not expression.strip():
         return set()
-    # Replace FastExpr logical/ternary tokens minimally for best-effort AST parse
     cleaned = expression.replace("&&", " and ").replace("||", " or ")
     try:
         tree = ast.parse(cleaned, mode="exec")
     except SyntaxError:
         tokens = set(re.findall(r"\b[a-zA-Z_][a-zA-Z0-9_]*\b", expression))
         return {t for t in tokens if t not in _GROUP_BUILTINS and not t.startswith("ts_")}
-
     call_names: set[str] = set()
     assigned_names: set[str] = set()
     loaded_names: set[str] = set()
@@ -374,9 +353,9 @@ class WQBAdapter:
         session: requests.Session | Any | None = None,
         credentials: tuple[str, str] | None = None,
         prod_corr_lock: ProdCorrLock | None = None,
-        brain_runtime_mod: ModuleType | None = None,
-        ace_lib_mod: ModuleType | None = None,
-        session_provider_mod: ModuleType | None = None,
+        brain_runtime_mod: Any | None = None,  # deprecated (T03)
+        ace_lib_mod: Any | None = None,  # deprecated (T03)
+        session_provider_mod: Any | None = None,  # deprecated (T03)
         storage: Any | None = None,
         enforce_official_settings: bool = False,
     ) -> None:
@@ -411,27 +390,13 @@ class WQBAdapter:
             lock_path=self.data_dir / "prod_corr_last_time.lock",
             cooldown_seconds=cooldown,
         )
-
-        # Dynamically bind legacy wrapper modules from D:\打工人 (if available)
-        self._brain_runtime = brain_runtime_mod or self._discover_brain_runtime()
-        self._ace_lib = ace_lib_mod or self._discover_ace_lib()
-        self._session_provider_mod = session_provider_mod or self._discover_session_provider()
-
-    def _discover_brain_runtime(self) -> ModuleType | None:
-        return _load_module_from_file("_wqb_legacy_brain_runtime", self.legacy_root / "brain_runtime.py")
-
-    def _discover_ace_lib(self) -> ModuleType | None:
-        for rel in _LEGACY_ACE_CANDIDATES:
-            candidate = self.legacy_root / rel
-            if candidate.is_file():
-                return _load_module_from_file("_wqb_legacy_ace_lib", candidate)
-        return None
-
-    def _discover_session_provider(self) -> ModuleType | None:
-        return _load_module_from_file(
-            "_wqb_legacy_workflow_brain_sessions",
-            self.legacy_root / "tools" / "workflow_brain_sessions.py",
-        )
+        # T03: no legacy modules are loaded; the old directory is only a data source.
+        if brain_runtime_mod is not None or ace_lib_mod is not None or session_provider_mod is not None:
+            warnings.warn(
+                "Legacy module injection parameters are deprecated (T03) and ignored.",
+                DeprecationWarning,
+                stacklevel=2,
+            )
 
     def _new_authenticated_session(self) -> Any:
         """Session factory for BrainHttp: reuse injected session or authenticate."""
@@ -440,7 +405,6 @@ class WQBAdapter:
     def _force_reauthenticate(self) -> None:
         """Drop the cached session so the next factory call performs a fresh login."""
         self.session = None
-        self._brain_runtime = self._discover_brain_runtime()
         self.authenticate()
 
     def _ensure_session(self) -> Any:
@@ -449,6 +413,7 @@ class WQBAdapter:
         if self.session is None:
             raise WQBAuthError("No active WQB session available")
         return self.session
+
     # ------------------------------------------------------------------
     # §4.1 Required Public Interface
     # ------------------------------------------------------------------
@@ -462,131 +427,60 @@ class WQBAdapter:
         persona_prompt_cb: Callable[[str], None] | None = None,
         sleep_fn: Callable[[float], None] | None = None,
     ) -> bool:
-        """Authenticate using the existing legacy ``brain_runtime.start_session`` wrapper.
+        """Authenticate through the in-repo clean auth module (T03).
 
         Args:
-            allow_interactive_persona: If False (default), fail fast when Persona biometric
-                authentication is required. If True, bridge to legacy
-                ``tools/workflow_brain_sessions.py`` (``BrainSessionProvider``) to surface the
-                biometric verification URL and poll until completion.
-            persona_poll_interval: Seconds between ``complete_biometric`` checks.
-            persona_timeout_seconds: Maximum wait budget for Persona completion.
-            persona_prompt_cb: Optional callback invoked with the Persona URL (defaults to logging).
+            allow_interactive_persona: If False, fail fast when Persona biometric auth
+                is required. If True, expose the URL via persona_prompt_cb and poll.
+            persona_poll_interval: Seconds between biometric checks.
+            persona_timeout_seconds: Maximum wait budget for biometric completion.
+            persona_prompt_cb: Optional callback invoked with the biometric URL.
             sleep_fn: Optional sleep function (injectable for unit tests).
         """
         if self.session is not None:
             return True
 
-        if allow_interactive_persona:
-            return self._authenticate_via_persona_bridge(
-                poll_interval=persona_poll_interval,
-                timeout_seconds=persona_timeout_seconds,
-                prompt_cb=persona_prompt_cb,
+        cfg = dict(self.cfg)
+        if self._credentials is not None:
+            # Injected credentials take priority over the config file.
+            cfg["auth"] = dict(cfg.get("auth", {}))
+            cfg["auth"]["credentials_file"] = ""
+        if not allow_interactive_persona:
+            # Fail fast on Persona by lowering the budget to a single check.
+            def _on_biometric(url: str) -> None:
+                if persona_prompt_cb is not None:
+                    persona_prompt_cb(url)
+                raise WQBAuthError("BRAIN Persona biometric authentication required: " + url)
+
+            self.session = create_session(
+                cfg,
+                on_biometric=_on_biometric,
+                biometric_timeout_s=persona_timeout_seconds,
                 sleep_fn=sleep_fn or time.sleep,
             )
+            return True
 
-        config_json = self.legacy_root / "user_config.json"
-        if self._brain_runtime is not None and hasattr(self._brain_runtime, "start_session"):
-            try:
-                self.session = self._brain_runtime.start_session(
-                    path=config_json if self._credentials is None else None,
-                    credentials=self._credentials,
-                )
-                return True
-            except Exception as exc:
-                raise WQBAuthError(f"Legacy brain_runtime authentication failed: {exc}") from exc
+        def _on_biometric(url: str) -> None:
+            if persona_prompt_cb is not None:
+                persona_prompt_cb(url)
+            else:
+                logger.warning("BRAIN Persona biometric authentication required: %s", url)
 
-        # Fallback only if legacy brain_runtime.py is unavailable on the host
-        creds = self._credentials
-        if creds is None:
-            email = os.environ.get("WQB_EMAIL") or os.environ.get("BRAIN_EMAIL")
-            password = os.environ.get("WQB_PASSWORD") or os.environ.get("BRAIN_PASSWORD")
-            if email and password:
-                creds = (email, password)
-        if creds is None:
-            raise WQBAuthError(
-                f"Neither legacy brain_runtime ({self.legacy_root}) nor WQB credentials are available"
-            )
-        sess = requests.Session()
-        sess.auth = creds
-        resp = sess.post(f"{BRAIN_API_URL}/authentication", timeout=30)
-        if resp.status_code not in (200, 201):
-            sess.close()
-            raise WQBAuthError(f"WQB authentication failed with HTTP {resp.status_code}")
-        self.session = sess
+        self.session = create_session(
+            cfg,
+            on_biometric=_on_biometric,
+            biometric_timeout_s=persona_timeout_seconds,
+            sleep_fn=sleep_fn or time.sleep,
+        )
         return True
 
-    def _authenticate_via_persona_bridge(
-        self,
-        *,
-        poll_interval: float,
-        timeout_seconds: float,
-        prompt_cb: Callable[[str], None] | None,
-        sleep_fn: Callable[[float], None],
-    ) -> bool:
-        """Bridge interactive Persona biometric auth to ``tools/workflow_brain_sessions.py``."""
-        if self._session_provider_mod is None or not hasattr(self._session_provider_mod, "BrainSessionProvider"):
-            raise WQBAuthError(
-                f"Interactive Persona bridge requested, but legacy workflow_brain_sessions.py "
-                f"was not found under {self.legacy_root}"
-            )
-
-        legacy_dir = str(self.legacy_root)
-        added_path = False
-        if legacy_dir not in sys.path:
-            sys.path.insert(0, legacy_dir)
-            added_path = True
-
-        try:
-            credentials_loader = (lambda _p: self._credentials) if self._credentials is not None else None
-            provider = self._session_provider_mod.BrainSessionProvider(
-                self.legacy_root,
-                credentials_loader=credentials_loader,
-            )
-            init_res = provider.create_session()
-            session_id = init_res["session_id"]
-
-            if init_res.get("requires_biometric"):
-                biometric_url = str(init_res.get("biometric_url") or "")
-                if prompt_cb is not None:
-                    prompt_cb(biometric_url)
-                else:
-                    logger.warning(
-                        "BRAIN Persona biometric authentication required. Open URL to verify: %s",
-                        biometric_url,
-                    )
-
-                max_attempts = max(1, int(timeout_seconds / max(poll_interval, 0.01)))
-                for _ in range(max_attempts):
-                    sleep_fn(poll_interval)
-                    status = provider.complete_biometric(session_id)
-                    if status.get("success"):
-                        break
-                else:
-                    raise WQBAuthError(
-                        f"BRAIN Persona biometric authentication timed out after {timeout_seconds:.0f}s"
-                    )
-
-            record = provider.get_session(session_id)
-            if not record or record.get("session") is None:
-                raise WQBAuthError("BrainSessionProvider returned no active session")
-            self.session = record["session"]
-            return True
-        except WQBAuthError:
-            raise
-        except Exception as exc:
-            raise WQBAuthError(f"Interactive Persona authentication failed: {exc}") from exc
-        finally:
-            if added_path and legacy_dir in sys.path:
-                sys.path.remove(legacy_dir)
-
     def attach_storage(self, storage: Any) -> None:
-        """Bind a ``StorageManager`` instance for SQLite field caching and in-flight batch recovery."""
+        """Bind a StorageManager instance for SQLite field caching and in-flight batch recovery."""
         self.storage = storage
 
     def refresh_sim_options(self) -> dict[str, Any]:
-        """Fetch live ``OPTIONS /simulations`` from WQB and persist ``sim_options_snapshot.json``."""
-        session = self._ensure_session()
+        """Fetch live OPTIONS /simulations from WQB and persist sim_options_snapshot.json."""
+        self._ensure_session()
         resp = self.http.request("OPTIONS", f"{BRAIN_API_URL}/simulations")
         resp.raise_for_status()
         snapshot = build_sim_options_snapshot(resp.json())
@@ -606,7 +500,7 @@ class WQBAdapter:
         universe: str,
         instrument_type: str = "EQUITY",
     ) -> list[str]:
-        """Filter neutralization candidates dynamically against ``sim_options_snapshot.json``."""
+        """Filter neutralization candidates dynamically against sim_options_snapshot.json."""
         if not self.sim_options_cache_path.is_file():
             return candidates
         try:
@@ -647,48 +541,16 @@ class WQBAdapter:
             if cached:
                 return cached
 
-        session = self._ensure_session()
-        results: list[dict[str, Any]] = []
-
-        if self._ace_lib is not None and hasattr(self._ace_lib, "get_datafields"):
-            df = self._ace_lib.get_datafields(
-                session,
-                instrument_type=instrument_type,
-                region=region.upper(),
-                delay=int(delay),
-                universe=universe.upper(),
-                dataset_id=dataset_id,
-                data_type=data_type,
-            )
-            if isinstance(df, pd.DataFrame):
-                results = df.to_dict(orient="records")
-            elif isinstance(df, list):
-                results = df
-        else:
-            # Paginated REST fallback using the authenticated session
-            limit = 50
-            offset = 0
-            while True:
-                params: dict[str, Any] = {
-                    "instrumentType": instrument_type,
-                    "region": region.upper(),
-                    "delay": int(delay),
-                    "universe": universe.upper(),
-                    "dataset.id": dataset_id,
-                    "limit": limit,
-                    "offset": offset,
-                }
-                if data_type and data_type.upper() != "ALL":
-                    params["type"] = data_type.upper()
-                resp = self.http.request("GET", f"{BRAIN_API_URL}/data-fields", params=params)
-                resp.raise_for_status()
-                payload = resp.json()
-                batch = payload.get("results") or []
-                results.extend(batch)
-                total = int(payload.get("count", len(results)))
-                offset += limit
-                if not batch or len(results) >= total:
-                    break
+        self._ensure_session()
+        results = api_get_datafields(
+            self.http,
+            instrument_type=instrument_type,
+            region=region,
+            delay=delay,
+            universe=universe,
+            dataset_id=dataset_id,
+            data_type=data_type,
+        )
 
         if self.storage is not None and results:
             self.storage.upsert_datafields_cache(
@@ -708,23 +570,8 @@ class WQBAdapter:
             if isinstance(cached, list):
                 return cached
 
-        session = self._ensure_session()
-        operators: list[dict[str, Any]]
-        if self._ace_lib is not None and hasattr(self._ace_lib, "get_operators"):
-            raw = self._ace_lib.get_operators(session)
-            if isinstance(raw, pd.DataFrame):
-                operators = raw.to_dict(orient="records")
-            elif isinstance(raw, list):
-                operators = raw
-            elif isinstance(raw, dict):
-                operators = list(raw.get("operators") or raw.get("results") or [])
-            else:
-                operators = []
-        else:
-            resp = self.http.request("GET", f"{BRAIN_API_URL}/operators")
-            resp.raise_for_status()
-            raw = resp.json()
-            operators = raw if isinstance(raw, list) else list(raw.get("operators") or raw.get("results") or [])
+        self._ensure_session()
+        operators = api_get_operators(self.http)
 
         self.operators_cache_path.parent.mkdir(parents=True, exist_ok=True)
         self.operators_cache_path.write_text(
@@ -753,7 +600,7 @@ class WQBAdapter:
                 f"got {len(expressions)}. Single-alpha degradation is forbidden."
             )
 
-        session = self._ensure_session()
+        self._ensure_session()
         settings_payload = shared_settings.to_wqb_payload()
         if self.enforce_official_settings and self.sim_options_cache_path.is_file():
             validate_official_settings(settings_payload, self.sim_options_cache_path)
@@ -790,11 +637,7 @@ class WQBAdapter:
 
         resp: Any = None
         if not resumed_inflight:
-            # Start multi-simulation (prefer legacy ace_lib if present)
-            if self._ace_lib is not None and hasattr(self._ace_lib, "start_simulation"):
-                resp = self._ace_lib.start_simulation(session, sim_payloads)
-            else:
-                resp = self.http.request("POST", f"{BRAIN_API_URL}/simulations", json=sim_payloads)
+            resp = api_start_simulation(self.http, sim_payloads)
             if getattr(resp, "status_code", 0) not in (200, 201):
                 raise RuntimeError(
                     f"Multi-simulation creation failed (HTTP {getattr(resp, 'status_code', 'unknown')})"
@@ -813,19 +656,8 @@ class WQBAdapter:
                 )
 
         # Poll parent multi-simulation until children appear
-        children: list[str] = []
-        if (not resumed_inflight) and self._ace_lib is not None and hasattr(self._ace_lib, "multisimulation_progress"):
-            progress_result = self._ace_lib.multisimulation_progress(session, resp)
-            if isinstance(progress_result, dict) and progress_result.get("completed"):
-                children = list((progress_result.get("result") or {}).get("children") or [])
-        else:
-            max_wait = float(self.cfg.get("simulation", {}).get("poll_max_wait_seconds", 1800))
-            poll = self.http.poll(
-                location,
-                max_wait_s=max_wait,
-                done=lambda r: "children" in (r.json() or {}),
-            )
-            children = list((poll.json() or {}).get("children") or [])
+        max_wait = float(self.cfg.get("simulation", {}).get("poll_max_wait_seconds", 1800))
+        children = api_multisimulation_progress(self.http, location, max_wait_s=max_wait)
 
         if len(children) != required_size:
             if self.storage is not None:
@@ -862,12 +694,7 @@ class WQBAdapter:
                 )
                 continue
 
-            if self._ace_lib is not None and hasattr(self._ace_lib, "get_simulation_result_json"):
-                detail = self._ace_lib.get_simulation_result_json(session, alpha_id)
-            else:
-                detail_resp = self.http.request("GET", f"{BRAIN_API_URL}/alphas/{alpha_id}")
-                detail_resp.raise_for_status()
-                detail = detail_resp.json()
+            detail = api_get_simulation_result(self.http, alpha_id)
 
             pnl = self.get_alpha_pnl(alpha_id) if fetch_pnl else None
             yearly = self.get_alpha_yearly_stats(alpha_id) if fetch_yearly_stats else None
@@ -886,46 +713,13 @@ class WQBAdapter:
 
     def get_alpha_pnl(self, alpha_id: str) -> dict[str, float]:
         """Fetch cumulative daily PnL series for an alpha as {YYYY-MM-DD: float}."""
-        session = self._ensure_session()
-        if self._ace_lib is not None and hasattr(self._ace_lib, "get_alpha_pnl"):
-            raw = self._ace_lib.get_alpha_pnl(session, alpha_id)
-            return parse_pnl_payload(raw)
-
-        while True:
-            resp = self.http.request("GET", f"{BRAIN_API_URL}/alphas/{alpha_id}/recordsets/pnl")
-            retry_after = float(resp.headers.get("Retry-After", 0) or 0)
-            if retry_after > 0:
-                time.sleep(retry_after)
-                continue
-            resp.raise_for_status()
-            if not (resp.text or "").strip():
-                return {}
-            return parse_pnl_payload(resp.json())
+        self._ensure_session()
+        return parse_pnl_payload(api_get_alpha_pnl(self.http, alpha_id))
 
     def get_alpha_yearly_stats(self, alpha_id: str) -> list[dict[str, Any]]:
         """Fetch yearly statistics for an alpha."""
-        session = self._ensure_session()
-        if self._ace_lib is not None and hasattr(self._ace_lib, "get_alpha_yearly_stats"):
-            df = self._ace_lib.get_alpha_yearly_stats(session, alpha_id)
-            if isinstance(df, pd.DataFrame):
-                return df.to_dict(orient="records")
-            if isinstance(df, list):
-                return df
-
-        while True:
-            resp = self.http.request("GET", f"{BRAIN_API_URL}/alphas/{alpha_id}/recordsets/yearly-stats")
-            retry_after = float(resp.headers.get("Retry-After", 0) or 0)
-            if retry_after > 0:
-                time.sleep(retry_after)
-                continue
-            resp.raise_for_status()
-            payload = resp.json() if (resp.text or "").strip() else {}
-            records = payload.get("records") or []
-            props = payload.get("schema", {}).get("properties", [])
-            col_names = [p.get("name") for p in props if isinstance(p, dict)]
-            if col_names and records:
-                return [dict(zip(col_names, row)) for row in records]
-            return []
+        self._ensure_session()
+        return api_get_alpha_yearly_stats(self.http, alpha_id)
 
     def sync_os_alphas(
         self,
@@ -1047,39 +841,12 @@ class WQBAdapter:
     def check_prod_correlation(self, alpha_id: str) -> float:
         """Query WQB production correlation protected by the 300s cross-process ProdCorrLock."""
         self.prod_corr_lock.acquire()
-        session = self._ensure_session()
-
-        if self._ace_lib is not None and hasattr(self._ace_lib, "get_prod_corr"):
-            raw = self._ace_lib.get_prod_corr(session, alpha_id)
-            return parse_prod_corr_payload(raw)
-
-        while True:
-            resp = self.http.request("GET", f"{BRAIN_API_URL}/alphas/{alpha_id}/correlations/prod")
-            retry_after = float(resp.headers.get("Retry-After", 0) or 0)
-            if retry_after > 0:
-                time.sleep(retry_after)
-                continue
-            resp.raise_for_status()
-            if not (resp.text or "").strip():
-                return 0.0
-            return parse_prod_corr_payload(resp.json())
+        self._ensure_session()
+        return parse_prod_corr_payload(api_get_prod_corr(self.http, alpha_id))
 
     def mark_alpha_blue(self, alpha_id: str, description: str) -> bool:
         """Tag an alpha BLUE with its evolutionary description (never submits in Phase 1)."""
-        session = self._ensure_session()
-        if self._ace_lib is not None and hasattr(self._ace_lib, "set_alpha_properties"):
-            resp = self._ace_lib.set_alpha_properties(
-                session,
-                alpha_id,
-                color="BLUE",
-                regular_desc=description,
-            )
-            return getattr(resp, "status_code", 200) in (200, 201, 204)
-
-        resp = self.http.request(
-            "PATCH",
-            f"{BRAIN_API_URL}/alphas/{alpha_id}",
-            json={"color": "BLUE", "regular": {"description": description}},
-        )
+        self._ensure_session()
+        resp = api_set_alpha_properties(self.http, alpha_id, color="BLUE", regular_desc=description)
         resp.raise_for_status()
         return resp.status_code in (200, 201, 204)
