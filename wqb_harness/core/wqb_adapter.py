@@ -27,6 +27,16 @@ import pandas as pd
 import requests
 
 from wqb_harness.core.config import DEFAULT_DATA_DIR, load_settings
+from wqb_harness.core.http_client import (
+    BrainHttp,
+    RetryPolicy,
+    WQBAuthError,
+    WQBConcurrencyLimitError,
+    WQBHttpError,
+    WQBPollTimeoutError,
+    WQBRateLimitError,
+    WQBQuotaExceededError,
+)
 from wqb_harness.core.models import SimResult, SimSettings
 from wqb_harness.core.official_settings import (
     OfficialSettingsError,
@@ -50,10 +60,6 @@ _GROUP_BUILTINS = {"market", "sector", "industry", "subindustry", "country", "ex
 
 class BatchSizeError(ValueError):
     """Raised when multi-simulation batch size violates the strict exact-4 rule."""
-
-
-class WQBAuthError(RuntimeError):
-    """Raised when WorldQuant BRAIN authentication fails or is unavailable."""
 
 
 def _load_module_from_file(module_name: str, file_path: Path) -> ModuleType | None:
@@ -385,6 +391,21 @@ class WQBAdapter:
         self.storage = storage
         self.enforce_official_settings = enforce_official_settings
 
+        # T02: all platform HTTP traffic flows through BrainHttp.
+        http_cfg = self.cfg.get("http", {})
+        policy = RetryPolicy(
+            max_attempts=int(http_cfg.get("max_attempts", 8)),
+            base_delay=float(http_cfg.get("base_delay", 2.0)),
+            max_delay=float(http_cfg.get("max_delay", 120.0)),
+            connect_timeout=float(http_cfg.get("connect_timeout", 10.0)),
+            read_timeout=float(http_cfg.get("read_timeout", 60.0)),
+        )
+        self.http = BrainHttp(
+            session_factory=self._new_authenticated_session,
+            policy=policy,
+            cfg=self.cfg,
+            reauth_hook=self._force_reauthenticate,
+        )
         cooldown = float(self.cfg.get("correlation", {}).get("prod_corr_cooldown_seconds", 300))
         self.prod_corr_lock = prod_corr_lock or ProdCorrLock(
             lock_path=self.data_dir / "prod_corr_last_time.lock",
@@ -412,13 +433,22 @@ class WQBAdapter:
             self.legacy_root / "tools" / "workflow_brain_sessions.py",
         )
 
+    def _new_authenticated_session(self) -> Any:
+        """Session factory for BrainHttp: reuse injected session or authenticate."""
+        return self._ensure_session()
+
+    def _force_reauthenticate(self) -> None:
+        """Drop the cached session so the next factory call performs a fresh login."""
+        self.session = None
+        self._brain_runtime = self._discover_brain_runtime()
+        self.authenticate()
+
     def _ensure_session(self) -> Any:
         if self.session is None:
             self.authenticate()
         if self.session is None:
             raise WQBAuthError("No active WQB session available")
         return self.session
-
     # ------------------------------------------------------------------
     # §4.1 Required Public Interface
     # ------------------------------------------------------------------
@@ -557,7 +587,7 @@ class WQBAdapter:
     def refresh_sim_options(self) -> dict[str, Any]:
         """Fetch live ``OPTIONS /simulations`` from WQB and persist ``sim_options_snapshot.json``."""
         session = self._ensure_session()
-        resp = session.options(f"{BRAIN_API_URL}/simulations")
+        resp = self.http.request("OPTIONS", f"{BRAIN_API_URL}/simulations")
         resp.raise_for_status()
         snapshot = build_sim_options_snapshot(resp.json())
         self.sim_options_cache_path.parent.mkdir(parents=True, exist_ok=True)
@@ -650,7 +680,7 @@ class WQBAdapter:
                 }
                 if data_type and data_type.upper() != "ALL":
                     params["type"] = data_type.upper()
-                resp = session.get(f"{BRAIN_API_URL}/data-fields", params=params)
+                resp = self.http.request("GET", f"{BRAIN_API_URL}/data-fields", params=params)
                 resp.raise_for_status()
                 payload = resp.json()
                 batch = payload.get("results") or []
@@ -691,7 +721,7 @@ class WQBAdapter:
             else:
                 operators = []
         else:
-            resp = session.get(f"{BRAIN_API_URL}/operators")
+            resp = self.http.request("GET", f"{BRAIN_API_URL}/operators")
             resp.raise_for_status()
             raw = resp.json()
             operators = raw if isinstance(raw, list) else list(raw.get("operators") or raw.get("results") or [])
@@ -764,7 +794,7 @@ class WQBAdapter:
             if self._ace_lib is not None and hasattr(self._ace_lib, "start_simulation"):
                 resp = self._ace_lib.start_simulation(session, sim_payloads)
             else:
-                resp = session.post(f"{BRAIN_API_URL}/simulations", json=sim_payloads)
+                resp = self.http.request("POST", f"{BRAIN_API_URL}/simulations", json=sim_payloads)
             if getattr(resp, "status_code", 0) not in (200, 201):
                 raise RuntimeError(
                     f"Multi-simulation creation failed (HTTP {getattr(resp, 'status_code', 'unknown')})"
@@ -789,15 +819,13 @@ class WQBAdapter:
             if isinstance(progress_result, dict) and progress_result.get("completed"):
                 children = list((progress_result.get("result") or {}).get("children") or [])
         else:
-            while True:
-                poll = session.get(location)
-                retry_after = float(poll.headers.get("Retry-After", 0) or 0)
-                if retry_after > 0:
-                    time.sleep(retry_after)
-                    continue
-                body = poll.json()
-                children = list(body.get("children") or [])
-                break
+            max_wait = float(self.cfg.get("simulation", {}).get("poll_max_wait_seconds", 1800))
+            poll = self.http.poll(
+                location,
+                max_wait_s=max_wait,
+                done=lambda r: "children" in (r.json() or {}),
+            )
+            children = list((poll.json() or {}).get("children") or [])
 
         if len(children) != required_size:
             if self.storage is not None:
@@ -813,15 +841,13 @@ class WQBAdapter:
         results: list[SimResult] = []
         for expr, child_ref in zip(expressions, children):
             child_url = child_ref if str(child_ref).startswith("http") else f"{BRAIN_API_URL}/simulations/{child_ref}"
-            child_data: dict[str, Any] = {}
-            while True:
-                child_resp = session.get(child_url)
-                retry_after = float(child_resp.headers.get("Retry-After", 0) or 0)
-                if retry_after > 0:
-                    time.sleep(retry_after)
-                    continue
-                child_data = child_resp.json()
-                break
+            max_wait = float(self.cfg.get("simulation", {}).get("poll_max_wait_seconds", 1800))
+            child_resp = self.http.poll(
+                child_url,
+                max_wait_s=max_wait,
+                done=lambda r: ("alpha" in (r.json() or {})) or (r.json() or {}).get("status") in {"ERROR", "FAIL"},
+            )
+            child_data = child_resp.json() or {}
 
             alpha_id = child_data.get("alpha")
             if not alpha_id:
@@ -839,7 +865,7 @@ class WQBAdapter:
             if self._ace_lib is not None and hasattr(self._ace_lib, "get_simulation_result_json"):
                 detail = self._ace_lib.get_simulation_result_json(session, alpha_id)
             else:
-                detail_resp = session.get(f"{BRAIN_API_URL}/alphas/{alpha_id}")
+                detail_resp = self.http.request("GET", f"{BRAIN_API_URL}/alphas/{alpha_id}")
                 detail_resp.raise_for_status()
                 detail = detail_resp.json()
 
@@ -866,7 +892,7 @@ class WQBAdapter:
             return parse_pnl_payload(raw)
 
         while True:
-            resp = session.get(f"{BRAIN_API_URL}/alphas/{alpha_id}/recordsets/pnl")
+            resp = self.http.request("GET", f"{BRAIN_API_URL}/alphas/{alpha_id}/recordsets/pnl")
             retry_after = float(resp.headers.get("Retry-After", 0) or 0)
             if retry_after > 0:
                 time.sleep(retry_after)
@@ -887,7 +913,7 @@ class WQBAdapter:
                 return df
 
         while True:
-            resp = session.get(f"{BRAIN_API_URL}/alphas/{alpha_id}/recordsets/yearly-stats")
+            resp = self.http.request("GET", f"{BRAIN_API_URL}/alphas/{alpha_id}/recordsets/yearly-stats")
             retry_after = float(resp.headers.get("Retry-After", 0) or 0)
             if retry_after > 0:
                 time.sleep(retry_after)
@@ -966,7 +992,7 @@ class WQBAdapter:
                 "limit": limit,
                 "offset": offset,
             }
-            resp = session.get(f"{BRAIN_API_URL}/users/self/alphas", params=params)
+            resp = self.http.request("GET", f"{BRAIN_API_URL}/users/self/alphas", params=params)
             resp.raise_for_status()
             payload = resp.json()
             items = payload.get("results") or []
@@ -1028,7 +1054,7 @@ class WQBAdapter:
             return parse_prod_corr_payload(raw)
 
         while True:
-            resp = session.get(f"{BRAIN_API_URL}/alphas/{alpha_id}/correlations/prod")
+            resp = self.http.request("GET", f"{BRAIN_API_URL}/alphas/{alpha_id}/correlations/prod")
             retry_after = float(resp.headers.get("Retry-After", 0) or 0)
             if retry_after > 0:
                 time.sleep(retry_after)
@@ -1050,7 +1076,8 @@ class WQBAdapter:
             )
             return getattr(resp, "status_code", 200) in (200, 201, 204)
 
-        resp = session.patch(
+        resp = self.http.request(
+            "PATCH",
             f"{BRAIN_API_URL}/alphas/{alpha_id}",
             json={"color": "BLUE", "regular": {"description": description}},
         )
