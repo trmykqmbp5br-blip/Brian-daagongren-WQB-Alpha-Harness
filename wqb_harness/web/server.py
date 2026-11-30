@@ -203,23 +203,58 @@ class HarnessAppContext:
         return KBStore(kb_dir=self.kb_dir, config=self.cfg)
 
     def _available_datasets(self, region: str = "USA", delay: int = 1, universe: str = "TOP3000") -> list[dict[str, str]]:
-        """Dataset IDs from the platform /data-sets endpoint; config targets as fallback."""
-        ids: list[str] = []
+        """Dataset categories (broad groups) from /data-sets.
+
+        Each item is a platform category; its value is the representative dataset id
+        (highest pyramid multiplier in the category) so downstream CLI still gets an id."""
+        rows: list[dict[str, Any]] = []
         try:
             from wqb_harness.core.brain_api import get_datasets
             adapter = self.adapter_for(dry_run=False)
             if self.auth_status.get("connected"):
-                for row in get_datasets(adapter.http, region=region, delay=delay, universe=universe):
-                    did = str(row.get("id") or "").strip()
-                    if did and did not in ids:
-                        ids.append(did)
+                rows = get_datasets(adapter.http, region=region, delay=delay, universe=universe)
         except Exception as exc:
             logger.warning("[Web] dataset catalogue fetch failed: %s", exc)
-        if not ids:
-            for target in self.cfg.get("radar", {}).get("candidate_targets", []) + self.cfg.get("daemon", {}).get("default_targets", []):
-                parts = str(target).strip().split("/")
-                if len(parts) >= 4 and parts[3] and parts[3] not in ids:
-                    ids.append(parts[3])
+
+        groups: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            cat = row.get("category") or {}
+            cat_id = str(cat.get("id") or "other") if isinstance(cat, dict) else str(cat or "other")
+            cat_name = str(cat.get("name") or cat_id) if isinstance(cat, dict) else cat_id
+            did = str(row.get("id") or "").strip()
+            if not did:
+                continue
+            try:
+                pyramid = float(row.get("pyramidMultiplier") or 0.0)
+            except (TypeError, ValueError):
+                pyramid = 0.0
+            g = groups.setdefault(cat_id, {"label": cat_name, "rank": -1.0, "id": "", "count": 0})
+            g["count"] += 1
+            # Prefer a category's widely-used dataset (userCount), then pyramid multiplier.
+            try:
+                users = float(row.get("userCount") or 0.0)
+            except (TypeError, ValueError):
+                users = 0.0
+            rank = users + pyramid * 10.0
+            if did == "fundamental6":
+                rank += 1_000_000.0  # preserve the well-known default for Fundamental
+            if rank > g["rank"]:
+                g["rank"] = rank
+                g["id"] = did
+
+        if groups:
+            out = [
+                {"id": g["id"], "label": f"{g['label']} ({g['count']})"}
+                for g in sorted(groups.values(), key=lambda x: x["label"])
+            ]
+            return out
+
+        # fallback: config targets only (no fabricated dataset ids)
+        ids: list[str] = []
+        for target in self.cfg.get("radar", {}).get("candidate_targets", []) + self.cfg.get("daemon", {}).get("default_targets", []):
+            parts = str(target).strip().split("/")
+            if len(parts) >= 4 and parts[3] and parts[3] not in ids:
+                ids.append(parts[3])
         return [{"id": d, "label": d} for d in ids]
     def _quota_status(self) -> dict[str, Any]:
         from wqb_harness.core.quota import QuotaGuard
