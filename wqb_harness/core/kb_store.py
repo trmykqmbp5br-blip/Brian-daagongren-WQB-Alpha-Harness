@@ -1,0 +1,819 @@
+"""Task 3: Dual-Layer Knowledge Base Store (Layer 1 Obsidian Markdown + Layer 2 SQLite FTS5).
+
+Zero heavy ML/vector dependencies: Layer 2 uses Python's built-in SQLite FTS5 (BM25 + authority
++ recency decay) with AEGIS-style core + random exploration sampling for sub-100ms cold starts.
+"""
+from __future__ import annotations
+
+import math
+import random
+import re
+import sqlite3
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from pydantic import BaseModel, Field
+
+from wqb_harness.core.config import PACKAGE_ROOT, load_settings
+from wqb_harness.core.memory_graph import MemoryGraphManager
+from wqb_harness.core.task_exchange import atomic_write_text
+
+_FTS_SCHEMA_SQL = """
+PRAGMA journal_mode=WAL;
+
+CREATE TABLE IF NOT EXISTS community_items (
+    item_id TEXT PRIMARY KEY,
+    source_type TEXT NOT NULL DEFAULT 'forum',
+    title TEXT NOT NULL,
+    symptom_tags TEXT NOT NULL DEFAULT '',
+    keywords TEXT NOT NULL DEFAULT '',
+    qa_summary TEXT NOT NULL DEFAULT '',
+    code_templates TEXT NOT NULL DEFAULT '',
+    vote_count INTEGER NOT NULL DEFAULT 0,
+    comment_count INTEGER NOT NULL DEFAULT 0,
+    post_date TEXT NOT NULL DEFAULT '',
+    raw_url TEXT NOT NULL DEFAULT '',
+    is_cleaned INTEGER NOT NULL DEFAULT 0,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS community_fts USING fts5(
+    item_id UNINDEXED,
+    title,
+    symptom_tags,
+    keywords,
+    qa_summary,
+    code_templates
+);
+"""
+
+_PLAYBOOK_HEADER_RE = re.compile(r"^###\s+\[([^\]]+)\]\s+([A-Z0-9_]+)\s*\|\s*(.+?)\s*$")
+_BLOCKER_HEADER_RE = re.compile(r"^###\s+\[([^\]]+)\]\s+([^/]+?)\s*/\s*([A-Z0-9_]+)\s*\|\s*(.+?)\s*$")
+_KV_RE = re.compile(r"^-\s+\*\*([^*]+)\*\*:\s*(.*)$")
+
+
+class PlaybookEntry(BaseModel):
+    """Structured prescription from Layer 1 Markdown playbook or Layer 2 FTS5 community hit."""
+
+    prescription_id: str = ""
+    symptom: str
+    title: str
+    region: str = "GLOBAL"
+    category: str = "ALL"
+    tactic_signature: str
+    operator_pattern: str = ""
+    evidence: str = ""
+    boundary: str = ""
+    source: str = "layer1"
+    score: float = 1.0
+
+
+class BlockerRule(BaseModel):
+    """Falsified tactic blacklist entry stored in ``kb/blockers/{REGION}_blockers.md``."""
+
+    blocker_id: str = ""
+    region: str
+    category: str = "general"
+    dataset_id: str = ""
+    symptom: str
+    tactic_signature: str
+    fail_streak: int = 3
+    reason: str = ""
+
+
+class KBQueryResult(BaseModel):
+    """Unified dual-layer retrieval output capped to protect host context window SNR."""
+
+    region: str
+    category: str
+    symptom: str
+    prescriptions: list[PlaybookEntry] = Field(default_factory=list)
+    blockers: list[BlockerRule] = Field(default_factory=list)
+    layer1_hits: int = 0
+    layer2_hits: int = 0
+    layer2_explore_hits: int = 0
+
+
+def parse_playbook_markdown(text: str) -> list[PlaybookEntry]:
+    """Losslessly parse Obsidian-compatible Layer 1 playbook markdown blocks."""
+    entries: list[PlaybookEntry] = []
+    current: dict[str, Any] | None = None
+
+    def _flush() -> None:
+        if current is None:
+            return
+        entries.append(
+            PlaybookEntry(
+                prescription_id=current["prescription_id"],
+                symptom=current.get("symptom", current["header_symptom"]).upper(),
+                title=current["title"],
+                region=current.get("region", "GLOBAL").upper(),
+                category=current.get("category", "ALL"),
+                tactic_signature=current.get("tactic_signature", "").strip(),
+                operator_pattern=current.get("operator_pattern", "").strip().strip("`"),
+                evidence=current.get("evidence", "").strip(),
+                boundary=current.get("boundary", "").strip(),
+                source="layer1",
+                score=1.0,
+            )
+        )
+
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        m_head = _PLAYBOOK_HEADER_RE.match(line)
+        if m_head:
+            _flush()
+            current = {
+                "prescription_id": m_head.group(1).strip(),
+                "header_symptom": m_head.group(2).strip().upper(),
+                "title": m_head.group(3).strip(),
+            }
+            continue
+        if current is None:
+            continue
+        m_kv = _KV_RE.match(line)
+        if not m_kv:
+            continue
+        key = m_kv.group(1).strip().lower()
+        val = m_kv.group(2).strip()
+        if key == "scope":
+            m_reg = re.search(r"region=([^\s|]+)", val, flags=re.IGNORECASE)
+            m_cat = re.search(r"category=([^\s|]+)", val, flags=re.IGNORECASE)
+            if m_reg:
+                current["region"] = m_reg.group(1).strip().upper()
+            if m_cat:
+                current["category"] = m_cat.group(1).strip()
+        elif key == "symptom":
+            current["symptom"] = val.upper()
+        elif key == "tactic signature":
+            current["tactic_signature"] = val
+        elif key == "operator pattern":
+            current["operator_pattern"] = val.strip("`")
+        elif key == "evidence":
+            current["evidence"] = val
+        elif key == "boundary":
+            current["boundary"] = val
+
+    _flush()
+    return entries
+
+
+def render_playbook_markdown(entries: list[PlaybookEntry], header_title: str) -> str:
+    """Render Layer 1 playbook entries into clean Obsidian-compatible Markdown."""
+    lines: list[str] = [f"# {header_title}", ""]
+    for e in entries:
+        lines.extend(
+            [
+                f"### [{e.prescription_id}] {e.symptom.upper()} | {e.title}",
+                f"- **Scope**: region={e.region.upper()} | category={e.category}",
+                f"- **Symptom**: {e.symptom.upper()}",
+                f"- **Tactic Signature**: {e.tactic_signature}",
+                f"- **Operator Pattern**: `{e.operator_pattern}`",
+                f"- **Evidence**: {e.evidence}",
+                f"- **Boundary**: {e.boundary}",
+                "",
+            ]
+        )
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def parse_blocker_markdown(text: str) -> list[BlockerRule]:
+    """Losslessly parse Layer 1 blocker blacklist markdown blocks."""
+    rules: list[BlockerRule] = []
+    current: dict[str, Any] | None = None
+
+    def _flush() -> None:
+        if current is None:
+            return
+        rules.append(
+            BlockerRule(
+                blocker_id=current["blocker_id"],
+                region=current.get("region", "GLOBAL").upper(),
+                category=current.get("category", current["header_category"]).strip(),
+                dataset_id=current.get("dataset_id", "").strip(),
+                symptom=current.get("symptom", current["header_symptom"]).upper(),
+                tactic_signature=current.get("tactic_signature", current["header_tactic"]).strip(),
+                fail_streak=int(current.get("fail_streak", 3)),
+                reason=current.get("reason", "").strip(),
+            )
+        )
+
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        m_head = _BLOCKER_HEADER_RE.match(line)
+        if m_head:
+            _flush()
+            current = {
+                "blocker_id": m_head.group(1).strip(),
+                "header_category": m_head.group(2).strip(),
+                "header_symptom": m_head.group(3).strip().upper(),
+                "header_tactic": m_head.group(4).strip(),
+            }
+            continue
+        if current is None:
+            continue
+        if line.startswith("- **Region**:"):
+            m_reg = re.search(r"\*\*Region\*\*:\s*([^|]+)", line)
+            m_cat = re.search(r"\*\*Category\*\*:\s*([^|]+)", line)
+            m_ds = re.search(r"\*\*Dataset\*\*:\s*(.+)$", line)
+            if m_reg:
+                current["region"] = m_reg.group(1).strip().upper()
+            if m_cat:
+                current["category"] = m_cat.group(1).strip()
+            if m_ds:
+                current["dataset_id"] = m_ds.group(1).strip()
+            continue
+        m_kv = _KV_RE.match(line)
+        if not m_kv:
+            continue
+        key = m_kv.group(1).strip().lower()
+        val = m_kv.group(2).strip()
+        if key == "symptom":
+            current["symptom"] = val.upper()
+        elif key == "tactic signature":
+            current["tactic_signature"] = val
+        elif key == "fail streak":
+            try:
+                current["fail_streak"] = int(val)
+            except ValueError:
+                current["fail_streak"] = 3
+        elif key == "reason":
+            current["reason"] = val
+
+    _flush()
+    return rules
+
+
+def render_blocker_markdown(rules: list[BlockerRule], region: str) -> str:
+    """Render Layer 1 blocker rules into clean Obsidian-compatible Markdown."""
+    lines: list[str] = [f"# {region.upper()} Falsified Tactic Blockers", ""]
+    for r in rules:
+        lines.extend(
+            [
+                f"### [{r.blocker_id}] {r.category} / {r.symptom.upper()} | {r.tactic_signature}",
+                f"- **Region**: {r.region.upper()} | **Category**: {r.category} | **Dataset**: {r.dataset_id}",
+                f"- **Symptom**: {r.symptom.upper()}",
+                f"- **Tactic Signature**: {r.tactic_signature}",
+                f"- **Fail Streak**: {int(r.fail_streak)}",
+                f"- **Reason**: {r.reason}",
+                "",
+            ]
+        )
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def _recency_decay(post_date: str, now: datetime | None = None) -> float:
+    """Compute exponential recency weight in (0, 1] with ~2-year half-life."""
+    if not post_date or not post_date.strip():
+        return 0.5
+    ref = now or datetime.now(timezone.utc)
+    try:
+        text = post_date.strip()[:10]
+        dt = datetime.fromisoformat(text).replace(tzinfo=timezone.utc)
+        age_days = max(0.0, (ref - dt).days)
+        return math.exp(-age_days / 730.0)
+    except ValueError:
+        return 0.5
+
+
+def _build_fts_match_query(symptom: str, category: str = "", query_hint: str = "") -> str:
+    raw_tokens = re.findall(
+        r"[a-zA-Z0-9_]+",
+        f"{symptom} {symptom.replace('_', ' ')} {category} {query_hint}",
+    )
+    # Keep distinct meaningful tokens (length >= 2)
+    stop = {"the", "and", "for", "with", "all", "general", "of", "in", "to"}
+    tokens: list[str] = []
+    seen: set[str] = set()
+    for tok in raw_tokens:
+        low = tok.lower()
+        if len(low) < 2 or low in stop or low in seen:
+            continue
+        seen.add(low)
+        tokens.append(f'"{low}"')
+    return " OR ".join(tokens[:16])
+
+
+class KBStore:
+    """Unified dual-layer Knowledge Base managing Layer 1 Markdown & Layer 2 SQLite FTS5."""
+
+    def __init__(
+        self,
+        *,
+        kb_dir: str | Path | None = None,
+        fts_index_path: str | Path | None = None,
+        config: dict[str, Any] | None = None,
+    ) -> None:
+        self.cfg = config if config is not None else load_settings()
+        kb_cfg = self.cfg.get("knowledge_base", {})
+        if kb_dir is not None:
+            self.kb_dir = Path(kb_dir)
+        else:
+            self.kb_dir = PACKAGE_ROOT / str(kb_cfg.get("layer1_dir", "kb"))
+
+        self.playbooks_dir = self.kb_dir / "playbooks"
+        self.blockers_dir = self.kb_dir / "blockers"
+        self.external_dir = self.kb_dir / "external"
+        self.decision_trees_dir = self.kb_dir / "decision_trees"
+        self.memory_dir = self.kb_dir / "memory"
+        self.playbooks_dir.mkdir(parents=True, exist_ok=True)
+        self.blockers_dir.mkdir(parents=True, exist_ok=True)
+        self.external_dir.mkdir(parents=True, exist_ok=True)
+        self.decision_trees_dir.mkdir(parents=True, exist_ok=True)
+        self.memory_graph = MemoryGraphManager(self.memory_dir)
+
+        if fts_index_path is not None:
+            self.fts_index_path = Path(fts_index_path)
+        elif kb_dir is not None:
+            self.fts_index_path = self.external_dir / "kb_index.db"
+        else:
+            self.fts_index_path = PACKAGE_ROOT / str(kb_cfg.get("fts_index_path", "kb/external/kb_index.db"))
+
+        self.fts_index_path.parent.mkdir(parents=True, exist_ok=True)
+        self._init_fts_db()
+
+    def _connect_fts(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(str(self.fts_index_path), timeout=30.0)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL;")
+        return conn
+
+    def _init_fts_db(self) -> None:
+        with self._connect_fts() as conn:
+            conn.executescript(_FTS_SCHEMA_SQL)
+
+    # ------------------------------------------------------------------
+    # Layer 1: Playbooks & Blockers (Obsidian Markdown)
+    # ------------------------------------------------------------------
+
+    def _playbook_file_for(self, region: str, category: str) -> Path:
+        reg = region.upper()
+        cat = re.sub(r"[^a-zA-Z0-9_-]+", "_", (category or "general").strip().lower()) or "general"
+        if reg == "GLOBAL":
+            return self.playbooks_dir / "GLOBAL_general.md"
+        if cat in {"all", "general"}:
+            return self.playbooks_dir / f"{reg}_general.md"
+        return self.playbooks_dir / f"{reg}_{cat}.md"
+
+    def _blocker_file_for(self, region: str) -> Path:
+        return self.blockers_dir / f"{region.upper()}_blockers.md"
+
+    def load_playbook_file(self, path: Path) -> list[PlaybookEntry]:
+        if not path.is_file():
+            return []
+        return parse_playbook_markdown(path.read_text(encoding="utf-8"))
+
+    def load_blockers(
+        self,
+        region: str,
+        *,
+        symptom: str | None = None,
+        category: str | None = None,
+    ) -> list[BlockerRule]:
+        path = self._blocker_file_for(region)
+        if not path.is_file():
+            return []
+        rules = parse_blocker_markdown(path.read_text(encoding="utf-8"))
+        out: list[BlockerRule] = []
+        sym_upper = symptom.upper() if symptom else None
+        cat_lower = category.strip().lower() if category else None
+        for r in rules:
+            if sym_upper and r.symptom.upper() != sym_upper:
+                continue
+            if cat_lower and cat_lower not in {"all", "general"}:
+                if r.category.strip().lower() not in {cat_lower, "all", "general", ""}:
+                    continue
+            out.append(r)
+        return out
+
+    def append_playbook_entry(self, entry: PlaybookEntry) -> Path:
+        """Atomically append/deduplicate a Layer 1 playbook prescription to Markdown."""
+        target = self._playbook_file_for(entry.region, entry.category)
+        existing = self.load_playbook_file(target)
+
+        # Auto-assign sequential ID if missing
+        pid = entry.prescription_id.strip()
+        existing_ids = {e.prescription_id for e in existing}
+        if not pid:
+            prefix = f"P-{entry.region.upper()}"
+            seq = len(existing) + 1
+            while f"{prefix}-{seq:03d}" in existing_ids:
+                seq += 1
+            pid = f"{prefix}-{seq:03d}"
+
+        new_entry = entry.model_copy(
+            update={
+                "prescription_id": pid,
+                "region": entry.region.upper(),
+                "symptom": entry.symptom.upper(),
+                "source": "layer1",
+            }
+        )
+
+        # Replace if same ID or exact (symptom + tactic_signature) already exists
+        replaced = False
+        for i, old in enumerate(existing):
+            if old.prescription_id == new_entry.prescription_id or (
+                old.symptom.upper() == new_entry.symptom.upper()
+                and old.tactic_signature == new_entry.tactic_signature
+            ):
+                existing[i] = new_entry
+                replaced = True
+                break
+        if not replaced:
+            existing.append(new_entry)
+
+        title = f"{entry.region.upper()} {entry.category} Playbook"
+        atomic_write_text(target, render_playbook_markdown(existing, title))
+        return target
+
+    def append_decision_tree_prescription(self, entry: PlaybookEntry) -> Path:
+        """Promote a multi-parent verified tactic into `decision_trees/SYMPTOM_PRESCRIPTIONS.md`."""
+        target = self.decision_trees_dir / "SYMPTOM_PRESCRIPTIONS.md"
+        existing = self.load_playbook_file(target)
+        existing_ids = {e.prescription_id for e in existing}
+        pid = entry.prescription_id.strip()
+        if not pid or not pid.startswith("DT-"):
+            seq = len(existing) + 1
+            while f"DT-OWN-{seq:03d}" in existing_ids:
+                seq += 1
+            pid = f"DT-OWN-{seq:03d}"
+
+        new_entry = entry.model_copy(
+            update={
+                "prescription_id": pid,
+                "symptom": entry.symptom.upper(),
+                "source": "layer1",
+            }
+        )
+        replaced = False
+        for i, old in enumerate(existing):
+            if old.symptom.upper() == new_entry.symptom.upper() and old.tactic_signature == new_entry.tactic_signature:
+                existing[i] = new_entry
+                replaced = True
+                break
+        if not replaced:
+            existing.append(new_entry)
+
+        atomic_write_text(
+            target,
+            render_playbook_markdown(existing, "Decision Tree Structured Prescriptions (wq-alpha-research + Evolved)"),
+        )
+        return target
+
+    def list_editable_markdown_docs(self) -> list[dict[str, Any]]:
+        """List editable Markdown files across `decision_trees/`, `playbooks/`, `blockers/`, and `memory/`."""
+        docs: list[dict[str, Any]] = []
+        root = self.kb_dir.resolve()
+        for sub in ("decision_trees", "playbooks", "blockers", "memory"):
+            folder = root / sub
+            if not folder.is_dir():
+                continue
+            for p in sorted(folder.rglob("*.md")):
+                rel = p.resolve().relative_to(root).as_posix()
+                docs.append(
+                    {
+                        "group": sub,
+                        "name": p.name,
+                        "rel_path": rel,
+                        "size_bytes": p.stat().st_size,
+                    }
+                )
+        return docs
+
+    def read_markdown_doc(self, rel_path: str) -> str:
+        root = self.kb_dir.resolve()
+        target = (root / rel_path).resolve()
+        if root not in target.parents or target.suffix.lower() != ".md" or not target.is_file():
+            raise ValueError(f"Invalid or missing KB markdown path: {rel_path}")
+        return target.read_text(encoding="utf-8")
+
+    def save_markdown_doc(self, rel_path: str, content: str) -> Path:
+        root = self.kb_dir.resolve()
+        target = (root / rel_path).resolve()
+        if root not in target.parents or target.suffix.lower() != ".md":
+            raise ValueError(f"Invalid KB markdown path: {rel_path}")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write_text(target, content)
+        return target
+
+    def upsert_blocker_rule(self, rule: BlockerRule) -> Path:
+        """Atomically insert or update a falsified tactic in ``kb/blockers/{REGION}_blockers.md``."""
+        target = self._blocker_file_for(rule.region)
+        existing = parse_blocker_markdown(target.read_text(encoding="utf-8")) if target.is_file() else []
+
+        key = (
+            rule.region.upper(),
+            rule.category.strip().lower(),
+            rule.dataset_id.strip().lower(),
+            rule.symptom.upper(),
+            rule.tactic_signature.strip(),
+        )
+        matched_idx: int | None = None
+        for idx, old in enumerate(existing):
+            old_key = (
+                old.region.upper(),
+                old.category.strip().lower(),
+                old.dataset_id.strip().lower(),
+                old.symptom.upper(),
+                old.tactic_signature.strip(),
+            )
+            if old_key == key:
+                matched_idx = idx
+                break
+
+        bid = rule.blocker_id.strip()
+        if not bid:
+            if matched_idx is not None:
+                bid = existing[matched_idx].blocker_id
+            else:
+                existing_ids = {r.blocker_id for r in existing}
+                seq = len(existing) + 1
+                while f"B-{rule.region.upper()}-{seq:03d}" in existing_ids:
+                    seq += 1
+                bid = f"B-{rule.region.upper()}-{seq:03d}"
+
+        updated_rule = rule.model_copy(
+            update={
+                "blocker_id": bid,
+                "region": rule.region.upper(),
+                "symptom": rule.symptom.upper(),
+            }
+        )
+        if matched_idx is not None:
+            existing[matched_idx] = updated_rule
+        else:
+            existing.append(updated_rule)
+
+        atomic_write_text(target, render_blocker_markdown(existing, rule.region))
+        return target
+
+    # ------------------------------------------------------------------
+    # Layer 2: SQLite FTS5 Community Index
+    # ------------------------------------------------------------------
+
+    def upsert_community_item(
+        self,
+        *,
+        item_id: str,
+        source_type: str = "forum",
+        title: str,
+        symptom_tags: str = "",
+        keywords: str = "",
+        qa_summary: str = "",
+        code_templates: str = "",
+        vote_count: int = 0,
+        comment_count: int = 0,
+        post_date: str = "",
+        raw_url: str = "",
+        is_cleaned: int = 0,
+    ) -> None:
+        with self._connect_fts() as conn:
+            conn.execute(
+                """
+                INSERT INTO community_items (
+                    item_id, source_type, title, symptom_tags, keywords, qa_summary,
+                    code_templates, vote_count, comment_count, post_date, raw_url, is_cleaned, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                ON CONFLICT(item_id) DO UPDATE SET
+                    source_type = excluded.source_type,
+                    title = excluded.title,
+                    symptom_tags = excluded.symptom_tags,
+                    keywords = excluded.keywords,
+                    qa_summary = excluded.qa_summary,
+                    code_templates = excluded.code_templates,
+                    vote_count = excluded.vote_count,
+                    comment_count = excluded.comment_count,
+                    post_date = excluded.post_date,
+                    raw_url = excluded.raw_url,
+                    is_cleaned = excluded.is_cleaned,
+                    updated_at = CURRENT_TIMESTAMP
+                """,
+                (
+                    item_id,
+                    source_type,
+                    title,
+                    symptom_tags,
+                    keywords,
+                    qa_summary,
+                    code_templates,
+                    int(vote_count),
+                    int(comment_count),
+                    post_date,
+                    raw_url,
+                    int(is_cleaned),
+                ),
+            )
+            conn.execute("DELETE FROM community_fts WHERE item_id = ?", (item_id,))
+            conn.execute(
+                "INSERT INTO community_fts (item_id, title, symptom_tags, keywords, qa_summary, code_templates) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (item_id, title, symptom_tags, keywords, qa_summary, code_templates),
+            )
+
+    def fetch_uncleaned_community_items(self, limit: int = 20) -> list[dict[str, Any]]:
+        with self._connect_fts() as conn:
+            rows = conn.execute(
+                "SELECT * FROM community_items WHERE is_cleaned = 0 ORDER BY vote_count DESC, item_id ASC LIMIT ?",
+                (int(limit),),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def search_layer2(
+        self,
+        symptom: str,
+        *,
+        category: str = "",
+        query_hint: str = "",
+        top_core: int | None = None,
+        random_explore: int | None = None,
+        rng_seed: int | None = None,
+        now: datetime | None = None,
+    ) -> tuple[list[PlaybookEntry], int]:
+        """Hybrid BM25 + vote authority + recency decay retrieval with AEGIS random exploration."""
+        kb_cfg = self.cfg.get("knowledge_base", {})
+        n_core = int(top_core if top_core is not None else kb_cfg.get("layer2_top_core", 5))
+        n_explore = int(random_explore if random_explore is not None else kb_cfg.get("layer2_random_explore", 2))
+
+        match_expr = _build_fts_match_query(symptom, category=category, query_hint=query_hint)
+        if not match_expr:
+            return [], 0
+
+        with self._connect_fts() as conn:
+            try:
+                rows = conn.execute(
+                    """
+                    SELECT ci.*, bm25(community_fts) AS bm25_raw
+                    FROM community_fts
+                    JOIN community_items ci ON ci.item_id = community_fts.item_id
+                    WHERE community_fts MATCH ?
+                    ORDER BY bm25_raw ASC
+                    LIMIT 60
+                    """,
+                    (match_expr,),
+                ).fetchall()
+            except sqlite3.OperationalError:
+                rows = []
+
+        if not rows:
+            return [], 0
+
+        scored: list[tuple[float, dict[str, Any]]] = []
+        for row in rows:
+            d = dict(row)
+            bm25_pos = max(0.0, -float(d.get("bm25_raw") or 0.0))
+            authority = math.log1p(max(0, int(d.get("vote_count") or 0)))
+            recency = _recency_decay(str(d.get("post_date") or ""), now=now)
+            cleaned_bonus = 1.0 if int(d.get("is_cleaned") or 0) == 1 else 0.0
+            final_score = (bm25_pos + 0.6 * authority) * (0.5 + 0.5 * recency) + cleaned_bonus
+            scored.append((final_score, d))
+
+        scored.sort(key=lambda pair: (-pair[0], str(pair[1]["item_id"])))
+        core_pairs = scored[:n_core]
+        remainder = scored[n_core:]
+
+        explore_pairs: list[tuple[float, dict[str, Any]]] = []
+        if remainder and n_explore > 0:
+            rng = random.Random(rng_seed)
+            k = min(n_explore, len(remainder))
+            explore_pairs = rng.sample(remainder, k)
+
+        def _row_to_entry(score_val: float, row_dict: dict[str, Any], is_explore: bool) -> PlaybookEntry:
+            iid = str(row_dict["item_id"])
+            tactic_sig = re.sub(r"[^a-zA-Z0-9_+.-]+", "_", str(row_dict.get("keywords") or iid))[:48] or iid
+            return PlaybookEntry(
+                prescription_id=f"L2-{iid}",
+                symptom=symptom.upper(),
+                title=str(row_dict.get("title") or iid),
+                region="COMMUNITY",
+                category=category or "ALL",
+                tactic_signature=tactic_sig,
+                operator_pattern=str(row_dict.get("code_templates") or ""),
+                evidence=str(row_dict.get("qa_summary") or row_dict.get("title") or "")[:240],
+                boundary=f"Community source ({row_dict.get('source_type', 'forum')}, votes={row_dict.get('vote_count', 0)})",
+                source="layer2_explore" if is_explore else "layer2",
+                score=round(score_val, 4),
+            )
+
+        out = [_row_to_entry(sc, d, False) for sc, d in core_pairs]
+        out.extend(_row_to_entry(sc, d, True) for sc, d in explore_pairs)
+        return out, len(explore_pairs)
+
+    # ------------------------------------------------------------------
+    # Unified Dual-Layer Query Router
+    # ------------------------------------------------------------------
+
+    def retrieve_for_symptom(
+        self,
+        region: str,
+        category: str,
+        symptom: str,
+        query_hint: str = "",
+        *,
+        rng_seed: int | None = None,
+    ) -> KBQueryResult:
+        """Priority 1: Layer 1 ({REGION}_{CATEGORY} -> {REGION}_general -> GLOBAL_general).
+        Priority 2: Fallback to Layer 2 FTS5 if Layer 1 hits < ``layer2_fallback_min_layer1``.
+        Always attaches matching Layer 1 Blockers and caps total prescriptions at ``max_total_prescriptions_in_task``.
+        """
+        kb_cfg = self.cfg.get("knowledge_base", {})
+        l1_max = int(kb_cfg.get("layer1_max_prescriptions", 4))
+        l2_fallback_min = int(kb_cfg.get("layer2_fallback_min_layer1", 2))
+        max_total = int(kb_cfg.get("max_total_prescriptions_in_task", 5))
+
+        reg_upper = region.upper()
+        sym_upper = symptom.upper()
+        cat_clean = (category or "general").strip()
+
+        candidate_files: list[Path] = []
+        seen_paths: set[Path] = set()
+        for p in (
+            self._playbook_file_for(reg_upper, cat_clean),
+            self._playbook_file_for(reg_upper, "general"),
+            self.decision_trees_dir / "SYMPTOM_PRESCRIPTIONS.md",
+            self._playbook_file_for("GLOBAL", "general"),
+        ):
+            if p not in seen_paths:
+                seen_paths.add(p)
+                candidate_files.append(p)
+
+        layer1_matches: list[PlaybookEntry] = []
+        seen_ids: set[str] = set()
+        for fpath in candidate_files:
+            for entry in self.load_playbook_file(fpath):
+                if entry.symptom.upper() != sym_upper:
+                    continue
+                if entry.prescription_id in seen_ids:
+                    continue
+                seen_ids.add(entry.prescription_id)
+                layer1_matches.append(entry)
+                if len(layer1_matches) >= l1_max:
+                    break
+            if len(layer1_matches) >= l1_max:
+                break
+
+        prescriptions = list(layer1_matches)
+        l2_count = 0
+        l2_explore_count = 0
+
+        if len(layer1_matches) < l2_fallback_min and len(prescriptions) < max_total:
+            l2_hits, explore_cnt = self.search_layer2(
+                sym_upper,
+                category=cat_clean,
+                query_hint=query_hint,
+                rng_seed=rng_seed,
+            )
+            slots_left = max_total - len(prescriptions)
+            selected_l2 = l2_hits[:slots_left]
+            prescriptions.extend(selected_l2)
+            l2_count = len(selected_l2)
+            l2_explore_count = sum(1 for item in selected_l2 if item.source == "layer2_explore")
+
+        # Hard cap on total prescriptions injected into task context
+        prescriptions = prescriptions[:max_total]
+        blockers = self.load_blockers(reg_upper, symptom=sym_upper, category=cat_clean)
+
+        return KBQueryResult(
+            region=reg_upper,
+            category=cat_clean,
+            symptom=sym_upper,
+            prescriptions=prescriptions,
+            blockers=blockers,
+            layer1_hits=len(layer1_matches),
+            layer2_hits=l2_count,
+            layer2_explore_hits=l2_explore_count,
+        )
+
+    def get_stats(self, region: str | None = None) -> dict[str, int]:
+        """Return counts of Layer 1 prescriptions, blockers, and Layer 2 indexed community items."""
+        l1_prescriptions = 0
+        for p in self.playbooks_dir.glob("*.md"):
+            l1_prescriptions += len(self.load_playbook_file(p))
+
+        l1_blockers = 0
+        if region:
+            l1_blockers = len(self.load_blockers(region))
+        else:
+            for p in self.blockers_dir.glob("*_blockers.md"):
+                l1_blockers += len(parse_blocker_markdown(p.read_text(encoding="utf-8")))
+
+        with self._connect_fts() as conn:
+            l2_total = int(conn.execute("SELECT COUNT(*) FROM community_items").fetchone()[0])
+            l2_cleaned = int(
+                conn.execute("SELECT COUNT(*) FROM community_items WHERE is_cleaned = 1").fetchone()[0]
+            )
+
+        dt_prescriptions = 0
+        dt_file = self.decision_trees_dir / "SYMPTOM_PRESCRIPTIONS.md"
+        if dt_file.is_file():
+            dt_prescriptions = len(self.load_playbook_file(dt_file))
+
+        return {
+            "layer1_prescriptions": l1_prescriptions,
+            "decision_tree_prescriptions": dt_prescriptions,
+            "memory_notes": len(self.memory_graph.list_notes()),
+            "layer1_blockers": l1_blockers,
+            "layer2_items": l2_total,
+            "layer2_cleaned": l2_cleaned,
+        }

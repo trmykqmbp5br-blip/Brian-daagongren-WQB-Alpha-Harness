@@ -1,0 +1,31 @@
+tier1_templates:
+  # 1 阶：基础时序与截面提纯
+  - "rank({x})"
+  - "zscore({x})"
+  - "ts_rank({x}, 22)"
+  - "ts_zscore({x}, 63)"
+  - "ts_delta({x}, 5)"
+  - "ts_decay_linear({x}, 10)"
+  - "ts_mean({x}, 5)"
+  - "ts_mean({x}, 22)"
+
+tier2_templates:
+  # 2 阶：去极值 + 行业/子行业组内处理（若与 settings.neutralization 同轴将被自动跳过）
+  - "winsorize({x}, std=4)"
+  - "winsorize({x}, std=3)"
+  - "group_rank(winsorize({x}, std=4), subindustry)"
+  - "group_zscore(winsorize({x}, std=4), industry)"
+  - "group_neutralize(winsorize({x}, std=4), subindustry)"
+  - "ts_decay_linear(winsorize({x}, std=4), 10)"
+
+tier3_templates:
+  # 3 阶：仅当 L1+L2 达标候选 < target_promising_count 时触发（降换手与稳健性微调）
+  - "hump({x}, hump=0.01)"
+  - "hump({x}, hump=0.02)"
+  - "ts_decay_linear(hump({x}, hump=0.01), 6)"
+  - "group_neutralize(hump(winsorize({x}, std=4), hump=0.01), subindustry)"
+
+tier3_alt_neutralizations_by_region:
+  USA: ["REVERSION_AND_MOMENTUM", "STATISTICAL", "CROWDING"]
+  EUR: ["STATISTICAL", "REVERSION_AND_MOMENTUM", "COUNTRY"]
+  GLB: ["COUNTRY", "STATISTICAL", "SECTOR"]

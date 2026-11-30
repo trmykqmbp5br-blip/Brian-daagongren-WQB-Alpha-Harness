@@ -1,0 +1,295 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>WQB Alpha Harness — 一站式研究工作台</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div>
+        <h1>⚡ WQB Alpha Harness 工作台</h1>
+        <div class="sub">确定性风控底座 · 零 Key 信箱 · 可沉淀修改决策树（禁自动 Submit）</div>
+      </div>
+      <span id="authBadge" class="badge badge-yellow">未验证登录</span>
+    </div>
+    <div class="topbar-actions">
+      <label class="btn btn-warning btn-sm" title="勾选时使用独立演练库，0 真实回测消耗">
+        <input type="checkbox" id="dryRunToggle" checked onchange="refreshAll()" />
+        <span>🛡️ Dry-Run 演练模式（0 额度）</span>
+      </label>
+      <button class="btn btn-outline btn-sm" onclick="openRadarModal()">🧭 金字塔乘数雷达</button>
+      <button class="btn btn-outline btn-sm" onclick="checkAuth()">🔑 连接 BRAIN & 同步 OS</button>
+      <button class="btn btn-primary btn-sm" onclick="refreshAll()">🔄 刷新看板</button>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- Global Scope & Guardrails Bar -->
+    <section class="scope-panel">
+      <div class="field-group">
+        <label>Region（区域）</label>
+        <select id="scopeRegion" onchange="refreshAll()">
+          <option value="USA">USA</option>
+          <option value="EUR">EUR</option>
+          <option value="ASI">ASI</option>
+          <option value="GLB">GLB</option>
+          <option value="GBR">GBR</option>
+          <option value="DEU">DEU</option>
+          <option value="IND">IND</option>
+          <option value="MEA">MEA</option>
+        </select>
+      </div>
+      <div class="field-group">
+        <label>Delay</label>
+        <select id="scopeDelay">
+          <option value="1" selected>1</option>
+          <option value="0">0</option>
+        </select>
+      </div>
+      <div class="field-group">
+        <label>Universe</label>
+        <input id="scopeUniverse" value="TOP3000" style="width: 120px;" />
+      </div>
+      <div class="field-group">
+        <label>Dataset ID（数据集）</label>
+        <input id="scopeDataset" value="fundamental6" placeholder="如 fundamental6" style="width: 160px;" onchange="refreshAll()" />
+      </div>
+      <div class="field-group">
+        <label>单次预算锁 (Exact-4 倍数)</label>
+        <select id="scopeMaxSims">
+          <option value="4">4 Sims (1 批)</option>
+          <option value="8">8 Sims (2 批)</option>
+          <option value="12">12 Sims (3 批)</option>
+          <option value="16" selected>16 Sims (4 批)</option>
+          <option value="32">32 Sims (8 批)</option>
+          <option value="40">40 Sims (首轮标准)</option>
+        </select>
+      </div>
+      <div class="field-group">
+        <label>ATOM 单数据集锁</label>
+        <select id="scopeAtomLock">
+          <option value="true" selected>🔒 开启（免 IS Ladder）</option>
+          <option value="false">🔓 解锁跨数据集融合</option>
+        </select>
+      </div>
+    </section>
+
+    <!-- KPI Stats Row -->
+    <section class="stats-grid">
+      <div class="stat-card"><div id="stOs" class="val">0</div><div class="lbl">活跃 OS Alpha 缓存</div></div>
+      <div class="stat-card"><div id="stBanned" class="val">0</div><div class="lbl">90天硬禁字段 / Seen 字段</div></div>
+      <div class="stat-card"><div id="stSeeds" class="val">0</div><div class="lbl">待测裸信号种子池</div></div>
+      <div class="stat-card"><div id="stPromising" class="val">0</div><div class="lbl">高潜候选 (Sharpe ≥ 1.0)</div></div>
+      <div class="stat-card"><div id="stBlue" class="val">0</div><div class="lbl">已标蓝储备 (BLUE)</div></div>
+      <div class="stat-card"><div id="stTasks" class="val">0</div><div class="lbl">待回填零 Key 任务信箱</div></div>
+      <div class="stat-card"><div id="stKb" class="val">0</div><div class="lbl">决策树处方 / 沉淀笔记</div></div>
+    </section>
+
+    <!-- Original 3-Stage Cards + Decision Tree KB -->
+    <section class="stage-grid">
+      <div class="stage-card active" id="tabBtn-stage1" onclick="switchTab('stage1')">
+        <span class="num">STAGE 01</span>
+        <h3>从 0 到 1 · 探字段与造种子</h3>
+        <p>官方字段本地缓存、零 AI 6 步探针体检、语义分桶导出裸信号任务。</p>
+      </div>
+      <div class="stage-card" id="tabBtn-stage2" onclick="switchTab('stage2')">
+        <span class="num">STAGE 02</span>
+        <h3>从 1 到 100 · 阶梯增强与手术</h3>
+        <p>0-LLM 1/2/3 阶剪枝增强 + 查修改决策树执行 3+1/6+2 症状优化与经验沉淀。</p>
+      </div>
+      <div class="stage-card" id="tabBtn-stage3" onclick="switchTab('stage3')">
+        <span class="num">STAGE 03</span>
+        <h3>吃饱到吃好 · 终审 Compare 与标蓝</h3>
+        <p>本地 4 年自相关、40 条 OS 组合边际 ΔSharpe、成对 Rank/Sign、双面辩论与标蓝。</p>
+      </div>
+      <div class="stage-card" id="tabBtn-kb" onclick="switchTab('kb')">
+        <span class="num">KNOWLEDGE</span>
+        <h3>📚 修改决策树与知识库</h3>
+        <p>在线编辑 wq-alpha-research 决策树、wqb_cli 论坛同步去水与 basic-memory 笔记。</p>
+      </div>
+    </section>
+
+    <!-- Pending Zero-Key Task Mailbox Panel (Always Visible When Tasks Exist) -->
+    <section class="panel" id="mailboxPanel">
+      <div class="panel-header">
+        <h2>📬 零 Key AI 任务交换信箱（点击查看题目 JSON / 粘贴 AI 回复入库）</h2>
+        <div style="display:flex;align-items:center;gap:10px;">
+          <span class="sub" style="color:var(--text2);font-size:0.78rem;">支持 Antigravity / Claude Code / Codex / 网页端大模型零 API Key 接管</span>
+          <button id="clearAllTasksBtn" class="btn btn-outline btn-sm" style="color:var(--red);border-color:rgba(248,81,73,0.4);" onclick="clearAllTasks()">🗑️ 清空全部</button>
+        </div>
+      </div>
+      <div id="pendingTasksList" class="action-row"></div>
+    </section>
+
+    <!-- TAB 1: Stage 01 -->
+    <section id="tab-stage1" class="panel">
+      <div class="panel-header">
+        <h2>01 · 字段 6 步零 AI 探针体检 & 语义分桶造裸信号种子</h2>
+      </div>
+      <div class="action-row">
+        <button class="btn btn-primary" onclick="runCliJob('prepare-seeds', {max_field_batches: 1})">🌱 导出 1 桶字段造种子任务 (prepare-seeds)</button>
+        <input id="probeFieldsInput" placeholder="可选指定探针字段，逗号分隔（留空自动抽前 2 个）" style="background:var(--surface2);border:1px solid var(--border);border-radius:5px;padding:6px 10px;color:var(--text);width:310px;font-size:0.82rem;" />
+        <button class="btn btn-outline" onclick="runProbeFields()">🔬 跑 6 步字段频率/覆盖探针 (Exact-4)</button>
+      </div>
+
+      <h3 style="font-size:0.88rem;color:var(--text2);margin:14px 0 8px;">已体检字段画像 (`field_probe_profiles`)</h3>
+      <div class="table-wrap" style="margin-bottom:16px;">
+        <table class="data-table">
+          <thead><tr><th>字段 ID</th><th>类型</th><th>基础覆盖率</th><th>非零覆盖率</th><th>实测更新频率</th><th>推荐算子</th></tr></thead>
+          <tbody id="probesTbody"></tbody>
+        </table>
+      </div>
+
+      <h3 style="font-size:0.88rem;color:var(--text2);margin:14px 0 8px;">待探索裸信号种子池 (`seed_signals`)</h3>
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead><tr><th>ID</th><th>Dataset</th><th>表达式</th><th>经济学假设</th><th>已探索次数</th><th>最佳 Sharpe</th></tr></thead>
+          <tbody id="seedsTbody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- TAB 2: Stage 02 -->
+    <section id="tab-stage2" class="panel hidden">
+      <div class="panel-header">
+        <h2>02 · 确定性 1/2/3 阶增强 & 症状约束决策树改写</h2>
+      </div>
+      <div class="action-row">
+        <button class="btn btn-primary" onclick="runCliJob('enhance', {})">🚀 启动 1/2/3 阶模板增强 (enhance)</button>
+        <input id="optAlphaId" placeholder="指定母本 Alpha ID（留空自动选最高潜卡点母本）" style="background:var(--surface2);border:1px solid var(--border);border-radius:5px;padding:6px 10px;color:var(--text);width:280px;font-size:0.82rem;" />
+        <select id="optSlots" style="background:var(--surface2);border:1px solid var(--border);border-radius:5px;padding:6px 10px;color:var(--text);font-size:0.82rem;">
+          <option value="4" selected>轻量 4 槽位 (3收敛+1探索)</option>
+          <option value="8">标准 8 槽位 (6收敛+2探索)</option>
+        </select>
+        <button class="btn btn-outline" onclick="runPrepareOptimize()">🩺 诊断症状并生成决策树优化任务 (prepare-optimize)</button>
+        <button class="btn btn-outline" onclick="runCliJob('prepare-distill', {})">💎 导出突破记录沉淀知识库 (prepare-distill)</button>
+      </div>
+
+      <h3 style="font-size:0.88rem;color:var(--text2);margin:14px 0 8px;">近期症状优化差分记录 (`optimization_runs`)</h3>
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead><tr><th>母本 → 子代</th><th>诊断症状</th><th>槽位/手法签名</th><th>Sharpe 变化</th><th>Margin 变化 (bps)</th><th>RA 清零</th><th>Delta Gate</th><th>子表达式</th></tr></thead>
+          <tbody id="optRunsTbody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- TAB 3: Stage 03 -->
+    <section id="tab-stage3" class="panel hidden">
+      <div class="panel-header">
+        <h2>03 · 候选因子池总表 · 组合边际 Compare · 终审与标蓝</h2>
+        <div class="action-row" style="margin-bottom:0;">
+          <label style="font-size:0.8rem;color:var(--text2);display:flex;align-items:center;gap:4px;">
+            <input type="checkbox" id="skipProdCorrChk" checked /> 终审跳过 300s ProdCorr 在线查询
+          </label>
+          <button class="btn btn-primary btn-sm" onclick="runPrepareAudit()">⚖️ 运行本地门禁 + 成对 Rank/Sign 并导出终审包</button>
+        </div>
+      </div>
+
+      <div id="reportsBar" class="action-row"></div>
+
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Alpha ID</th><th>Tier</th><th>状态</th><th>Sharpe</th><th>Fitness</th>
+              <th>Turnover</th><th>Margin (bps)</th><th>RA 失败</th><th>SelfCorr</th>
+              <th>Rank/Sign 留存</th><th>ProdCorr</th><th>表达式</th><th>操作</th>
+            </tr>
+          </thead>
+          <tbody id="alphasTbody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- TAB 4: Decision Tree & KB -->
+    <section id="tab-kb" class="panel hidden">
+      <div class="panel-header">
+        <h2>📚 修改决策树 (`wq-alpha-research`) & 可沉淀知识库 (`basic-memory` + `wqb_cli`)</h2>
+        <div class="action-row" style="margin-bottom:0;">
+          <button class="btn btn-outline btn-sm" onclick="runCliJob('kb-sync', {auto_clean: true})">🌐 调用 wqb_cli 同步最新论坛帖并自动去水</button>
+          <button class="btn btn-outline btn-sm" onclick="runCliJob('kb-auto-clean', {min_votes: 3})">🧹 运行纯 Python 去水清洗器 (0 Token)</button>
+          <button class="btn btn-success btn-sm" onclick="saveCurrentKbDoc()">💾 保存当前 Markdown 决策树/笔记</button>
+        </div>
+      </div>
+
+      <div class="action-row">
+        <select id="kbTestSymptom" style="background:var(--surface2);border:1px solid var(--border);border-radius:5px;padding:6px 10px;color:var(--text);font-size:0.82rem;">
+          <option value="HIGH_TURNOVER">HIGH_TURNOVER</option>
+          <option value="LOW_FITNESS">LOW_FITNESS</option>
+          <option value="LOW_SUB_UNIVERSE_SHARPE">LOW_SUB_UNIVERSE_SHARPE</option>
+          <option value="CONCENTRATED_WEIGHT">CONCENTRATED_WEIGHT</option>
+          <option value="LOW_2Y_SHARPE">LOW_2Y_SHARPE</option>
+          <option value="SELF_CORRELATION">SELF_CORRELATION</option>
+          <option value="LOW_MARGIN">LOW_MARGIN</option>
+          <option value="WEAK_SHARPE_WITH_POTENTIAL">WEAK_SHARPE_WITH_POTENTIAL</option>
+        </select>
+        <button class="btn btn-outline btn-sm" onclick="testKbRetrieve()">🔍 测试该症状召回的处方菜单</button>
+        <span id="kbSaveHint" style="font-size:0.78rem;color:var(--green);"></span>
+      </div>
+
+      <div class="kb-layout">
+        <div id="kbDocsList" class="kb-doc-list"></div>
+        <div>
+          <div id="kbCurrentPath" style="font-size:0.78rem;color:var(--accent);margin-bottom:6px;font-family:monospace;"></div>
+          <textarea id="kbEditor" class="kb-editor" placeholder="点击左侧决策树或知识库 Markdown 文件即可直接查看和修改..."></textarea>
+        </div>
+      </div>
+    </section>
+
+    <!-- Live Job Pills & Expandable Terminal Log Drawer -->
+    <section class="panel">
+      <div class="panel-header">
+        <h2>🖥️ 后台流水线任务胶囊与实时日志（点击胶囊切换日志）</h2>
+      </div>
+      <div id="jobPills" class="job-pills"></div>
+      <div id="jobLogBox" class="log-box">暂无运行任务。选择上方任意阶段按钮即可触发流水线。</div>
+    </section>
+  </main>
+
+  <!-- Modal: Zero-Key Task Mailbox Viewer & Submitter -->
+  <div id="taskModal" class="modal-overlay">
+    <div class="modal">
+      <div class="modal-header">
+        <span id="taskModalTitle">零 Key AI 任务包处理</span>
+        <button class="btn btn-outline btn-sm" onclick="closeModal('taskModal')">✕</button>
+      </div>
+      <div class="modal-body">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+          <span style="font-size:0.8rem;color:var(--text2);">① 复制下方任务包 JSON 发给当前 AI 会话（或让本地 Agent 直接读取该文件）：</span>
+          <button class="btn btn-outline btn-sm" onclick="copyTaskEnvelope()">📋 一键复制题目 JSON</button>
+        </div>
+        <pre id="taskEnvelopePre" class="log-box" style="max-height:200px;margin-bottom:14px;"></pre>
+        <div style="font-size:0.8rem;color:var(--text2);margin-bottom:6px;">② 将 AI 按 `output_schema` 生成的 JSON 粘贴在下方，点击入库校验并执行：</div>
+        <textarea id="taskResultTextarea" class="kb-editor" style="min-height:200px;" placeholder='在此粘贴严格符合 output_schema 的 JSON 结果...'></textarea>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-outline" style="color:var(--red);border-color:rgba(248,81,73,0.4);margin-right:auto;" onclick="deleteCurrentModalTask()">🗑️ 删除此任务</button>
+        <button class="btn btn-outline" onclick="closeModal('taskModal')">取消</button>
+        <button class="btn btn-success" onclick="submitTaskResult()">✅ 校验 Schema 并入库执行 (Ingest)</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Generic Report / Radar / KB Query Viewer -->
+  <div id="infoModal" class="modal-overlay">
+    <div class="modal">
+      <div class="modal-header">
+        <span id="infoModalTitle">详情预览</span>
+        <button class="btn btn-outline btn-sm" onclick="closeModal('infoModal')">✕</button>
+      </div>
+      <div class="modal-body">
+        <pre id="infoModalPre" class="log-box" style="max-height:62vh;"></pre>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-primary" onclick="closeModal('infoModal')">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

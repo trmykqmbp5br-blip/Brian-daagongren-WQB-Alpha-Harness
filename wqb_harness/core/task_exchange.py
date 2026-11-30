@@ -1,0 +1,279 @@
+"""Task 1: Zero-Key File-Mailbox Exchange Engine (Inversion of Control for Host AI Harnesses).
+
+Exports self-contained JSON task envelopes embedding Pydantic ``output_schema`` into
+``workspace/tasks/``, validates host-written JSON results (auto-stripping markdown fences),
+and archives completed task/result pairs into ``workspace/tasks/archive/``.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Literal, TypeVar
+
+from pydantic import BaseModel, Field, ValidationError
+
+from wqb_harness.core.config import PACKAGE_ROOT, load_settings
+
+T = TypeVar("T", bound=BaseModel)
+
+TaskType = Literal[
+    "seed_generation",
+    "symptom_optimization",
+    "knowledge_distillation",
+    "final_audit",
+    "kb_forum_cleaning",
+]
+
+_TASK_PREFIX_MAP: dict[str, str] = {
+    "seed_generation": "seed",
+    "symptom_optimization": "opt",
+    "knowledge_distillation": "distill",
+    "final_audit": "audit",
+    "kb_forum_cleaning": "kb_clean",
+}
+
+_INGEST_CMD_MAP: dict[str, str] = {
+    "seed_generation": "ingest-seeds",
+    "symptom_optimization": "ingest-optimize",
+    "knowledge_distillation": "ingest-distill",
+    "final_audit": "ingest-audit",
+    "kb_forum_cleaning": "kb-ingest-clean",
+}
+
+
+class TaskResultValidationError(ValueError):
+    """Raised when a host-authored JSON result fails syntax or Pydantic schema validation."""
+
+    def __init__(self, message: str, field_errors: list[dict[str, str]] | None = None) -> None:
+        super().__init__(message)
+        self.field_errors = field_errors or []
+
+
+class TaskEnvelope(BaseModel):
+    """Self-contained zero-Key task package exchanged between Python harness and host AI."""
+
+    task_id: str
+    task_type: TaskType
+    created_at: str
+    context: dict[str, Any] = Field(default_factory=dict)
+    instructions: list[str] = Field(default_factory=list)
+    payload: dict[str, Any] = Field(default_factory=dict)
+    output_schema: dict[str, Any] = Field(default_factory=dict)
+    expected_result_path: str
+
+
+def generate_task_id(task_type: TaskType, salt: str = "") -> str:
+    """Generate ``<type>_<YYYYMMDD_HHMMSS>_<4-hex>`` unique task identifier."""
+    ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+    raw = f"{task_type}:{ts}:{salt}:{uuid.uuid4().hex}".encode("utf-8")
+    short_hash = hashlib.md5(raw).hexdigest()[:4]
+    return f"{task_type}_{ts}_{short_hash}"
+
+
+def strip_markdown_json_fences(raw_text: str) -> str:
+    """Strip accidental ```json ... ``` fences around a JSON document."""
+    text = raw_text.strip()
+    if not text:
+        return text
+    fenced = re.search(r"```(?:json)?\s*([\s\S]*?)\s*```", text, flags=re.IGNORECASE)
+    if fenced:
+        return fenced.group(1).strip()
+    return text
+
+
+def atomic_write_text(target_path: Path, content: str) -> None:
+    """Atomically write UTF-8 text via sibling temporary file + ``os.replace``."""
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = target_path.with_name(f".{target_path.name}.{uuid.uuid4().hex[:6]}.tmp")
+    try:
+        tmp_path.write_text(content, encoding="utf-8")
+        os.replace(tmp_path, target_path)
+    finally:
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+
+
+class TaskExchange:
+    """File-based task mailbox coordinating zero-Key handoffs with any host coding agent."""
+
+    def __init__(
+        self,
+        tasks_dir: str | Path | None = None,
+        *,
+        config: dict[str, Any] | None = None,
+        archive_completed: bool | None = None,
+    ) -> None:
+        self.cfg = config if config is not None else load_settings()
+        harness_cfg = self.cfg.get("harness", {})
+        if tasks_dir is not None:
+            self.tasks_dir = Path(tasks_dir)
+        else:
+            rel = str(harness_cfg.get("tasks_dir", "workspace/tasks"))
+            self.tasks_dir = PACKAGE_ROOT / rel
+        self.archive_dir = self.tasks_dir / "archive"
+        self.archive_completed = (
+            bool(archive_completed)
+            if archive_completed is not None
+            else bool(harness_cfg.get("archive_completed_tasks", True))
+        )
+        self.tasks_dir.mkdir(parents=True, exist_ok=True)
+        self.archive_dir.mkdir(parents=True, exist_ok=True)
+
+    def _task_filename(self, envelope: TaskEnvelope) -> str:
+        prefix = _TASK_PREFIX_MAP.get(envelope.task_type, envelope.task_type)
+        return f"{prefix}_task_{envelope.task_id}.json"
+
+    def _result_filename(self, task_type: TaskType, task_id: str) -> str:
+        prefix = _TASK_PREFIX_MAP.get(task_type, task_type)
+        return f"{prefix}_result_{task_id}.json"
+
+    def create_envelope(
+        self,
+        *,
+        task_type: TaskType,
+        context: dict[str, Any],
+        instructions: list[str],
+        payload: dict[str, Any],
+        response_model: type[BaseModel],
+        task_id: str | None = None,
+    ) -> TaskEnvelope:
+        """Build a ``TaskEnvelope`` with embedded JSON Schema and expected result path."""
+        tid = task_id or generate_task_id(task_type, salt=json.dumps(context, sort_keys=True, default=str))
+        result_path = self.tasks_dir / self._result_filename(task_type, tid)
+        return TaskEnvelope(
+            task_id=tid,
+            task_type=task_type,
+            created_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            context=context,
+            instructions=instructions,
+            payload=payload,
+            output_schema=response_model.model_json_schema(),
+            expected_result_path=str(result_path),
+        )
+
+    def write_task(
+        self,
+        envelope: TaskEnvelope,
+        *,
+        quiet: bool = False,
+        extra_ingest_flags: str = "",
+    ) -> Path:
+        """Persist ``envelope`` to ``workspace/tasks/`` and print host Harness handoff instructions."""
+        task_path = self.tasks_dir / self._task_filename(envelope)
+        atomic_write_text(task_path, envelope.model_dump_json(indent=2))
+
+        if not quiet:
+            ingest_cmd = _INGEST_CMD_MAP.get(envelope.task_type, "ingest")
+            flags = f" {extra_ingest_flags.strip()}" if extra_ingest_flags.strip() else ""
+            print(
+                f"\n[TASK READY] task_id={envelope.task_id} ({envelope.task_type})\n"
+                f"  1. Read task file : {task_path}\n"
+                f"  2. Write JSON to  : {envelope.expected_result_path}\n"
+                f"  3. Run next cmd   : python -m wqb_harness.pipelines.harness_cli "
+                f"{ingest_cmd} --result \"{envelope.expected_result_path}\"{flags}\n"
+            )
+        return task_path
+
+    def find_matching_task_path(self, result_path: str | Path) -> Path | None:
+        """Infer the corresponding ``*_task_*.json`` file for a given ``*_result_*.json`` path."""
+        res = Path(result_path)
+        if "_result_" in res.name:
+            candidate = res.with_name(res.name.replace("_result_", "_task_", 1))
+            if candidate.is_file():
+                return candidate
+        return None
+
+    def load_envelope(self, task_path: str | Path) -> TaskEnvelope:
+        """Load a previously written ``TaskEnvelope`` from disk."""
+        path = Path(task_path)
+        raw = path.read_text(encoding="utf-8")
+        return TaskEnvelope.model_validate_json(raw)
+
+    def load_and_validate_result(
+        self,
+        result_path: str | Path,
+        response_model: type[T],
+    ) -> T:
+        """Read host-written JSON result, strip accidental fences, and strictly validate with Pydantic."""
+        path = Path(result_path)
+        if not path.is_file():
+            raise TaskResultValidationError(
+                f"Result file not found: {path}. Write the JSON response matching output_schema first."
+            )
+
+        raw_text = path.read_text(encoding="utf-8")
+        cleaned = strip_markdown_json_fences(raw_text)
+        if not cleaned:
+            raise TaskResultValidationError(
+                f"Result file is empty: {path}. Populate JSON conforming to {response_model.__name__}."
+            )
+
+        try:
+            data = json.loads(cleaned)
+        except json.JSONDecodeError as exc:
+            raise TaskResultValidationError(
+                f"Invalid JSON syntax in {path} at line {exc.lineno}, col {exc.colno}: {exc.msg}. "
+                "Fix JSON syntax (ensure double quotes, no trailing commas) and re-run ingest.",
+                field_errors=[{"path": f"line:{exc.lineno}:col:{exc.colno}", "error": exc.msg}],
+            ) from exc
+
+        try:
+            return response_model.model_validate(data)
+        except ValidationError as exc:
+            field_errors: list[dict[str, str]] = []
+            lines: list[str] = [
+                f"Schema validation failed for {response_model.__name__} in {path}:"
+            ]
+            for err in exc.errors():
+                loc = ".".join(str(part) for part in err.get("loc", ())) or "<root>"
+                msg = str(err.get("msg", "validation error"))
+                err_type = str(err.get("type", ""))
+                field_errors.append({"path": loc, "error": msg, "type": err_type})
+                lines.append(f"  - Field `{loc}`: {msg} (type={err_type})")
+            lines.append("Fix the listed field(s) in the result JSON according to output_schema and re-run ingest.")
+            raise TaskResultValidationError("\n".join(lines), field_errors=field_errors) from exc
+
+    def archive_task_pair(
+        self,
+        task_path: str | Path | None,
+        result_path: str | Path | None,
+    ) -> tuple[Path | None, Path | None]:
+        """Move completed task & result JSON files into ``workspace/tasks/archive/``."""
+        if not self.archive_completed:
+            return (Path(task_path) if task_path else None, Path(result_path) if result_path else None)
+
+        self.archive_dir.mkdir(parents=True, exist_ok=True)
+        archived_task: Path | None = None
+        archived_result: Path | None = None
+
+        for idx, raw_p in enumerate((task_path, result_path)):
+            if raw_p is None:
+                continue
+            src = Path(raw_p)
+            if not src.is_file():
+                continue
+            dst = self.archive_dir / src.name
+            if dst.exists():
+                dst = self.archive_dir / f"{src.stem}_{uuid.uuid4().hex[:4]}{src.suffix}"
+            shutil.move(str(src), str(dst))
+            if idx == 0:
+                archived_task = dst
+            else:
+                archived_result = dst
+
+        return archived_task, archived_result
+
+    def list_pending_tasks(self) -> list[Path]:
+        """Return sorted list of pending ``*_task_*.json`` files in ``workspace/tasks/``."""
+        if not self.tasks_dir.exists():
+            return []
+        return sorted(self.tasks_dir.glob("*_task_*.json"))

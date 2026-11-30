@@ -1,0 +1,584 @@
+"""Lightweight Loopback Web Console Server (`127.0.0.1:8765`) for WQB Alpha Harness.
+
+Zero external web framework bloat: uses Python's built-in `ThreadingHTTPServer` to expose
+read/write views over `wqb_state.db`, Zero-Key `TaskExchange`, `KBStore` decision trees,
+and background `harness_cli` job execution with live log streaming.
+Strictly forbids `submit_alpha`; maximum write action on WQB is `mark_alpha_blue`.
+"""
+from __future__ import annotations
+
+import argparse
+import io
+import json
+import logging
+import mimetypes
+import threading
+import traceback
+import uuid
+import webbrowser
+from contextlib import redirect_stderr, redirect_stdout
+from datetime import datetime, timezone
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qs, urlparse
+
+from wqb_harness.core.config import (
+    DEFAULT_DATA_DIR,
+    DEFAULT_REPORTS_DIR,
+    PACKAGE_ROOT,
+    load_settings,
+)
+from wqb_harness.core.kb_store import KBStore
+from wqb_harness.core.kb_sync import KBSyncManager
+from wqb_harness.core.storage import StorageManager
+from wqb_harness.core.task_exchange import TaskExchange
+from wqb_harness.core.wqb_adapter import WQBAdapter
+from wqb_harness.pipelines.account_radar import AccountRadarPipeline
+from wqb_harness.pipelines.harness_cli import main as harness_cli_main
+
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+
+_ALLOWED_CLI_COMMANDS: set[str] = {
+    "prepare-seeds",
+    "ingest-seeds",
+    "probe-fields",
+    "enhance",
+    "prepare-optimize",
+    "ingest-optimize",
+    "prepare-distill",
+    "ingest-distill",
+    "prepare-audit",
+    "ingest-audit",
+    "radar",
+    "kb-sync",
+    "kb-auto-clean",
+}
+
+
+class JobRegistry:
+    """In-memory background job runner with live buffered output for the Web UI log drawer."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._jobs: dict[str, dict[str, Any]] = {}
+
+    def start_cli_job(self, label: str, argv: list[str]) -> dict[str, Any]:
+        job_id = uuid.uuid4().hex[:10]
+        now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        record: dict[str, Any] = {
+            "job_id": job_id,
+            "label": label,
+            "argv": list(argv),
+            "status": "RUNNING",
+            "returncode": None,
+            "started_at": now,
+            "finished_at": None,
+            "logs": [f"[{now}] Starting: harness_cli {' '.join(argv)}"],
+        }
+        with self._lock:
+            self._jobs[job_id] = record
+
+        def _worker() -> None:
+            buf = io.StringIO()
+            rc = 1
+            root_logger = logging.getLogger()
+            stream_handler = logging.StreamHandler(buf)
+            stream_handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(message)s"))
+            root_logger.addHandler(stream_handler)
+            try:
+                with redirect_stdout(buf), redirect_stderr(buf):
+                    rc = harness_cli_main(argv)
+            except SystemExit as exc:
+                rc = int(exc.code) if isinstance(exc.code, int) else 1
+            except Exception:
+                buf.write("\n" + traceback.format_exc())
+                rc = 1
+            finally:
+                root_logger.removeHandler(stream_handler)
+                lines = [ln for ln in buf.getvalue().splitlines() if ln.strip()]
+                end_ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+                with self._lock:
+                    record["logs"].extend(lines[-400:])
+                    record["logs"].append(f"[{end_ts}] Finished with exit code {rc}")
+                    record["returncode"] = rc
+                    record["status"] = "DONE" if rc == 0 else "ERROR"
+                    record["finished_at"] = end_ts
+
+        threading.Thread(target=_worker, daemon=True).start()
+        return dict(record)
+
+    def list_jobs(self, limit: int = 15) -> list[dict[str, Any]]:
+        with self._lock:
+            items = list(self._jobs.values())[-limit:]
+            return [dict(j, logs=list(j["logs"][-200:])) for j in reversed(items)]
+
+    def get_job(self, job_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            j = self._jobs.get(job_id)
+            return dict(j, logs=list(j["logs"])) if j is not None else None
+
+
+class HarnessAppContext:
+    """Shared state and safe service facade injected into HTTP handlers."""
+
+    def __init__(
+        self,
+        *,
+        data_dir: Path | None = None,
+        kb_dir: Path | None = None,
+        tasks_dir: Path | None = None,
+        reports_dir: Path | None = None,
+        config: dict[str, Any] | None = None,
+    ) -> None:
+        self.cfg = config if config is not None else load_settings()
+        self.data_dir = data_dir or DEFAULT_DATA_DIR
+        self.kb_dir = kb_dir or (PACKAGE_ROOT / "kb")
+        self.tasks_dir = tasks_dir or (PACKAGE_ROOT / str(self.cfg.get("harness", {}).get("tasks_dir", "workspace/tasks")))
+        self.reports_dir = reports_dir or DEFAULT_REPORTS_DIR
+        self.jobs = JobRegistry()
+        self.auth_status: dict[str, Any] = {"connected": False, "last_checked": None, "message": "未连接（点击顶部按钮验证登录）"}
+
+    def storage_for(self, dry_run: bool) -> StorageManager:
+        db_name = "wqb_dry_run_state.db" if dry_run else "wqb_state.db"
+        return StorageManager(db_path=self.data_dir / db_name, config=self.cfg)
+
+    def exchange(self) -> TaskExchange:
+        return TaskExchange(tasks_dir=self.tasks_dir, config=self.cfg)
+
+    def kb(self) -> KBStore:
+        return KBStore(kb_dir=self.kb_dir, config=self.cfg)
+
+    def build_overview(self, *, region: str = "USA", dataset: str = "", dry_run: bool = False) -> dict[str, Any]:
+        reg = region.strip().upper() or "USA"
+        ds = dataset.strip() or None
+        storage = self.storage_for(dry_run)
+        kb = self.kb()
+        ex = self.exchange()
+
+        os_ids = storage.get_os_alpha_ids(reg)
+        field_tiers = storage.get_submitted_field_tiers(reg)
+        seeds = storage.fetch_pending_seeds(region=reg, dataset_id=ds, limit=100)
+        probes = storage.get_field_probe_profiles(region=reg, dataset_id=ds)
+        inflight = storage.list_inflight_batches(status="IN_FLIGHT")
+
+        alphas_sql = "SELECT * FROM alphas_record WHERE region = ? AND tier != 9"
+        params: list[Any] = [reg]
+        if ds:
+            alphas_sql += " AND dataset_id = ?"
+            params.append(ds)
+        alphas_sql += " ORDER BY COALESCE(sharpe, -999999.0) DESC, id DESC LIMIT 120"
+        with storage._connect() as conn:
+            alpha_rows = [dict(r) for r in conn.execute(alphas_sql, params).fetchall()]
+            opt_rows = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT * FROM optimization_runs WHERE region = ? ORDER BY id DESC LIMIT 40",
+                    (reg,),
+                ).fetchall()
+            ]
+
+        pending_tasks: list[dict[str, Any]] = []
+        for p in ex.list_pending_tasks():
+            try:
+                env = ex.load_envelope(p)
+                pending_tasks.append(
+                    {
+                        "filename": p.name,
+                        "task_id": env.task_id,
+                        "task_type": env.task_type,
+                        "created_at": env.created_at,
+                        "expected_result_path": env.expected_result_path,
+                        "context": env.context,
+                    }
+                )
+            except Exception:
+                pending_tasks.append({"filename": p.name, "task_id": p.stem, "task_type": "unknown"})
+
+        self.reports_dir.mkdir(parents=True, exist_ok=True)
+        reports = [
+            {"name": rp.name, "size_bytes": rp.stat().st_size, "mtime": rp.stat().st_mtime}
+            for rp in sorted(self.reports_dir.glob("*.md"), key=lambda x: x.stat().st_mtime, reverse=True)[:15]
+        ]
+
+        return {
+            "region": reg,
+            "dataset": ds or "",
+            "dry_run": dry_run,
+            "auth": self.auth_status,
+            "regions_config": self.cfg.get("regions", {}),
+            "anti_overfit": self.cfg.get("anti_overfit_and_dedup", {}),
+            "counts": {
+                "os_active": len(os_ids),
+                "banned_90d_fields": len(field_tiers["banned_90d"]),
+                "seen_fields": len(field_tiers["seen_fields"]),
+                "heavy_fields": len(field_tiers["heavy_fields"]),
+                "pending_seeds": len(seeds),
+                "alphas_total_shown": len(alpha_rows),
+                "promising_or_blue": sum(1 for a in alpha_rows if a.get("status") in {"PROMISING", "BLUE"} or (a.get("sharpe") or 0) >= 1.0),
+                "marked_blue": sum(1 for a in alpha_rows if a.get("status") == "BLUE"),
+                "inflight_batches": len(inflight),
+                "pending_tasks": len(pending_tasks),
+            },
+            "kb_stats": kb.get_stats(region=reg),
+            "seeds": seeds[:60],
+            "probes": probes[:40],
+            "alphas": alpha_rows,
+            "optimization_runs": opt_rows,
+            "pending_tasks": pending_tasks,
+            "reports": reports,
+            "jobs": self.jobs.list_jobs(),
+        }
+
+
+def make_handler(ctx: HarnessAppContext) -> type[BaseHTTPRequestHandler]:
+    class HarnessRequestHandler(BaseHTTPRequestHandler):
+        def log_message(self, fmt: str, *args: Any) -> None:
+            return  # Keep console clean
+
+        def _send_json(self, payload: Any, status: int = 200) -> None:
+            body = json.dumps(payload, ensure_ascii=False, default=str).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _read_json_body(self) -> dict[str, Any]:
+            length = int(self.headers.get("Content-Length", "0") or 0)
+            raw = self.rfile.read(length) if length > 0 else b"{}"
+            return json.loads(raw.decode("utf-8"))
+
+        def _serve_static(self, rel_path: str) -> None:
+            clean_rel = "index.html" if rel_path in {"", "/"} else rel_path.lstrip("/")
+            target = (STATIC_DIR / clean_rel).resolve()
+            if STATIC_DIR.resolve() not in target.parents and target != (STATIC_DIR / "index.html").resolve():
+                self._send_json({"error": "Forbidden path"}, status=HTTPStatus.FORBIDDEN)
+                return
+            if not target.is_file():
+                self._send_json({"error": f"Not found: {clean_rel}"}, status=HTTPStatus.NOT_FOUND)
+                return
+            ctype, _ = mimetypes.guess_type(str(target))
+            data = target.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", f"{ctype or 'text/plain'}; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_GET(self) -> None:
+            parsed = urlparse(self.path)
+            path = parsed.path
+            qs = parse_qs(parsed.query)
+
+            try:
+                if not path.startswith("/api/"):
+                    self._serve_static(path)
+                    return
+
+                if path == "/api/health":
+                    self._send_json({"ok": True, "service": "wqb_harness_web"})
+                    return
+
+                if path == "/api/overview":
+                    reg = (qs.get("region") or ["USA"])[0]
+                    ds = (qs.get("dataset") or [""])[0]
+                    dry = (qs.get("dry_run") or ["false"])[0].lower() in {"1", "true", "yes"}
+                    self._send_json(ctx.build_overview(region=reg, dataset=ds, dry_run=dry))
+                    return
+
+                if path == "/api/jobs":
+                    self._send_json({"jobs": ctx.jobs.list_jobs()})
+                    return
+
+                if path == "/api/tasks/detail":
+                    fname = (qs.get("filename") or [""])[0]
+                    ex = ctx.exchange()
+                    tpath = (ex.tasks_dir / Path(fname).name).resolve()
+                    if not tpath.is_file():
+                        self._send_json({"error": f"Task not found: {fname}"}, status=404)
+                        return
+                    raw_obj = json.loads(tpath.read_text(encoding="utf-8"))
+                    self._send_json({"filename": tpath.name, "envelope": raw_obj})
+                    return
+
+                if path == "/api/kb/docs":
+                    kb = ctx.kb()
+                    self._send_json({"docs": kb.list_editable_markdown_docs(), "stats": kb.get_stats()})
+                    return
+
+                if path == "/api/kb/doc":
+                    rel = (qs.get("path") or [""])[0]
+                    content = ctx.kb().read_markdown_doc(rel)
+                    self._send_json({"path": rel, "content": content})
+                    return
+
+                if path == "/api/kb/query":
+                    reg = (qs.get("region") or ["USA"])[0]
+                    cat = (qs.get("category") or ["general"])[0]
+                    sym = (qs.get("symptom") or ["HIGH_TURNOVER"])[0]
+                    hint = (qs.get("hint") or [""])[0]
+                    qres = ctx.kb().retrieve_for_symptom(reg, cat, sym, query_hint=hint)
+                    self._send_json(qres.model_dump())
+                    return
+
+                if path == "/api/report":
+                    name = Path((qs.get("name") or [""])[0]).name
+                    rpath = (ctx.reports_dir / name).resolve()
+                    if not rpath.is_file():
+                        self._send_json({"error": "Report not found"}, status=404)
+                        return
+                    self._send_json({"name": name, "content": rpath.read_text(encoding="utf-8")})
+                    return
+
+                self._send_json({"error": f"Unknown API endpoint: {path}"}, status=404)
+            except Exception as exc:
+                self._send_json({"error": str(exc)}, status=500)
+
+        def do_POST(self) -> None:
+            parsed = urlparse(self.path)
+            path = parsed.path
+
+            # Loopback Host safety guard
+            host_hdr = (self.headers.get("Host") or "").split(":")[0]
+            if host_hdr not in {"127.0.0.1", "localhost"}:
+                self._send_json({"error": "Loopback access only"}, status=403)
+                return
+
+            try:
+                body = self._read_json_body()
+
+                if path == "/api/auth":
+                    reg = str(body.get("region") or "USA").upper()
+                    sync_os = bool(body.get("sync_os", True))
+                    storage = ctx.storage_for(dry_run=False)
+                    adapter = WQBAdapter(config=ctx.cfg, data_dir=ctx.data_dir, storage=storage)
+                    adapter.authenticate(allow_interactive_persona=bool(body.get("allow_persona", False)))
+                    refreshed = 0
+                    if sync_os:
+                        refreshed = adapter.sync_os_alphas(reg, storage)
+                    now_str = datetime.now(timezone.utc).strftime("%H:%M:%S UTC")
+                    ctx.auth_status = {
+                        "connected": True,
+                        "last_checked": now_str,
+                        "message": f"已连接 BRAIN（{reg} OS 同步更新 {refreshed} 条）",
+                    }
+                    self._send_json({"ok": True, "auth": ctx.auth_status})
+                    return
+
+                if path == "/api/radar":
+                    dry = bool(body.get("dry_run", True))
+                    storage = ctx.storage_for(dry_run=dry)
+                    adapter = WQBAdapter(config=ctx.cfg, data_dir=ctx.data_dir, storage=storage)
+                    if not dry:
+                        adapter.authenticate()
+                    radar = AccountRadarPipeline(adapter, storage, config=ctx.cfg, reports_dir=ctx.reports_dir)
+                    rep = radar.run(dry_run=dry)
+                    self._send_json(rep.model_dump())
+                    return
+
+                if path == "/api/jobs/run":
+                    cmd = str(body.get("command") or "").strip()
+                    if cmd not in _ALLOWED_CLI_COMMANDS:
+                        self._send_json({"error": f"Disallowed command: {cmd}"}, status=400)
+                        return
+
+                    dry_run = bool(body.get("dry_run", True))
+                    db_file = ctx.data_dir / ("wqb_dry_run_state.db" if dry_run else "wqb_state.db")
+                    argv: list[str] = [
+                        cmd,
+                        "--db-path", str(db_file),
+                        "--tasks-dir", str(ctx.tasks_dir),
+                        "--reports-dir", str(ctx.reports_dir),
+                        "--kb-dir", str(ctx.kb_dir),
+                    ]
+                    if dry_run:
+                        argv.append("--dry-run")
+
+                    reg = str(body.get("region") or "USA").upper()
+                    delay = str(int(body.get("delay", 1)))
+                    univ = str(body.get("universe") or "TOP3000").upper()
+                    ds = str(body.get("dataset") or "fundamental6").strip()
+                    max_sims = str(int(body.get("max_sims", 16)))
+
+                    if cmd == "prepare-seeds":
+                        argv.extend(["--region", reg, "--delay", delay, "--universe", univ, "--dataset", ds])
+                        if body.get("max_field_batches"):
+                            argv.extend(["--max-field-batches", str(int(body["max_field_batches"]))])
+                    elif cmd == "probe-fields":
+                        argv.extend(["--region", reg, "--delay", delay, "--universe", univ, "--dataset", ds, "--max-sims", max_sims])
+                        if body.get("fields"):
+                            argv.extend(["--fields", str(body["fields"])])
+                        if body.get("limit_fields"):
+                            argv.extend(["--limit-fields", str(int(body["limit_fields"]))])
+                    elif cmd == "enhance":
+                        argv.extend(["--region", reg, "--delay", delay, "--universe", univ, "--dataset", ds, "--max-sims", max_sims])
+                        if body.get("neutralization"):
+                            argv.extend(["--neutralization", str(body["neutralization"])])
+                    elif cmd == "prepare-optimize":
+                        argv.extend(["--region", reg, "--dataset", ds, "--slots", str(int(body.get("slots", 4)))])
+                        if body.get("alpha_id"):
+                            argv.extend(["--alpha-id", str(body["alpha_id"])])
+                        if not bool(body.get("atom_lock", True)):
+                            argv.append("--unlock-cross-dataset")
+                    elif cmd == "prepare-distill":
+                        argv.extend(["--region", reg])
+                        if ds:
+                            argv.extend(["--dataset", ds])
+                    elif cmd == "prepare-audit":
+                        argv.extend(["--region", reg, "--dataset", ds, "--max-sims", max_sims])
+                        if body.get("skip_prod_corr", True):
+                            argv.append("--skip-prod-corr")
+                    elif cmd == "kb-sync":
+                        if body.get("source_dir"):
+                            argv.extend(["--source-dir", str(body["source_dir"])])
+                        if body.get("auto_clean", True):
+                            argv.append("--auto-clean")
+                    elif cmd == "kb-auto-clean":
+                        argv.extend(["--min-votes", str(int(body.get("min_votes", 3)))])
+
+                    job = ctx.jobs.start_cli_job(f"{cmd} ({reg}/{ds})", argv)
+                    self._send_json({"ok": True, "job": job})
+                    return
+
+                if path == "/api/tasks/submit":
+                    fname = Path(str(body.get("filename") or "")).name
+                    result_json_str = str(body.get("result_json") or "").strip()
+                    dry_run = bool(body.get("dry_run", True))
+                    max_sims = int(body.get("max_sims", 4))
+                    if not fname or not result_json_str:
+                        self._send_json({"error": "Both filename and result_json are required"}, status=400)
+                        return
+
+                    ex = ctx.exchange()
+                    tpath = (ex.tasks_dir / fname).resolve()
+                    if not tpath.is_file():
+                        self._send_json({"error": f"Pending task file not found: {fname}"}, status=404)
+                        return
+                    env = ex.load_envelope(tpath)
+                    rpath = Path(env.expected_result_path)
+                    rpath.parent.mkdir(parents=True, exist_ok=True)
+                    rpath.write_text(result_json_str, encoding="utf-8")
+
+                    ingest_map = {
+                        "seed_generation": "ingest-seeds",
+                        "symptom_optimization": "ingest-optimize",
+                        "knowledge_distillation": "ingest-distill",
+                        "final_audit": "ingest-audit",
+                        "kb_forum_cleaning": "kb-ingest-clean",
+                    }
+                    ingest_cmd = ingest_map.get(env.task_type)
+                    if not ingest_cmd:
+                        self._send_json({"error": f"Unsupported task_type: {env.task_type}"}, status=400)
+                        return
+
+                    db_file = ctx.data_dir / ("wqb_dry_run_state.db" if dry_run else "wqb_state.db")
+                    argv = [
+                        ingest_cmd,
+                        "--result", str(rpath),
+                        "--task", str(tpath),
+                        "--db-path", str(db_file),
+                        "--tasks-dir", str(ctx.tasks_dir),
+                        "--reports-dir", str(ctx.reports_dir),
+                        "--kb-dir", str(ctx.kb_dir),
+                    ]
+                    if ingest_cmd == "ingest-optimize":
+                        argv.extend(["--max-sims", str(max_sims)])
+                    if dry_run:
+                        argv.append("--dry-run")
+
+                    job = ctx.jobs.start_cli_job(f"{ingest_cmd} ({env.task_id})", argv)
+                    self._send_json({"ok": True, "job": job})
+                    return
+
+                if path == "/api/tasks/delete":
+                    ex = ctx.exchange()
+                    tdir = ex.tasks_dir.resolve()
+                    clear_all = bool(body.get("clear_all", False))
+                    deleted: list[str] = []
+                    if clear_all:
+                        for p in ex.list_pending_tasks():
+                            if p.is_file() and tdir in p.resolve().parents:
+                                p.unlink(missing_ok=True)
+                                deleted.append(p.name)
+                        self._send_json({"ok": True, "deleted": deleted})
+                        return
+
+                    fname = Path(str(body.get("filename") or "")).name
+                    if not fname:
+                        self._send_json({"error": "filename or clear_all is required"}, status=400)
+                        return
+                    target = (tdir / fname).resolve()
+                    if tdir not in target.parents or not target.is_file():
+                        self._send_json({"error": f"Task not found: {fname}"}, status=404)
+                        return
+                    target.unlink(missing_ok=True)
+                    deleted.append(fname)
+                    self._send_json({"ok": True, "deleted": deleted})
+                    return
+
+                if path == "/api/kb/doc":
+                    rel = str(body.get("path") or "").strip()
+                    content = str(body.get("content") or "")
+                    saved = ctx.kb().save_markdown_doc(rel, content)
+                    self._send_json({"ok": True, "path": rel, "saved": str(saved)})
+                    return
+
+                if path == "/api/alphas/mark-blue":
+                    aid = str(body.get("alpha_id") or "").strip()
+                    desc = str(body.get("description") or "Marked BLUE from WQB Harness Web Console").strip()
+                    dry_run = bool(body.get("dry_run", True))
+                    if not aid:
+                        self._send_json({"error": "alpha_id is required"}, status=400)
+                        return
+                    storage = ctx.storage_for(dry_run=dry_run)
+                    if not dry_run:
+                        adapter = WQBAdapter(config=ctx.cfg, data_dir=ctx.data_dir, storage=storage)
+                        adapter.authenticate()
+                        adapter.mark_alpha_blue(aid, desc)
+                    storage.update_alpha_audit_result(alpha_id=aid, status="BLUE")
+                    self._send_json({"ok": True, "alpha_id": aid, "status": "BLUE", "dry_run": dry_run})
+                    return
+
+                self._send_json({"error": f"Unknown POST endpoint: {path}"}, status=404)
+            except Exception as exc:
+                self._send_json({"error": str(exc)}, status=500)
+
+    return HarnessRequestHandler
+
+
+def create_server(
+    host: str = "127.0.0.1",
+    port: int = 8765,
+    *,
+    ctx: HarnessAppContext | None = None,
+) -> ThreadingHTTPServer:
+    app_ctx = ctx or HarnessAppContext()
+    return ThreadingHTTPServer((host, port), make_handler(app_ctx))
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="WQB Alpha Harness — Local Dark-Theme Web Console")
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--no-browser", action="store_true")
+    args = parser.parse_args(argv)
+
+    server = create_server(args.host, args.port)
+    url = f"http://{args.host}:{server.server_port}/"
+    print(f"=== WQB Alpha Harness Web Console running at {url} ===", flush=True)
+    if not args.no_browser:
+        threading.Timer(0.4, lambda: webbrowser.open(url)).start()
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\nShutting down Web Console...")
+    finally:
+        server.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
