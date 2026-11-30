@@ -221,6 +221,7 @@ _COLUMN_MIGRATIONS: dict[str, tuple[tuple[str, str], ...]] = {
         ("portfolio_max_corr", "ALTER TABLE alphas_record ADD COLUMN portfolio_max_corr REAL"),
         ("score_version", "ALTER TABLE alphas_record ADD COLUMN score_version TEXT"),
         ("scored_at", "ALTER TABLE alphas_record ADD COLUMN scored_at TIMESTAMP"),
+        ("pnl_json", "ALTER TABLE alphas_record ADD COLUMN pnl_json TEXT"),
     ),
     "blocker_streaks": (
         (
@@ -387,8 +388,8 @@ class StorageManager:
             dataset_id, seed_id, parent_alpha_id,
             sharpe, fitness, turnover, margin, long_count, short_count,
             fail_ra_count, self_corr, prod_corr, status, checks_json, yearly_stats_json,
-            tier, review_json, rank_sign_ratio
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            tier, review_json, rank_sign_ratio, pnl_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(md5_hash) DO UPDATE SET
             alpha_id = COALESCE(excluded.alpha_id, alphas_record.alpha_id),
             sharpe = COALESCE(excluded.sharpe, alphas_record.sharpe),
@@ -405,7 +406,8 @@ class StorageManager:
             yearly_stats_json = COALESCE(excluded.yearly_stats_json, alphas_record.yearly_stats_json),
             tier = excluded.tier,
             review_json = COALESCE(excluded.review_json, alphas_record.review_json),
-            rank_sign_ratio = COALESCE(excluded.rank_sign_ratio, alphas_record.rank_sign_ratio)
+            rank_sign_ratio = COALESCE(excluded.rank_sign_ratio, alphas_record.rank_sign_ratio),
+            pnl_json = COALESCE(excluded.pnl_json, alphas_record.pnl_json)
         """
         params = (
             md5_hash,
@@ -437,6 +439,7 @@ class StorageManager:
             int(tier),
             review_json,
             rank_sign_ratio,
+            json.dumps(result.pnl_series, ensure_ascii=False) if result.pnl_series else None,
         )
         with self._connect() as conn:
             conn.execute(sql, params)

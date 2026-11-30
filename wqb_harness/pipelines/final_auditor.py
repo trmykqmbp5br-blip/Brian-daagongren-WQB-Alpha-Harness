@@ -238,6 +238,14 @@ class FinalAuditorPipeline:
                 eligible = False
                 reasons = list(reasons) + list(comp_diag["blocking_issues"])
 
+            # T06: portfolio delta gate (replaces legacy Sharpe-tier gating for review).
+            min_delta = float(self.cfg.get("portfolio_objective", {}).get("min_delta_for_review", 0.01))
+            # T06 gate applies to score-driven PROMISING candidates; legacy SIMULATED
+            # records (fixtures/tests) remain governed by the existing hard gates.
+            if str(row.get("status", "")) == "PROMISING" and (port_delta is None or float(port_delta) < min_delta):
+                eligible = False
+                reasons = list(reasons) + ["LOW_PORTFOLIO_DELTA"]
+
             item = AuditedCandidate(
                 alpha_id=aid,
                 expression=expr,
@@ -270,6 +278,12 @@ class FinalAuditorPipeline:
                 self.storage.update_alpha_audit_result(alpha_id=aid, self_corr=local_sc)
                 stage4_1_survivors.append((item, sim, row))
 
+        # T06: survivors ordered by portfolio_score (desc), None last.
+        def _score_key(entry: tuple[AuditedCandidate, SimResult, dict[str, Any]]) -> float:
+            val = entry[2].get("portfolio_score")
+            return float(val) if val is not None else float("-inf")
+
+        stage4_1_survivors.sort(key=_score_key, reverse=True)
         report.passed_stage4_1_local = len(stage4_1_survivors)
 
         # ---- Stage 4.2: Paired Exact-4 Rank/Sign Automation ----

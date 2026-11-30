@@ -129,6 +129,9 @@ def test_early_stopping_skips_tier3_when_promising_target_reached(tmp_path: Path
 
     cfg = load_settings()
     cfg["phase2"]["target_promising_count"] = 4
+    # T06: mock PnLs are 120 business days; lower overlap gate so scoring applies.
+    cfg["portfolio_objective"]["min_overlap_days"] = 10
+    cfg["portfolio_objective"]["min_delta_for_promising"] = -2.0
 
     templates = {
         "tier1_templates": ["rank({x})"],

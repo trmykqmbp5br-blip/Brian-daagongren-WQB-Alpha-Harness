@@ -872,6 +872,11 @@ def _build_parser(default_max_sims: int) -> argparse.ArgumentParser:
     p_st.add_argument("--region", default="USA")
     p_st.add_argument("--dataset", default=None)
 
+    # T06: rescore all alphas after OS portfolio changes
+    p_rs = sub.add_parser("rescore", parents=[common], help="Recompute portfolio_score for existing alphas")
+    p_rs.add_argument("--region", default="USA")
+    p_rs.add_argument("--all", action="store_true", help="Rescore all regions")
+
     # 2. prepare-seeds / ingest-seeds
     p_ps = sub.add_parser("prepare-seeds", parents=[common], help="Export clean field batches for bare signals")
     p_ps.add_argument("--region", required=True)
@@ -987,6 +992,37 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         if args.command == "status":
             handle_status(args, cfg, exchange)
+            return 0
+        if args.command == "rescore":
+            import json as _json
+            from wqb_harness.core.portfolio_score import PortfolioBaseline, score_and_store
+            db = Path(args.db_path) if args.db_path else (
+                DEFAULT_DATA_DIR / ("wqb_dry_run_state.db" if args.dry_run else "wqb_state.db")
+            )
+            st = StorageManager(db_path=db, config=cfg)
+            baseline = PortfolioBaseline.from_storage(st, cfg, region=args.region)
+            with st._connect() as conn:
+                rows = conn.execute(
+                    "SELECT alpha_id, region, canonical_expression, checks_json, yearly_stats_json, sharpe, turnover, pnl_json "
+                    "FROM alphas_record WHERE pnl_json IS NOT NULL"
+                ).fetchall()
+            rescored = 0
+            for row in rows:
+                if not args.all and str(row["region"]).upper() != args.region.upper():
+                    continue
+                pnl = _json.loads(row["pnl_json"] or "{}")
+                if not pnl:
+                    continue
+                yearly = _json.loads(row["yearly_stats_json"] or "[]")
+                expr = row["canonical_expression"] or ""
+                result = baseline.score(
+                    pnl, yearly_stats=yearly, sharpe=row["sharpe"],
+                    turnover=row["turnover"], expr=expr,
+                )
+                st.update_alpha_score(str(row["alpha_id"]), result)
+                rescored += 1
+            logger.info("[rescore] rescored=%d baseline_os=%d", rescored, baseline._n)
+            print(f"rescore: rescored={rescored} baseline_os={baseline._n}")
             return 0
         if args.command == "prepare-seeds":
             handle_prepare_seeds(args, cfg, exchange)

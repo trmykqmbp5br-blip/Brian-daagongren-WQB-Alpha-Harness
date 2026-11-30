@@ -193,7 +193,7 @@ class HarnessAppContext:
         if ds:
             alphas_sql += " AND dataset_id = ?"
             params.append(ds)
-        alphas_sql += " ORDER BY COALESCE(sharpe, -999999.0) DESC, id DESC LIMIT 120"
+        alphas_sql += " ORDER BY COALESCE(portfolio_score, -999) DESC, COALESCE(sharpe, -999999.0) DESC, id DESC LIMIT 120"
         with storage._connect() as conn:
             alpha_rows = [dict(r) for r in conn.execute(alphas_sql, params).fetchall()]
             opt_rows = [
@@ -486,7 +486,7 @@ def make_handler(ctx: HarnessAppContext) -> type[BaseHTTPRequestHandler]:
                             argv.extend(["--dataset", ds])
                     elif cmd == "prepare-audit":
                         argv.extend(["--region", reg, "--dataset", ds, "--max-sims", max_sims])
-                        if body.get("skip_prod_corr", True):
+                        if body.get("skip_prod_corr", False):
                             argv.append("--skip-prod-corr")
                     elif cmd == "kb-sync":
                         if body.get("source_dir"):

@@ -191,6 +191,7 @@ class SymptomOptimizerPipeline:
         opt_cfg = self.cfg.get("symptom_optimizer", {})
         min_sharpe = float(opt_cfg.get("min_parent_sharpe", 0.80))
         max_rounds = int(opt_cfg.get("max_rounds_per_parent", 2))
+        parent_rank_by = str(opt_cfg.get("parent_rank_by", "portfolio_score"))
 
         if alpha_id:
             row = self.storage.get_alpha_by_id(alpha_id)
@@ -211,6 +212,12 @@ class SymptomOptimizerPipeline:
             unaudited_only=True,
         )
         region_cfg = get_region_config(self.cfg, region)
+        if parent_rank_by == "portfolio_score":
+            candidates = sorted(
+                candidates,
+                key=lambda r: (r.get("portfolio_score") is not None, r.get("portfolio_score") or 0.0),
+                reverse=True,
+            )
 
         # Prefer candidates with concrete diagnosed symptoms & remaining rounds
         fallback_row: dict[str, Any] | None = None
