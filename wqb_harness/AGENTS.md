@@ -1,6 +1,6 @@
 # WQB Alpha Harness — Universal Agent Manual
 
-Primary workflow: **unattended daemon** (`harness_cli daemon`, durable `job_queue`); CLI is secondary. AI envelopes auto-solve (`harness.mode: auto_llm`); humans only approve/reject on the Web 待确认 page. See `../改进实施交接文档.md`. Python owns deterministic sim/repair/dedup/KB/corr/gating and the single metric `portfolio_score` (ΔSharpe).
+Primary workflow: **unattended daemon** (`harness_cli daemon`, durable `job_queue`); CLI is secondary. AI envelopes auto-solve (`harness.mode: auto_llm`); humans only approve/reject on the Web 待确认 page. See `../实验交接文档.md` (current experiment runbook); `../改进实施交接文档.md` is the archived implementation plan. Python owns deterministic sim/repair/dedup/KB/corr/gating and the single metric `portfolio_score` (ΔSharpe).
 
 ## Hard Safety Redlines (Never Violate)
 1. **Do NOT weaken `core/` guardrails**: Exact-4 multi-simulation, 90-day submitted field ban, 300s cross-process ProdCorr lock, and `--max-sims` hard budgets (positive multiples of 4).
