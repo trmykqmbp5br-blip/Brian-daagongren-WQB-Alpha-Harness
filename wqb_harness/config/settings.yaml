@@ -203,6 +203,11 @@ knowledge_base:
   max_total_prescriptions_in_task: 5   # 注入单次优化任务包的处方总数硬上限（防上下文膨胀）
   optional_embedding_enabled: false    # 默认关闭重型向量依赖，纯 SQLite FTS5 + 权重打分零延迟启动
 
+radar:                                 # T16 分散化雷达
+  pyramid_weight: 0.1
+  candidate_targets:
+    - "USA/1/TOP3000/fundamental6"
+
 overfit:                               # T15 防过拟合
   min_dsr: 0.90                        # 终审 DSR 下限；低于则 REJECTED (LOW_DSR)
   neutralization_swap_test: false      # 换中性化复测（消耗额度，默认关闭）
