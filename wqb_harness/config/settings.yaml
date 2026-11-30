@@ -223,7 +223,7 @@ review:                                # T12 人工确认页
   max_pending: 30                      # 积压超过此值发通知
 
 quota:                                 # T10 每日额度账本
-  daily_sim_limit: 0                   # 🔴 用户提供；0 表示未设置，实盘守护进程拒绝启动
+  daily_sim_limit: 5000               # 用户授权：每日 5000 次回测额度；守护进程可实盘启动
   reset_timezone: "UTC"                # 🔴 用户确认平台按哪个时区重置
   reserve_ratio_for_audit: 0.15        # 预留给终审/优化的比例
 
