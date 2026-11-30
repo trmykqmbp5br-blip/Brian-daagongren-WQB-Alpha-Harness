@@ -205,6 +205,33 @@ CREATE TABLE IF NOT EXISTS official_check_limits (
     last_seen_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (region, delay, universe, check_name)
 );
+
+-- 11. T08: durable job queue and daemon state
+CREATE TABLE IF NOT EXISTS job_queue (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_type TEXT NOT NULL,
+    pool TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    priority INTEGER NOT NULL DEFAULT 50,
+    status TEXT NOT NULL DEFAULT 'PENDING',
+    attempts INTEGER NOT NULL DEFAULT 0,
+    max_attempts INTEGER NOT NULL DEFAULT 3,
+    not_before TIMESTAMP,
+    dedup_key TEXT,
+    worker_id TEXT,
+    heartbeat_at TIMESTAMP,
+    result_json TEXT,
+    error TEXT,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    started_at TIMESTAMP,
+    finished_at TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_job_claim ON job_queue(pool, status, priority DESC, id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_job_dedup ON job_queue(dedup_key) 
+    WHERE dedup_key IS NOT NULL AND status IN ('PENDING','RUNNING');
+CREATE TABLE IF NOT EXISTS daemon_state (
+    key TEXT PRIMARY KEY, value TEXT, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
 """
 
 # Tables whose absence in an existing DB counts as a schema migration (T00).
@@ -219,6 +246,8 @@ _TABLE_NAMES: tuple[str, ...] = (
     "inflight_batches",
     "field_probe_profiles",
     "official_check_limits",
+    "job_queue",
+    "daemon_state",
 )
 
 # Column migrations keyed by table: (column_name, idempotent ALTER statement).
