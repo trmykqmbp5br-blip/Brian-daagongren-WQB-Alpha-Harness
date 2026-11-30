@@ -384,6 +384,20 @@ def make_handler(ctx: HarnessAppContext) -> type[BaseHTTPRequestHandler]:
                     self._send_json(qres.model_dump())
                     return
 
+                if path == "/api/metrics":
+                    from wqb_harness.pipelines.metrics import (
+                        by_dataset, by_tier, daily_funnel, roi_per_100_sims,
+                    )
+                    st = ctx.storage_for(dry_run=True)
+                    days = int((qs.get("days") or ["30"])[0])
+                    self._send_json({
+                        "daily_funnel": daily_funnel(st, days),
+                        "roi_per_100_sims": roi_per_100_sims(st, days),
+                        "by_dataset": by_dataset(st, days),
+                        "by_tier": by_tier(st, days),
+                    })
+                    return
+
                 if path == "/api/notifications":
                     from wqb_harness.core.notifier import Notifier
                     nt = Notifier(ctx.storage_for(dry_run=True), ctx.cfg)
