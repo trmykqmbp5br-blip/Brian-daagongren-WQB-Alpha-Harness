@@ -56,7 +56,9 @@
       </div>
       <div class="field-group">
         <label>Dataset ID（数据集）</label>
-        <input id="scopeDataset" value="fundamental6" placeholder="如 fundamental6" style="width: 160px;" onchange="refreshAll()" />
+        <select id="scopeDataset" style="width: 160px;" onchange="refreshAll()">
+          <option value="fundamental6" selected>fundamental6</option>
+        </select>
       </div>
       <div class="field-group">
         <label>单次预算锁 (Exact-4 倍数)</label>
