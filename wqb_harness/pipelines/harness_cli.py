@@ -877,6 +877,12 @@ def _build_parser(default_max_sims: int) -> argparse.ArgumentParser:
     p_rs.add_argument("--region", default="USA")
     p_rs.add_argument("--all", action="store_true", help="Rescore all regions")
 
+    # T08: daemon / queue
+    p_dm = sub.add_parser("daemon", parents=[common], help="Run the durable job daemon")
+    p_dm.add_argument("--once", action="store_true", help="Run one planner tick + jobs then exit (tests)")
+    sub.add_parser("daemon-stop", parents=[common], help="Create the daemon stop file")
+    p_q = sub.add_parser("queue", parents=[common], help="List job queue")
+    p_q.add_argument("--status", default=None)
     # 2. prepare-seeds / ingest-seeds
     p_ps = sub.add_parser("prepare-seeds", parents=[common], help="Export clean field batches for bare signals")
     p_ps.add_argument("--region", required=True)
@@ -992,6 +998,65 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         if args.command == "status":
             handle_status(args, cfg, exchange)
+            return 0
+        if args.command in {"daemon", "daemon-stop", "queue"}:
+            from wqb_harness.pipelines.jobs import build_handlers
+            from wqb_harness.pipelines.planner import Planner
+            from wqb_harness.pipelines.scheduler import Scheduler
+            db = Path(args.db_path) if args.db_path else (
+                DEFAULT_DATA_DIR / ("wqb_dry_run_state.db" if args.dry_run else "wqb_state.db")
+            )
+            st = StorageManager(db_path=db, config=cfg)
+            stop_file = db.parent / "STOP"
+            if args.command == "daemon-stop":
+                stop_file.write_text("stop", encoding="utf-8")
+                print("daemon stop requested")
+                return 0
+            if args.command == "queue":
+                with st._connect() as conn:
+                    sql = "SELECT id, job_type, pool, status, attempts, priority FROM job_queue"
+                    params: list[Any] = []
+                    if args.status:
+                        sql += " WHERE status = ?"
+                        params.append(args.status)
+                    sql += " ORDER BY priority DESC, id"
+                    rows = [dict(r) for r in conn.execute(sql, params).fetchall()]
+                for r in rows:
+                    print(r)
+                return 0
+            # daemon (real) requires explicit daily quota limit
+            if not args.dry_run and int(cfg.get("quota", {}).get("daily_sim_limit", 0)) <= 0:
+                logger.error("quota.daily_sim_limit must be > 0 for live daemon")
+                return 2
+            sched = Scheduler(
+                st, cfg, adapter_factory=lambda: WQBAdapter(config=cfg, data_dir=db.parent),
+                llm_factory=lambda: None, stop_file=stop_file,
+            )
+            for jt, handler in build_handlers(
+                adapter_factory=lambda: None, llm_factory=lambda: None, cfg=cfg
+            ).items():
+                sched.register(jt, handler)
+            planner = Planner(sched, cfg)
+            sched.tick = planner.tick
+            if args.once:
+                planner.tick()
+                for pool in ("misc", "llm", "sim"):
+                    while True:
+                        job = sched.claim(pool, "once")
+                        if job is None:
+                            break
+                        handler = sched._handlers.get(str(job["job_type"]))
+                        if handler is None:
+                            sched.fail(int(job["id"]), "no handler")
+                            continue
+                        import json as _json
+                        try:
+                            sched.complete(int(job["id"]), handler(_json.loads(job["payload_json"])))
+                        except Exception as exc:
+                            sched.fail(int(job["id"]), str(exc))
+                print("daemon once: queue=" + str(sched.queue_stats()))
+                return 0
+            sched.run_forever()
             return 0
         if args.command == "rescore":
             import json as _json

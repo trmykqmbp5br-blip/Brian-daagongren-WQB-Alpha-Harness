@@ -201,6 +201,15 @@ knowledge_base:
   max_total_prescriptions_in_task: 5   # 注入单次优化任务包的处方总数硬上限（防上下文膨胀）
   optional_embedding_enabled: false    # 默认关闭重型向量依赖，纯 SQLite FTS5 + 权重打分零延迟启动
 
+daemon:                                # T08 守护进程
+  planner_interval_s: 30
+  os_sync_interval_h: 24
+  min_pending_seeds: 40
+  stale_after_s: 900
+  sim_concurrency: 1
+  default_targets:
+    - "USA/1/TOP3000/fundamental6"
+
 optimization_guard:                     # T07 官方阈值乘数（默认 1.0 = 直接用官方 limit）
   stage_a_sharpe_mult: 1.0
   stage_a_fitness_mult: 1.0
