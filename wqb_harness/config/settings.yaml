@@ -1,3 +1,14 @@
+portfolio_objective:                   # T05 组合打分（唯一价值标尺）
+  scope: "all_regions"                 # 🔴 用户确认：all_regions | same_region
+  rolling_years: 4
+  min_overlap_days: 250                # 重叠交易日不足则不打分（score=None）
+  decay_multiplier: 0.5                # 近 2 年衰减得分乘数
+  corr_soft: 0.50                      # 与组合单条最大相关性超过此值开始折扣
+  corr_hard: 0.70                      # 达到此值得分乘数降为 0
+  min_delta_for_promising: 0.0         # ΔSharpe > 此值才可能 PROMISING（T04 后校准）
+  min_delta_for_review: 0.01           # 终审进入待确认页的最低 ΔSharpe
+  score_version: "v1"
+
 auth:                                  # T03 凭据数据文件位置（只读；永不写入明文到仓库）
   credentials_file: "D:\\打工人\\user_config.json"  # 旧目录仅作为凭据数据来源；可用 WQB_EMAIL/WQB_PASSWORD 覆盖
 
