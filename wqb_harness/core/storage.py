@@ -194,6 +194,17 @@ CREATE TABLE IF NOT EXISTS field_probe_profiles (
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (region, delay, universe, dataset_id, field_id)
 );
+
+-- 10. T07: platform official check limits (name/limit observed in each backtest)
+CREATE TABLE IF NOT EXISTS official_check_limits (
+    region TEXT NOT NULL,
+    delay INTEGER NOT NULL,
+    universe TEXT NOT NULL,
+    check_name TEXT NOT NULL,
+    limit_value REAL NOT NULL,
+    last_seen_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (region, delay, universe, check_name)
+);
 """
 
 # Tables whose absence in an existing DB counts as a schema migration (T00).
@@ -207,6 +218,7 @@ _TABLE_NAMES: tuple[str, ...] = (
     "datafields_cache",
     "inflight_batches",
     "field_probe_profiles",
+    "official_check_limits",
 )
 
 # Column migrations keyed by table: (column_name, idempotent ALTER statement).
@@ -443,6 +455,12 @@ class StorageManager:
         )
         with self._connect() as conn:
             conn.execute(sql, params)
+        self.upsert_official_check_limits(
+            region=result.settings.region,
+            delay=result.settings.delay,
+            universe=result.settings.universe,
+            checks=result.checks,
+        )
         return md5_hash
 
     def get_existing_md5_set(self, md5_hashes: Iterable[str]) -> set[str]:
@@ -595,6 +613,51 @@ class StorageManager:
         with self._connect() as conn:
             rows = conn.execute(sql, params).fetchall()
         return {row["alpha_id"]: json.loads(row["pnl_json"]) for row in rows}
+
+    def upsert_official_check_limits(
+        self,
+        *,
+        region: str,
+        delay: int,
+        universe: str,
+        checks: list[dict[str, Any]] | None,
+    ) -> None:
+        """T07: persist name/limit pairs observed in platform checks."""
+        if not checks:
+            return
+        rows: list[tuple[str, int, str, str, float]] = []
+        for chk in checks:
+            if not isinstance(chk, dict):
+                continue
+            name = str(chk.get("name") or "").strip().upper()
+            limit = chk.get("limit")
+            if not name or limit is None:
+                continue
+            try:
+                rows.append((region.upper(), int(delay), universe.upper(), name, float(limit)))
+            except (TypeError, ValueError):
+                continue
+        if not rows:
+            return
+        with self._connect() as conn:
+            conn.executemany(
+                "INSERT INTO official_check_limits (region, delay, universe, check_name, limit_value, last_seen_at) "
+                "VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP) "
+                "ON CONFLICT(region, delay, universe, check_name) DO UPDATE SET "
+                "limit_value = excluded.limit_value, last_seen_at = CURRENT_TIMESTAMP",
+                rows,
+            )
+
+    def get_official_limit(
+        self, region: str, delay: int, universe: str, name: str, fallback: float
+    ) -> float:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT limit_value FROM official_check_limits "
+                "WHERE region = ? AND delay = ? AND universe = ? AND check_name = ?",
+                (region.upper(), int(delay), universe.upper(), str(name).upper()),
+            ).fetchone()
+        return float(row["limit_value"]) if row else float(fallback)
 
     def get_all_os_pnls(self) -> dict[str, dict[str, float]]:
         """Return OS cumulative PnL for all regions (T05 all_regions baseline)."""
