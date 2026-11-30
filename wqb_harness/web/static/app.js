@@ -24,8 +24,10 @@ function switchTab(tabName) {
   if (tabName === "kb") loadKbDocsList();
 }
 
+const HARNESS_TOKEN = document.querySelector('meta[name=harness-token]')?.content || "";
+
 async function apiGet(url) {
-  const r = await fetch(url);
+  const r = await fetch(url, { headers: { "X-Harness-Token": HARNESS_TOKEN } });
   const data = await r.json();
   if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
   return data;
@@ -34,7 +36,7 @@ async function apiGet(url) {
 async function apiPost(url, body) {
   const r = await fetch(url, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", "X-Harness-Token": HARNESS_TOKEN },
     body: JSON.stringify(body),
   });
   const data = await r.json();
