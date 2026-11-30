@@ -91,6 +91,10 @@
 
     <!-- Original 3-Stage Cards + Decision Tree KB -->
     <section class="stage-grid">
+      <div class="stage-card" id="tabBtn-review" onclick="switchTab('review')">
+        <div class="stage-num">待确认</div>
+        <div class="stage-title">人工审阅 <span id="reviewBadge" class="badge badge-yellow">0</span></div>
+      </div>
       <div class="stage-card active" id="tabBtn-stage1" onclick="switchTab('stage1')">
         <span class="num">STAGE 01</span>
         <h3>从 0 到 1 · 探字段与造种子</h3>
@@ -123,6 +127,20 @@
         </div>
       </div>
       <div id="pendingTasksList" class="action-row"></div>
+    </section>
+
+    <!-- TAB: 人工确认（T12） -->
+    <section id="tab-review" class="panel hidden">
+      <div class="panel-header">
+        <h2>✅ 待确认 · 批量审阅（通过自动标蓝，拒绝回写知识库）</h2>
+      </div>
+      <div class="action-row">
+        <button class="btn btn-primary btn-sm" onclick="reviewDecideAll('APPROVED')">全部通过</button>
+        <button class="btn btn-warning btn-sm" onclick="reviewDecideAll('REJECTED_BY_USER')">全部拒绝</button>
+        <button class="btn btn-outline btn-sm" onclick="reviewDecideSelected('APPROVED')">通过所选</button>
+        <button class="btn btn-outline btn-sm" onclick="reviewDecideSelected('REJECTED_BY_USER')">拒绝所选</button>
+      </div>
+      <table class="data-table"><thead><tr><th>选</th><th>Alpha</th><th>表达式</th><th>区域/数据集</th><th>Sharpe</th><th>ΔSharpe</th><th>得分</th><th>链接</th></tr></thead><tbody id="reviewTable"></tbody></table>
     </section>
 
     <!-- TAB 1: Stage 01 -->

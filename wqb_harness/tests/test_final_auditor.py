@@ -126,7 +126,7 @@ def test_paired_and_single_rank_sign_batches_verdict_reject_and_reports(tmp_path
         )
 
     adapter = _AuditMockAdapter(tmp_path, pnl_map, prod_corr=0.35)
-    # 3 AI reviews: RECOMMEND, REJECT, CAUTION -> only ALP_A and ALP_C marked BLUE, NEVER ALP_B!
+    # T12: recommended alphas become PENDING_REVIEW (no automatic blue marking).
     mock_llm = MockLLMClient(
         responses=[
             _review_payload("RECOMMEND"),
@@ -149,9 +149,9 @@ def test_paired_and_single_rank_sign_batches_verdict_reject_and_reports(tmp_path
     # Verify REJECT never calls mark_alpha_blue, and submit_alpha does not exist
     assert not hasattr(adapter, "submit_alpha")
     marked_ids = [aid for aid, _ in adapter.marked_blue]
-    assert marked_ids == ["ALP_A", "ALP_C"]
-    assert "ALP_B" not in marked_ids
-    assert report.marked_blue_count == 2
+    assert marked_ids == []  # T12: no automatic blue marking
+    assert all(it.status in {"PENDING_REVIEW", "REJECTED"} for it in report.items)
+    assert report.marked_blue_count == 0  # T12: humans approve via review page
     assert report.rejected_count == 1
 
     # Verify Markdown + CSV reports exist on disk
@@ -204,5 +204,5 @@ def test_seen_field_blocks_self_corr_045_while_fresh_field_allows_045(tmp_path: 
     assert any("0.40" in r for r in by_id["ALP_SEEN"].rejection_reasons)
 
     assert by_id["ALP_FRESH"].uses_seen_field is False
-    assert by_id["ALP_FRESH"].status == "BLUE"
+    assert by_id["ALP_FRESH"].status == "PENDING_REVIEW"
     assert report.passed_stage4_1_local == 1

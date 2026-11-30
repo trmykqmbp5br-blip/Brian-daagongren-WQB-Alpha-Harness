@@ -17,11 +17,12 @@ function getScope() {
 }
 
 function switchTab(tabName) {
-  ["stage1", "stage2", "stage3", "kb"].forEach((t) => {
+  ["review", "stage1", "stage2", "stage3", "kb"].forEach((t) => {
     document.getElementById(`tab-${t}`).classList.toggle("hidden", t !== tabName);
     document.getElementById(`tabBtn-${t}`).classList.toggle("active", t === tabName);
   });
   if (tabName === "kb") loadKbDocsList();
+  if (tabName === "review") loadReview();
 }
 
 const HARNESS_TOKEN = document.querySelector('meta[name=harness-token]')?.content || "";
@@ -451,3 +452,42 @@ function startShortPolling() {
 window.addEventListener("DOMContentLoaded", () => {
   refreshAll();
 });
+
+
+let reviewItems = [];
+
+async function loadReview() {
+  try {
+    const sc = getScope();
+    const data = await apiGet('/api/review/list?region=' + encodeURIComponent(sc.region) + '&dry_run=' + sc.dry_run);
+    reviewItems = data.items || [];
+    document.getElementById('reviewBadge').textContent = String(reviewItems.length);
+    const tbody = document.getElementById('reviewTable');
+    if (!tbody) return;
+    tbody.innerHTML = reviewItems.map((it, i) => '<tr>' +
+      '<td><input type="checkbox" class="review-check" data-i="' + i + '" /></td>' +
+      '<td>' + esc(it.alpha_id) + '</td><td>' + esc(it.expression) + '</td>' +
+      '<td>' + esc(it.region) + '/' + esc(it.dataset) + '</td>' +
+      '<td>' + fmtNum(it.sharpe) + '</td><td>' + fmtNum(it.delta_sharpe, 4) + '</td>' +
+      '<td>' + fmtNum(it.score, 4) + '</td>' +
+      '<td><a href="' + esc(it.url) + '" target="_blank">打开</a></td></tr>').join('');
+  } catch (e) { console.error(e); }
+}
+
+async function reviewDecide(items, decision) {
+  if (!items.length) return;
+  if (decision === 'REJECTED_BY_USER') {
+    const reason = prompt('拒绝理由（可留空）：') || '';
+    items.forEach((it) => { it.reason = reason; });
+  }
+  const sc = getScope();
+  await apiPost('/api/review/decide', { items, dry_run: sc.dry_run });
+  await loadReview();
+  await refreshAll();
+}
+
+function reviewDecideAll(decision) { reviewDecide(reviewItems.map((it) => ({alpha_id: it.alpha_id, decision, reason: it.reason || ''})), decision); }
+function reviewDecideSelected(decision) {
+  const picked = Array.from(document.querySelectorAll('.review-check:checked')).map((el) => ({alpha_id: reviewItems[parseInt(el.dataset.i,10)].alpha_id, decision, reason: ''}));
+  reviewDecide(picked, decision);
+}

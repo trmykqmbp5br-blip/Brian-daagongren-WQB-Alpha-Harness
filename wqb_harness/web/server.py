@@ -384,6 +384,32 @@ def make_handler(ctx: HarnessAppContext) -> type[BaseHTTPRequestHandler]:
                     self._send_json(qres.model_dump())
                     return
 
+                if path == "/api/review/list":
+                    reg = (qs.get("region") or [""])[0]
+                    dry = (qs.get("dry_run") or ["true"])[0].lower() in {"1", "true", "yes"}
+                    storage = ctx.storage_for(dry_run=dry)
+                    rows = storage.list_pending_review(reg or None)
+                    items = []
+                    for r in rows:
+                        items.append({
+                            "alpha_id": r.get("alpha_id"),
+                            "expression": r.get("expression"),
+                            "region": r.get("region"),
+                            "dataset": r.get("dataset_id"),
+                            "sharpe": r.get("sharpe"),
+                            "fitness": r.get("fitness"),
+                            "turnover": r.get("turnover"),
+                            "margin": r.get("margin"),
+                            "delta_sharpe": r.get("portfolio_delta_sharpe"),
+                            "score": r.get("portfolio_score"),
+                            "max_corr": r.get("portfolio_max_corr"),
+                            "prod_corr": r.get("prod_corr"),
+                            "review": r.get("review_json"),
+                            "url": "https://platform.worldquantbrain.com/alpha/" + str(r.get("alpha_id")),
+                        })
+                    self._send_json({"items": items, "count": len(items)})
+                    return
+
                 if path == "/api/report":
                     name = Path((qs.get("name") or [""])[0]).name
                     rpath = (ctx.reports_dir / name).resolve()
@@ -587,6 +613,38 @@ def make_handler(ctx: HarnessAppContext) -> type[BaseHTTPRequestHandler]:
                     content = str(body.get("content") or "")
                     saved = ctx.kb().save_markdown_doc(rel, content)
                     self._send_json({"ok": True, "path": rel, "saved": str(saved)})
+                    return
+
+                if path == "/api/review/decide":
+                    items = body.get("items") or []
+                    dry_run = bool(body.get("dry_run", True))
+                    storage = ctx.storage_for(dry_run=dry_run)
+                    results: list[dict[str, Any]] = []
+                    for item in items:
+                        aid = str(item.get("alpha_id") or "").strip()
+                        decision = str(item.get("decision") or "").strip().upper()
+                        reason = str(item.get("reason") or "").strip()
+                        if not aid or decision not in {"APPROVED", "REJECTED_BY_USER"}:
+                            results.append({"alpha_id": aid, "ok": False, "error": "invalid item"})
+                            continue
+                        try:
+                            if decision == "APPROVED" and not dry_run:
+                                adapter = WQBAdapter(config=ctx.cfg, data_dir=ctx.data_dir, storage=storage)
+                                adapter.authenticate()
+                                adapter.mark_alpha_blue(aid, "Approved by WQB Harness review")
+                            storage.update_alpha_audit_result(alpha_id=aid, status=decision)
+                            storage.record_review_decision(aid, decision, reason or None)
+                            if decision == "REJECTED_BY_USER" and reason:
+                                from datetime import datetime
+                                month = datetime.now().strftime("%Y-%m")
+                                rej_dir = ctx.kb_dir / "memory" / "rejections"
+                                rej_dir.mkdir(parents=True, exist_ok=True)
+                                with (rej_dir / (month + ".md")).open("a", encoding="utf-8") as fh:
+                                    fh.write(f"- {datetime.now().date()} | {aid} | {reason}\n")
+                            results.append({"alpha_id": aid, "ok": True, "decision": decision})
+                        except Exception as exc:
+                            results.append({"alpha_id": aid, "ok": False, "error": str(exc)})
+                    self._send_json({"results": results})
                     return
 
                 if path == "/api/alphas/mark-blue":
