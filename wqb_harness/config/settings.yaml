@@ -19,6 +19,7 @@ http:                                  # T02 健壮 HTTP 层
 simulation:
   exact_batch_size: 4                  # 强制 exact-4 multi-simulation，严禁降级单跑
   poll_max_wait_seconds: 1800          # T02 长轮询总超时（秒）；超过抛 WQBPollTimeoutError
+  max_concurrent_batches: 2            # T09 最大并发回测批数 🔴 用户可提供
   default_language: "FASTEXPR"
   default_pasteurization: "ON"
   default_nan_handling: "OFF"
