@@ -384,6 +384,12 @@ def make_handler(ctx: HarnessAppContext) -> type[BaseHTTPRequestHandler]:
                     self._send_json(qres.model_dump())
                     return
 
+                if path == "/api/notifications":
+                    from wqb_harness.core.notifier import Notifier
+                    nt = Notifier(ctx.storage_for(dry_run=True), ctx.cfg)
+                    self._send_json({"count": nt.unread_count(), "items": nt.list_notifications()})
+                    return
+
                 if path == "/api/review/list":
                     reg = (qs.get("region") or [""])[0]
                     dry = (qs.get("dry_run") or ["true"])[0].lower() in {"1", "true", "yes"}

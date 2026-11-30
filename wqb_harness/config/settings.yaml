@@ -202,6 +202,9 @@ knowledge_base:
   max_total_prescriptions_in_task: 5   # 注入单次优化任务包的处方总数硬上限（防上下文膨胀）
   optional_embedding_enabled: false    # 默认关闭重型向量依赖，纯 SQLite FTS5 + 权重打分零延迟启动
 
+notify:                                # T13 通知
+  webhook_format: "wecom"              # wecom | dingtalk（WQB_NOTIFY_WEBHOOK 环境变量）
+
 review:                                # T12 人工确认页
   max_pending: 30                      # 积压超过此值发通知
 
