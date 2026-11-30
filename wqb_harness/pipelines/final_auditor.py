@@ -452,24 +452,13 @@ class FinalAuditorPipeline:
                     review_json=review_json_str,
                 )
             else:
-                can_mark_blue = (not dry_run) and (
-                    item.prod_corr is None or item.prod_corr <= prod_corr_blue_flag
+                # T12: humans approve via the review page; no automatic blue marking.
+                item.status = "PENDING_REVIEW"
+                self.storage.update_alpha_audit_result(
+                    alpha_id=item.alpha_id,
+                    status="PENDING_REVIEW",
+                    review_json=review_json_str,
                 )
-                if can_mark_blue:
-                    self.adapter.mark_alpha_blue(item.alpha_id, review.platform_description)
-                    item.marked_blue = True
-                    item.status = "BLUE"
-                    report.marked_blue_count += 1
-                    self.storage.update_alpha_audit_result(
-                        alpha_id=item.alpha_id,
-                        status="BLUE",
-                        review_json=review_json_str,
-                    )
-                else:
-                    self.storage.update_alpha_audit_result(
-                        alpha_id=item.alpha_id,
-                        review_json=review_json_str,
-                    )
 
         report.items = all_items
         report.rejected_count = sum(1 for it in all_items if it.status == "REJECTED")

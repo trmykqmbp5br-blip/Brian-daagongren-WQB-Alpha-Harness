@@ -242,6 +242,15 @@ CREATE TABLE IF NOT EXISTS quota_ledger (
     exhausted_reason TEXT,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
+
+-- 13. T12: user review decisions
+CREATE TABLE IF NOT EXISTS review_decisions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    alpha_id TEXT NOT NULL,
+    decision TEXT NOT NULL,
+    reason TEXT,
+    decided_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
 """
 
 # Tables whose absence in an existing DB counts as a schema migration (T00).
@@ -259,6 +268,7 @@ _TABLE_NAMES: tuple[str, ...] = (
     "job_queue",
     "daemon_state",
     "quota_ledger",
+    "review_decisions",
 )
 
 # Column migrations keyed by table: (column_name, idempotent ALTER statement).
@@ -388,6 +398,8 @@ class StorageManager:
     @staticmethod
     def _migrate_alphas_record(conn: sqlite3.Connection) -> None:
         """Idempotently add Phase 2+ columns without rebuilding any existing table."""
+        # T12: legacy BLUE status is treated as APPROVED.
+        conn.execute("UPDATE alphas_record SET status = 'APPROVED' WHERE status = 'BLUE'")
         for table, migrations in _COLUMN_MIGRATIONS.items():
             existing_cols = {
                 row["name"] for row in conn.execute("PRAGMA table_info(" + table + ")").fetchall()
@@ -720,6 +732,23 @@ class StorageManager:
                     getattr(result, "version", "v1"),
                     alpha_id,
                 ),
+            )
+
+    def list_pending_review(self, region: str | None = None) -> list[dict[str, Any]]:
+        sql = "SELECT * FROM alphas_record WHERE status = 'PENDING_REVIEW'"
+        params: list[Any] = []
+        if region:
+            sql += " AND region = ?"
+            params.append(region.upper())
+        sql += " ORDER BY COALESCE(portfolio_score, -999) DESC, id DESC"
+        with self._connect() as conn:
+            return [dict(r) for r in conn.execute(sql, params).fetchall()]
+
+    def record_review_decision(self, alpha_id: str, decision: str, reason: str | None = None) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT INTO review_decisions (alpha_id, decision, reason) VALUES (?, ?, ?)",
+                (alpha_id, decision, reason),
             )
 
     # ------------------------------------------------------------------
