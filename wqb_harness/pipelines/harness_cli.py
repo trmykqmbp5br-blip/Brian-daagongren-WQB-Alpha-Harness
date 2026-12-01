@@ -391,6 +391,7 @@ def _build_parser(default_max_sims: int) -> argparse.ArgumentParser:
     p_rp.add_argument("--max-pair-corr", type=float, default=0.50)
     p_rp.add_argument("--top-n", type=int, default=8)
     p_rp.add_argument("--write-report", default=None)
+    p_rp.add_argument("--require-audited", action="store_true", help="Only rank FinalAuditor-verified alphas")
 
     p_sl = sub.add_parser("select-library", parents=[common], help="Rank cached datasets by richness, crowding & health (0 sim)")
     p_sl.add_argument("--region", default="DEU")
@@ -412,6 +413,7 @@ def _build_parser(default_max_sims: int) -> argparse.ArgumentParser:
     p_sw.add_argument("--axis", choices=["universe", "neutralization", "decay"], default="decay")
     p_sw.add_argument("--out", required=True)
     p_sw.add_argument("--sim-mode", choices=["QUICK", "FULL"], default="QUICK")
+    p_sw.add_argument("--state-file", default=None, help="Optional JSON state file to lock best prior settings across axes")
 
     p_ph = sub.add_parser("portfolio-health", parents=[common], help="Report ZX39697 rho_bar, Combined Sharpe & VF diversity")
     p_ph.add_argument("--region", default="DEU")
@@ -429,6 +431,8 @@ def _build_parser(default_max_sims: int) -> argparse.ArgumentParser:
     p_sa.add_argument("--skip-local-checks", action="store_true", help="Allow submit even if local fail_ra_count > 0 (e.g. PowerPool)")
     p_sa.add_argument("--skip-pc-check", action="store_true", help="Allow submit without local prod_corr < 0.70")
     p_sa.add_argument("--allow-untracked", action="store_true", help="Allow submit for alpha IDs not present in local DB")
+    p_sa.add_argument("--allow-ppa-route", action="store_true", help="Allow PPA-routed expressions on submit")
+    p_sa.add_argument("--description", default=None, help="Optional regular.description PATCH before POST /submit")
 
     p_sf = sub.add_parser("sync-fields", parents=[common], help="Bulk-sync BRAIN datafields into SQLite (0 sim quota)")
     p_sf.add_argument("--targets", default="DEU/1/TOP500,DEU/0/TOP500", help="Comma-separated REGION/DELAY/UNIVERSE")
@@ -442,6 +446,21 @@ def _build_parser(default_max_sims: int) -> argparse.ArgumentParser:
     p_mb.add_argument("--dataset", default=None, help="List locally cached fields for this dataset (0 network)")
     p_mb.add_argument("--field-limit", type=int, default=80)
     p_mb.add_argument("--json", action="store_true")
+
+    p_cse = sub.add_parser("compile-seeds", parents=[common], help="Compile PENDING seed_signals into Exact-4 Wave JSON")
+    p_cse.add_argument("--region", default="DEU")
+    p_cse.add_argument("--delay", type=int, default=1)
+    p_cse.add_argument("--universe", default="TOP500")
+    p_cse.add_argument("--dataset", default=None)
+    p_cse.add_argument("--sim-mode", choices=["QUICK", "FULL"], default="QUICK")
+    p_cse.add_argument("--max-batches", type=int, default=20)
+    p_cse.add_argument("--out", required=True)
+
+    p_ho = sub.add_parser("handoff", parents=[common], help="Read-only 3+1 slot & session continuity handoff summary")
+    p_ho.add_argument("--region", default="DEU")
+    p_ho.add_argument("--delay", type=int, default=1)
+    p_ho.add_argument("--write", default=None, help="Write HANDOFF.md to path (or default if flag passed with path)")
+    p_ho.add_argument("--json", action="store_true")
 
     return parser
 
@@ -766,13 +785,14 @@ def main(argv: Sequence[str] | None = None) -> int:
                 except Exception:
                     is_all_quick = False
             max_sims = getattr(args, "max_sims", None)
-            if (
-                max_sims is None
-                and not bool(args.dry_run)
-                and not is_all_quick
-                and bool((cfg.get("run_wave") or {}).get("enforce_max_sims", True))
-            ):
-                max_sims = int((cfg.get("run_wave") or {}).get("default_max_sims", 16))
+            if max_sims is None and not bool(args.dry_run):
+                rw_cfg = cfg.get("run_wave") or {}
+                if is_all_quick:
+                    q_lim = int(rw_cfg.get("default_quick_max_sims", 80))
+                    if q_lim > 0:
+                        max_sims = q_lim
+                elif bool(rw_cfg.get("enforce_max_sims", True)):
+                    max_sims = int(rw_cfg.get("default_max_sims", 16))
             try:
                 summary = run_waves_parallel(
                     args.wave, slots=int(args.slots), dry_run=bool(args.dry_run),
@@ -850,6 +870,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 st, region=args.region, cfg=cfg,
                 max_pair_corr=float(args.max_pair_corr), top_n=int(args.top_n),
                 write_report=args.write_report,
+                require_audited=bool(getattr(args, "require_audited", False)),
             )
             return 0
 
@@ -906,6 +927,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 dataset_id=getattr(args, "dataset", None),
                 axis=args.axis,
                 sim_mode=args.sim_mode,
+                state_path=getattr(args, "state_file", None),
                 cfg=cfg,
             )
             print(json.dumps(res["summary"], ensure_ascii=False, indent=2))
@@ -967,6 +989,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 skip_local_checks=bool(getattr(args, "skip_local_checks", False)),
                 skip_pc_check=bool(getattr(args, "skip_pc_check", False)),
                 allow_untracked=bool(getattr(args, "allow_untracked", False)),
+                allow_ppa_route=bool(getattr(args, "allow_ppa_route", False)),
+                description=getattr(args, "description", None),
                 cfg=cfg,
             )
             print(json.dumps([asdict(r) for r in outcomes], ensure_ascii=False, indent=2))
@@ -1007,6 +1031,45 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(json.dumps(brief, ensure_ascii=False, indent=2))
             else:
                 print(format_mining_brief_md(brief))
+            return 0
+
+        if args.command == "compile-seeds":
+            from wqb_harness.pipelines.seed_generator import compile_pending_seeds_to_wave
+            st = StorageManager(db_path=_resolve_db_path(args), config=cfg)
+            res = compile_pending_seeds_to_wave(
+                st,
+                region=args.region,
+                delay=int(args.delay),
+                universe=args.universe,
+                dataset_id=getattr(args, "dataset", None),
+                sim_mode=args.sim_mode,
+                max_batches=int(args.max_batches),
+                cfg=cfg,
+            )
+            out_p = Path(args.out)
+            out_p.parent.mkdir(parents=True, exist_ok=True)
+            out_p.write_text(json.dumps(res, ensure_ascii=False, indent=2), encoding="utf-8")
+            print(json.dumps({
+                "out": str(out_p),
+                "batches": len(res.get("batches", [])),
+                "compiled_count": res.get("compiled_count", 0),
+                "rejected_count": res.get("rejected_count", 0),
+            }, ensure_ascii=False, indent=2))
+            return 0
+
+        if args.command == "handoff":
+            from wqb_harness.pipelines.handoff import build_handoff_summary, format_handoff_md, write_handoff
+            st = StorageManager(db_path=_resolve_db_path(args), config=cfg)
+            if getattr(args, "write", None):
+                summary = write_handoff(
+                    st, out_path=args.write, region=args.region, delay=int(args.delay), cfg=cfg,
+                )
+            else:
+                summary = build_handoff_summary(st, region=args.region, delay=int(args.delay), cfg=cfg)
+            if args.json:
+                print(json.dumps(summary, ensure_ascii=False, indent=2))
+            else:
+                print(format_handoff_md(summary))
             return 0
 
     except TaskResultValidationError as exc:

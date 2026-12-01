@@ -165,6 +165,21 @@ CREATE TABLE IF NOT EXISTS datafields_cache (
 CREATE INDEX IF NOT EXISTS idx_df_cache_scope
     ON datafields_cache(region, delay, universe, instrument_type, dataset_id);
 
+-- 7b. 官方字段快照完整性与 hash 绑定元数据表
+CREATE TABLE IF NOT EXISTS dataset_snapshots (
+    region TEXT NOT NULL,
+    delay INTEGER NOT NULL,
+    universe TEXT NOT NULL,
+    instrument_type TEXT NOT NULL DEFAULT 'EQUITY',
+    dataset_id TEXT NOT NULL,
+    expected_count INTEGER NOT NULL DEFAULT 0,
+    actual_count INTEGER NOT NULL DEFAULT 0,
+    payload_sha256 TEXT NOT NULL DEFAULT '',
+    is_complete INTEGER NOT NULL DEFAULT 1,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (region, delay, universe, instrument_type, dataset_id)
+);
+
 -- 8. 在途 Multi-Simulation 持久化防丢单表（拿到 Location 立即落盘，中断重跑只 GET 不重投）
 CREATE TABLE IF NOT EXISTS inflight_batches (
     batch_hash TEXT PRIMARY KEY,
@@ -272,6 +287,7 @@ _TABLE_NAMES: tuple[str, ...] = (
     "optimization_runs",
     "blocker_streaks",
     "datafields_cache",
+    "dataset_snapshots",
     "inflight_batches",
     "field_probe_profiles",
     "official_check_limits",
@@ -298,6 +314,10 @@ _COLUMN_MIGRATIONS: dict[str, tuple[tuple[str, str], ...]] = {
         ("template_id", "ALTER TABLE alphas_record ADD COLUMN template_id TEXT"),
         ("family_id", "ALTER TABLE alphas_record ADD COLUMN family_id TEXT"),
         ("dsr", "ALTER TABLE alphas_record ADD COLUMN dsr REAL"),
+        ("slot_type", "ALTER TABLE alphas_record ADD COLUMN slot_type TEXT DEFAULT 'RA'"),
+    ),
+    "os_alphas_pnl": (
+        ("alpha_type", "ALTER TABLE os_alphas_pnl ADD COLUMN alpha_type TEXT NOT NULL DEFAULT 'REGULAR'"),
     ),
     "blocker_streaks": (
         (

@@ -15,18 +15,24 @@ import numpy as np
 import pandas as pd
 
 from wqb_harness.core.config import load_settings
-from wqb_harness.core.gates import compute_value_factor_diversity, evaluate_evidence_completeness
+from wqb_harness.core.gates import (
+    compute_value_factor_diversity,
+    evaluate_evidence_completeness,
+    is_dead_or_invalid_alpha,
+)
 from wqb_harness.core.local_corr import (
     _dict_to_series,
     compute_local_self_corr_stats,
     compute_portfolio_mean_pairwise_corr,
 )
+from wqb_harness.core.models import SimResult
 from wqb_harness.core.op_compressor import measure_expression_complexity
 from wqb_harness.core.storage import StorageManager
 from wqb_harness.pipelines.payout_common import (
     extract_fields,
     normalize_margin_bps,
     pyramid_multiplier_for,
+    settings_from_dict,
 )
 
 logger = logging.getLogger("wqb_harness.payout_ranker")
@@ -261,10 +267,11 @@ def _build_report(
     )
     for idx, r in enumerate(selected, 1):
         op_str = f"{r.get('distinct_ops', '?')}/{r.get('ppa_calls', '?')}"
+        os_c_s = f"{r['max_os_corr']:.3f}" if r.get("max_os_corr") is not None else "N/A"
         lines.append(
             f"| {idx} | `{r['alpha_id']}` | `{r['dataset_id']}` | {r['neutralization']} | {r['decay']} "
             f"| {op_str} | {r['sharpe']:.2f} | {r['fitness']:.2f} | {r['turnover_pct']:.1f}% | {r['margin_bps']:.1f} "
-            f"| **{r['prod_corr']:.4f}** | {r['max_os_corr']:.3f} | **{r['payout_score']:.4f}** |"
+            f"| **{r['prod_corr']:.4f}** | {os_c_s} | **{r['payout_score']:.4f}** |"
         )
 
     if selected and not corr_df.empty:
@@ -304,6 +311,7 @@ def rank_payout(
     cfg: dict[str, Any] | None = None,
     top_n: int = 8,
     max_pair_corr: float = 0.50,
+    require_audited: bool = False,
 ) -> dict[str, Any]:
     """Score Tier A & Tier B candidates; select orthogonal portfolio strictly from Tier A."""
     full_cfg = cfg if cfg is not None else load_settings()
@@ -311,7 +319,7 @@ def rank_payout(
     weights = (full_cfg.get("payout_ranker") or {}).get("weights")
 
     with storage._connect() as conn:
-        os_rows = conn.execute("SELECT alpha_id, pnl_json FROM os_alphas_pnl").fetchall()
+        os_rows = conn.execute("SELECT alpha_id, pnl_json FROM os_alphas_pnl WHERE region = ?", (reg,)).fetchall()
         df_rows = conn.execute(
             "SELECT field_id, dataset_id FROM datafields_cache WHERE region = ?",
             (reg,),
@@ -321,11 +329,12 @@ def rank_payout(
             SELECT alpha_id, dataset_id, delay, decay, neutralization,
                    sharpe, fitness, turnover, margin, prod_corr,
                    portfolio_delta_sharpe, pnl_json, expression,
-                   checks_json, yearly_stats_json, self_corr
+                   checks_json, yearly_stats_json, self_corr,
+                   long_count, short_count, status, review_json
             FROM alphas_record
             WHERE region = ?
               AND fail_ra_count = 0
-              AND status NOT IN ('QUICK_SIMULATED', 'QUICK_CANDIDATE')
+              AND status NOT IN ('QUICK_SIMULATED', 'QUICK_CANDIDATE', 'REJECTED', 'REJECTED_BY_USER', 'ERROR')
               AND alpha_id IS NOT NULL
               AND (
                   (prod_corr IS NOT NULL AND prod_corr < 0.70)
@@ -354,12 +363,13 @@ def rank_payout(
             sh, fit, tvr, mgn, pc,
             p_dsh, pnl_raw, expr,
             checks_raw, yearly_raw, stored_sc,
+            l_cnt, s_cnt, status_str, review_raw,
         ) = row
         s_aid = str(aid)
         ds_str = str(ds or "")
         mgn_bps = normalize_margin_bps(mgn)
         pnl = _parse_pnl(pnl_raw)
-        os_corr = 0.0
+        os_corr: float | None = None
         if pnl and os_pnls:
             os_corr = float(compute_local_self_corr_stats(pnl, os_pnls, pnl_is_cumulative=True)["max_corr"])
 
@@ -378,12 +388,41 @@ def rank_payout(
             yearly_list = json.loads(yearly_raw) if yearly_raw else []
         except Exception:
             yearly_list = []
+
         ev = evaluate_evidence_completeness(
             checks=checks_list,
             yearly_stats=yearly_list,
             self_corr=stored_sc if stored_sc is not None else (os_corr if os_pnls else None),
             prod_corr=pc,
         )
+        sim_chk = SimResult(
+            alpha_id=s_aid,
+            expression=expr_s,
+            settings=settings_from_dict({"region": reg, "delay": dly_int, "neutralization": str(neut or "INDUSTRY")}),
+            sharpe=float(sh or 0.0),
+            fitness=float(fit or 0.0),
+            margin_bps=mgn_bps,
+            long_count=int(l_cnt) if l_cnt is not None else None,
+            short_count=int(s_cnt) if s_cnt is not None else None,
+            pnl_series=pnl or None,
+        )
+        is_dead, dead_reason = is_dead_or_invalid_alpha(sim_chk, full_cfg)
+
+        has_pending_or_fail_chk = any(
+            isinstance(c, dict) and str(c.get("result") or "").upper() in {"PENDING", "FAIL"}
+            for c in (checks_list or [])
+        )
+        inv_failed = str(ev.get("investability_result") or "").upper() == "FAIL"
+
+        demote_reason = ""
+        if is_dead:
+            demote_reason = dead_reason
+        elif has_pending_or_fail_chk:
+            demote_reason = "pending_or_failed_platform_checks"
+        elif inv_failed:
+            demote_reason = "investability_constrained_fail"
+        elif require_audited and (str(status_str or "") != "PENDING_REVIEW" or not review_raw or not ev["complete"]):
+            demote_reason = "unaudited_or_incomplete_evidence"
 
         pyr = pyramid_multiplier_for(reg, full_cfg, delay=dly_int)
         score = compute_payout_score(
@@ -396,6 +435,7 @@ def rank_payout(
             pyramid_mult=pyr,
             weights=weights,
         )
+        tier_ok = (pc is not None) and (not demote_reason)
         rec = {
             "alpha_id": s_aid,
             "dataset_id": ds_str,
@@ -408,7 +448,7 @@ def rank_payout(
             "margin_bps": round(mgn_bps, 2),
             "prod_corr": round(float(pc), 4) if pc is not None else None,
             "portfolio_delta_sharpe": round(float(p_dsh or 0.0), 4),
-            "max_os_corr": round(os_corr, 4),
+            "max_os_corr": round(os_corr, 4) if os_corr is not None else None,
             "is_atom": is_atom,
             "distinct_ops": cm.genius_distinct_ops if cm else None,
             "ppa_calls": cm.ppa_calls if cm else None,
@@ -416,12 +456,13 @@ def rank_payout(
             "evidence_status": ev["status"],
             "investability_result": ev["investability_result"],
             "investability_sharpe": ev["investability_sharpe"],
+            "demote_reason": demote_reason,
             "payout_score": score,
             "pnl_json": pnl_raw,
             "expression": expr_s,
-            "tier": "A" if pc is not None else "B",
+            "tier": "A" if tier_ok else "B",
         }
-        if pc is not None:
+        if tier_ok:
             tier_a.append(rec)
         else:
             tier_b.append(rec)
@@ -458,6 +499,7 @@ def rank_payout_to_file(
     cfg: dict[str, Any] | None = None,
     max_pair_corr: float = 0.50,
     top_n: int = 8,
+    require_audited: bool = False,
     write_report: str | Path | None = None,
 ) -> dict[str, Any]:
     res = rank_payout(
@@ -466,6 +508,7 @@ def rank_payout_to_file(
         cfg=cfg,
         top_n=top_n,
         max_pair_corr=max_pair_corr,
+        require_audited=require_audited,
     )
     print(res["report"])
     if write_report:

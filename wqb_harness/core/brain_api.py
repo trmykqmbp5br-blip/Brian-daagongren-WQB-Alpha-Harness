@@ -167,6 +167,12 @@ def get_operators(http: BrainHttp) -> list[dict[str, Any]]:
     return []
 
 
+def get_simulation_options(http: BrainHttp) -> dict[str, Any]:
+    """Fetch official OPTIONS /simulations legal settings tree."""
+    raw = http.request("OPTIONS", API + "/simulations").json()
+    return dict(raw) if isinstance(raw, dict) else {}
+
+
 def submit_alpha_request(http: BrainHttp, alpha_id: str, *, max_wait_s: float = 300.0) -> dict[str, Any]:
     """POST /alphas/{id}/submit and poll until completion (only for explicitly authorized submits)."""
     url = API + "/alphas/" + alpha_id + "/submit"
@@ -194,5 +200,5 @@ __all__ = [
     "start_simulation", "multisimulation_progress", "get_simulation_result_json",
     "get_alpha_pnl", "get_alpha_yearly_stats", "get_prod_corr",
     "set_alpha_properties", "get_datafields", "get_operators", "get_datasets",
-    "submit_alpha_request",
+    "get_simulation_options", "submit_alpha_request",
 ]

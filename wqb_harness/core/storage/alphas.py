@@ -26,6 +26,7 @@ class AlphasMixin:
         dataset_id: str | None = None,
         seed_id: int | None = None,
         parent_alpha_id: str | None = None,
+        parent_alpha_ids: list[str] | None = None,
         fail_ra_count: int = 0,
         self_corr: float | None = None,
         prod_corr: float | None = None,
@@ -33,6 +34,10 @@ class AlphasMixin:
         tier: int = 0,
         review_json: str | None = None,
         rank_sign_ratio: float | None = None,
+        family_id: str | None = None,
+        template_id: str | None = None,
+        slot_type: str | None = None,
+        dsr: float | None = None,
     ) -> str:
         """Insert or update a simulation record keyed by canonical MD5 hash."""
         canonical = canonical_expression or result.expression
@@ -43,16 +48,24 @@ class AlphasMixin:
             if result.yearly_stats is not None
             else None
         )
+        eff_parent_id = parent_alpha_id or (str(parent_alpha_ids[0]) if parent_alpha_ids else None)
+        parent_ids_json = (
+            json.dumps([str(p) for p in parent_alpha_ids], ensure_ascii=False)
+            if parent_alpha_ids
+            else None
+        )
+        eff_family_id = family_id or self._family_for(tier, dataset_id, seed_id, eff_parent_id, canonical)
+        eff_slot_type = str(slot_type or "RA").upper()
 
         sql = """
         INSERT INTO alphas_record (
             md5_hash, alpha_id, expression, canonical_expression,
             region, universe, delay, neutralization, decay, truncation, max_trade,
-            dataset_id, seed_id, parent_alpha_id,
+            dataset_id, seed_id, parent_alpha_id, parent_alpha_ids_json,
             sharpe, fitness, turnover, margin, long_count, short_count,
             fail_ra_count, self_corr, prod_corr, status, checks_json, yearly_stats_json,
-            tier, review_json, rank_sign_ratio, pnl_json, family_id
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            tier, review_json, rank_sign_ratio, pnl_json, family_id, template_id, slot_type, dsr
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(md5_hash) DO UPDATE SET
             alpha_id = COALESCE(excluded.alpha_id, alphas_record.alpha_id),
             sharpe = COALESCE(excluded.sharpe, alphas_record.sharpe),
@@ -70,7 +83,12 @@ class AlphasMixin:
             tier = excluded.tier,
             review_json = COALESCE(excluded.review_json, alphas_record.review_json),
             rank_sign_ratio = COALESCE(excluded.rank_sign_ratio, alphas_record.rank_sign_ratio),
-            pnl_json = COALESCE(excluded.pnl_json, alphas_record.pnl_json)
+            pnl_json = COALESCE(excluded.pnl_json, alphas_record.pnl_json),
+            parent_alpha_ids_json = COALESCE(excluded.parent_alpha_ids_json, alphas_record.parent_alpha_ids_json),
+            family_id = COALESCE(excluded.family_id, alphas_record.family_id),
+            template_id = COALESCE(excluded.template_id, alphas_record.template_id),
+            slot_type = COALESCE(excluded.slot_type, alphas_record.slot_type),
+            dsr = COALESCE(excluded.dsr, alphas_record.dsr)
         """
         params = (
             md5_hash,
@@ -86,7 +104,8 @@ class AlphasMixin:
             result.settings.max_trade,
             dataset_id,
             seed_id,
-            parent_alpha_id,
+            eff_parent_id,
+            parent_ids_json,
             result.sharpe,
             result.fitness,
             result.turnover,
@@ -103,7 +122,10 @@ class AlphasMixin:
             review_json,
             rank_sign_ratio,
             json.dumps(result.pnl_series, ensure_ascii=False) if result.pnl_series else None,
-            self._family_for(tier, dataset_id, seed_id, parent_alpha_id),
+            eff_family_id,
+            template_id,
+            eff_slot_type,
+            dsr,
         )
         with self._connect() as conn:
             conn.execute(sql, params)

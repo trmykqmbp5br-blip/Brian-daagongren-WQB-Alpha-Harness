@@ -28,6 +28,7 @@ from wqb_harness.pipelines.payout_common import (
     make_batch,
     pack_exact_batches,
     resolve_db_path,
+    save_carry_expressions,
     settings_from_dict,
 )
 
@@ -62,9 +63,26 @@ def enforce_group_backfill_limit(expr: str, max_group_backfill: int = 2) -> None
         )
 
 
-def _wrap_field(fid: str, ftype: str, backfill_window: int) -> str:
-    base = f"vec_avg({fid})" if str(ftype).upper() == "VECTOR" else fid
-    return f"ts_backfill({base}, {backfill_window})" if backfill_window > 0 else base
+def _wrap_field(
+    fid: str,
+    ftype: str,
+    backfill_window: int,
+    *,
+    vec_op: str = "vec_avg",
+    probe_freqs: dict[str, str] | None = None,
+    explicit_window: bool = False,
+) -> str:
+    base = f"{vec_op}({fid})" if str(ftype).upper() == "VECTOR" else fid
+    win = int(backfill_window)
+    if not explicit_window and probe_freqs and fid in probe_freqs:
+        freq = str(probe_freqs[fid]).upper()
+        if freq == "DAILY_OR_WEEKLY":
+            win = 5
+        elif freq == "MONTHLY_OR_QUARTERLY":
+            win = 63
+        elif freq in {"STATIC_OR_SPARSE", "IRREGULAR_EVENT"}:
+            win = 120
+    return f"ts_backfill({base}, {win})" if win > 0 else base
 
 
 def validate_fields(
@@ -77,6 +95,7 @@ def validate_fields(
     full_cfg = cfg if cfg is not None else load_settings()
     region = str(spec.get("region") or "DEU").upper()
     delay = int(spec.get("delay", 1))
+    universe = str(spec.get("universe") or "TOP500").upper()
     pillars = spec.get("pillars") or {}
     if not isinstance(pillars, dict) or not pillars:
         raise SpecValidationError("Spec must define non-empty 'pillars'.")
@@ -95,10 +114,20 @@ def validate_fields(
         )
 
     with storage._connect() as conn:
-        rows = conn.execute(
-            "SELECT field_id, field_type, dataset_id FROM datafields_cache WHERE region = ? AND delay = ?",
-            (region, delay),
-        ).fetchall()
+        has_univ = conn.execute(
+            "SELECT 1 FROM datafields_cache WHERE region = ? AND delay = ? AND universe = ? LIMIT 1",
+            (region, delay, universe),
+        ).fetchone()
+        if has_univ is not None:
+            rows = conn.execute(
+                "SELECT field_id, field_type, dataset_id FROM datafields_cache WHERE region = ? AND delay = ? AND universe = ?",
+                (region, delay, universe),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT field_id, field_type, dataset_id FROM datafields_cache WHERE region = ? AND delay = ?",
+                (region, delay),
+            ).fetchall()
     catalog = {str(r[0]): str(r[1] or "MATRIX").upper() for r in rows}
     ds_map = {str(r[0]): str(r[2] or "") for r in rows if r[2]}
 
@@ -126,14 +155,32 @@ def _expand_template(
     template_name: str,
     spec: dict[str, Any],
     field_types: dict[str, str],
+    *,
+    probe_freqs: dict[str, str] | None = None,
 ) -> list[str]:
     """Expand one built-in or custom template into raw expressions."""
+    explicit_win = "backfill_window" in spec
     window = int(spec.get("backfill_window", 63))
+    vec_ops = [str(v) for v in (spec.get("vec_ops") or ["vec_avg"]) if str(v).strip()] or ["vec_avg"]
     pillars: dict[str, list[str]] = spec.get("pillars") or {}
     pillar_names = list(pillars.keys())
     flat_fields = [f for flist in pillars.values() for f in flist]
     crowd_fid = spec.get("crowding_field")
-    crowd_expr = f"rank({_wrap_field(str(crowd_fid), field_types[str(crowd_fid)], window)})" if crowd_fid else None
+    crowd_expr = (
+        f"rank({_wrap_field(str(crowd_fid), field_types[str(crowd_fid)], window, probe_freqs=probe_freqs, explicit_window=explicit_win)})"
+        if crowd_fid
+        else None
+    )
+
+    def _wf(fid: str, vop: str = "vec_avg") -> str:
+        return _wrap_field(
+            fid,
+            field_types.get(fid, "MATRIX"),
+            window,
+            vec_op=vop,
+            probe_freqs=probe_freqs,
+            explicit_window=explicit_win,
+        )
 
     if template_name.startswith("custom:"):
         cname = template_name.split(":", 1)[1]
@@ -145,8 +192,7 @@ def _expand_template(
         # Replace explicit {field:xyz} placeholders
         def _rep_named(m: re.Match[str]) -> str:
             fid = m.group(1).strip()
-            ft = field_types.get(fid, "MATRIX")
-            return _wrap_field(fid, ft, window)
+            return _wf(fid)
 
         expanded = re.sub(r"\{field:([^}]+)\}", _rep_named, tmpl)
         if crowd_expr is not None:
@@ -154,10 +200,12 @@ def _expand_template(
 
         if "{field}" in expanded:
             target_fields = list(cdef.get("fields") or flat_fields)
-            return [
-                expanded.replace("{field}", _wrap_field(f, field_types.get(f, "MATRIX"), window))
-                for f in target_fields
-            ]
+            out_custom: list[str] = []
+            for f in target_fields:
+                vlist = vec_ops if str(field_types.get(f, "MATRIX")).upper() == "VECTOR" else ["vec_avg"]
+                for vop in vlist:
+                    out_custom.append(expanded.replace("{field}", _wf(f, vop)))
+            return out_custom
         return [expanded]
 
     meta = load_builtin_templates_meta().get(template_name)
@@ -173,7 +221,9 @@ def _expand_template(
     exprs: list[str] = []
     if template_name == "standalone_rank":
         for fid in flat_fields:
-            exprs.append(f"rank({_wrap_field(fid, field_types[fid], window)})")
+            vlist = vec_ops if str(field_types.get(fid, "MATRIX")).upper() == "VECTOR" else ["vec_avg"]
+            for vop in vlist:
+                exprs.append(f"rank({_wf(fid, vop)})")
     elif template_name == "pair_sum_gaussian":
         pairs: list[tuple[str, str]] = []
         if len(pillar_names) >= 2:
@@ -184,14 +234,14 @@ def _expand_template(
         else:
             pairs = list(itertools.combinations(flat_fields, 2))
         for f1, f2 in pairs:
-            r1 = f"rank({_wrap_field(f1, field_types[f1], window)})"
-            r2 = f"rank({_wrap_field(f2, field_types[f2], window)})"
+            r1 = f"rank({_wf(f1)})"
+            r2 = f"rank({_wf(f2)})"
             exprs.append(f"quantile(add({r1}, {r2}), driver='gaussian')")
     elif template_name == "mult_decrowd_gaussian":
         if crowd_expr is None:
             raise SpecValidationError("Template 'mult_decrowd_gaussian' requires crowding_field.")
         for fid in flat_fields:
-            r = f"rank({_wrap_field(fid, field_types[fid], window)})"
+            r = f"rank({_wf(fid)})"
             exprs.append(
                 f"quantile(multiply({r}, subtract(1.0, multiply(0.8, {crowd_expr}))), driver='gaussian')"
             )
@@ -199,8 +249,8 @@ def _expand_template(
         if len(pillar_names) >= 2:
             for f1 in pillars[pillar_names[0]]:
                 for f2 in pillars[pillar_names[1]]:
-                    r1 = f"rank({_wrap_field(f1, field_types[f1], window)})"
-                    r2 = f"rank({_wrap_field(f2, field_types[f2], window)})"
+                    r1 = f"rank({_wf(f1)})"
+                    r2 = f"rank({_wf(f2)})"
                     exprs.append(
                         f"add(zscore(group_neutralize(winsorize({r1}, std=4), bucket(rank(cap), range='0.1,1,0.1'))), "
                         f"multiply(0.5, zscore(group_rank({r2}, subindustry))))"
@@ -217,6 +267,7 @@ def compile_spec(
     storage: StorageManager,
     cfg: dict[str, Any] | None = None,
     sim_mode: str | None = None,
+    carry_path: str | Path | None = None,
 ) -> dict[str, Any]:
     """Compile a Spec dict into Exact-4 batches with field/ban/gate validation and MD5 dedup."""
     full_cfg = cfg if cfg is not None else load_settings()
@@ -229,14 +280,26 @@ def compile_spec(
     universe = str(spec.get("universe") or "TOP500").upper()
     delay = int(spec.get("delay", 1))
     dataset_id = str(spec.get("dataset_id") or spec.get("spec_name") or "spec_wave")
+    slot_type = str(spec.get("slot_type") or "RA").upper()
+    thesis = str(spec.get("economic_thesis") or "").strip()
     templates = list(spec.get("templates") or ["standalone_rank", "pair_sum_gaussian"])
     do_compress = bool(spec.get("op_compress", True))
 
+    probe_freqs = {
+        str(p["field_id"]): str(p.get("update_frequency") or "")
+        for p in storage.get_field_probe_profiles(region=region, dataset_id=dataset_id)
+        if p.get("field_id") and p.get("update_frequency")
+    }
+
     raw_exprs: list[str] = []
     for tname in templates:
-        raw_exprs.extend(_expand_template(tname, spec, field_types))
+        raw_exprs.extend(_expand_template(tname, spec, field_types, probe_freqs=probe_freqs))
     for extra in spec.get("extra_expressions") or []:
         raw_exprs.append(str(extra))
+    if bool(spec.get("include_negative_controls", False)):
+        raw_exprs.extend(
+            f"reverse({e})" for e in list(raw_exprs) if not e.strip().startswith("reverse(")
+        )
 
     # Enforce group_backfill cap, optional lossless OP compression, & unified expression_gate
     gate_cfg = gate_config_from_cfg(full_cfg)
@@ -252,14 +315,22 @@ def compile_spec(
         expr = compress_expression(raw_expr, delay=delay).compressed if do_compress else raw_expr
         enforce_group_backfill_limit(expr, max_gb)
         gr = check_expression(
-            expr, storage=storage, region=region, delay=delay, cfg=full_cfg, gate_cfg=gate_cfg
+            expr,
+            storage=storage,
+            region=region,
+            delay=delay,
+            universe=universe,
+            slot_type=spec.get("slot_type"),
+            cfg=full_cfg,
+            gate_cfg=gate_cfg,
         )
         if not gr.ok:
             raise SpecValidationError(f"Gate rejected expression: {'; '.join(gr.errors)}")
-        if expr not in seen:
-            seen.add(expr)
-            unique_exprs.append(expr)
-            cm = measure_expression_complexity(expr, delay=delay)
+        final_expr = gr.repaired_expression or expr
+        if final_expr not in seen:
+            seen.add(final_expr)
+            unique_exprs.append(final_expr)
+            cm = measure_expression_complexity(final_expr, delay=delay)
             max_distinct_ops = max(max_distinct_ops, cm.genius_distinct_ops)
             max_ppa_calls = max(max_ppa_calls, cm.ppa_calls)
             if cm.ppa_forced_route:
@@ -312,6 +383,22 @@ def compile_spec(
                     pending.append(expr)
 
                 g_batches, rem = pack_exact_batches(pending, settings, dataset_id)
+                for b in g_batches:
+                    b["slot_type"] = slot_type
+                    if thesis:
+                        b["economic_thesis"] = thesis
+                if carry_path and rem > 0:
+                    carry_items = [
+                        {
+                            "expression": ex,
+                            "dataset_id": dataset_id,
+                            "settings": settings.model_dump(),
+                            "rule": "spec_remainder",
+                            "slot_type": slot_type,
+                        }
+                        for ex in pending[-rem:]
+                    ]
+                    save_carry_expressions(carry_path, carry_items)
                 total_remainder += rem
                 batches.extend(g_batches)
                 per_grid.append(

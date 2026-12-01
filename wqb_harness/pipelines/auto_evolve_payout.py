@@ -29,6 +29,8 @@ from wqb_harness.core.op_compressor import compress_expression
 from wqb_harness.core.storage import StorageManager, compute_alpha_md5
 from wqb_harness.pipelines.payout_common import (
     EXACT_BATCH_SIZE,
+    extract_fields,
+    load_rule_usage,
     make_batch,
     record_rule_usage,
     settings_from_dict,
@@ -38,7 +40,6 @@ from wqb_harness.pipelines.payout_common import (
 logger = logging.getLogger("wqb_harness.auto_evolve_payout")
 
 WEAPONS_YAML_PATH = PACKAGE_ROOT / "config" / "evolve_weapons.yaml"
-DEFAULT_CROWD_EXPR = "rank(ts_backfill(global_institutional_preference_rank, 63))"
 
 
 def load_weapons_config(path: Path | None = None, profile: str = "default") -> dict[str, Any]:
@@ -145,7 +146,7 @@ def rule_a_reverse(
         out.append(
             {
                 "rule": "A_reverse",
-                "dataset_id": f"{ds or 'evolve'}_rev",
+                "dataset_id": str(ds or "evolve"),
                 "settings": s,
                 "expressions": [cand_expr],
                 "parent_alpha_ids": [str(aid)],
@@ -251,13 +252,15 @@ def rule_b_ortho_pairs(
             }
         )
         pair_score = (1.0 - min(abs(corr), 1.0)) * (sh1 + sh2)
-        ds_label = d1 if d1 == d2 else f"ortho_{d1}_{d2}"
+        ds_label = d1 if d1 == d2 else f"{d1}+{d2}"
+        slot_lbl = "PURE_ATOM" if d1 == d2 else "PYRAMID_RA"
         scored_pairs.append(
             (
                 pair_score,
                 {
                     "rule": "B_ortho_pair",
                     "dataset_id": ds_label,
+                    "slot_type": slot_lbl,
                     "settings": s,
                     "expressions": [cand_expr],
                     "parent_alpha_ids": [aid1, aid2],
@@ -268,6 +271,92 @@ def rule_b_ortho_pairs(
     return [item[1] for item in scored_pairs]
 
 
+def _resolve_dataset_crowd_expr(
+    storage: StorageManager,
+    region: str,
+    delay: int,
+    dataset_id: str | None,
+    *,
+    allow_cross_dataset: bool = False,
+    explicit_crowd_expr: str | None = None,
+) -> str | None:
+    """Find a legal crowding field within ``dataset_id`` (or cross-dataset if unlocked)."""
+    reg = region.upper()
+    dly = int(delay)
+    tiers = storage.get_submitted_field_tiers(reg)
+    banned = set(tiers.get("banned_90d") or set())
+
+    with storage._connect() as conn:
+        rows = conn.execute(
+            "SELECT field_id, dataset_id, description FROM datafields_cache WHERE region = ? AND delay = ?",
+            (reg, dly),
+        ).fetchall()
+    field_ds = {str(r[0]): str(r[1] or "") for r in rows}
+
+    if explicit_crowd_expr:
+        flds = extract_fields(explicit_crowd_expr)
+        if not flds or not flds.issubset(set(field_ds.keys())) or (flds & banned):
+            return None
+        if not allow_cross_dataset and dataset_id:
+            if any(field_ds.get(f) != dataset_id for f in flds):
+                return None
+        return explicit_crowd_expr
+
+    if not dataset_id and not allow_cross_dataset:
+        return None
+
+    for fid, f_ds, desc in rows:
+        fid_s = str(fid)
+        if fid_s in banned:
+            continue
+        if not allow_cross_dataset and dataset_id and str(f_ds) != str(dataset_id):
+            continue
+        blob = f"{fid_s} {desc or ''}".lower()
+        if any(k in blob for k in ("crowd", "inst", "pref", "hold", "vol", "adv", "analyst_cnt", "count")):
+            return f"rank(ts_backfill({fid_s}, 63))"
+    return None
+
+
+def detect_atom_escape_datasets(
+    storage: StorageManager,
+    *,
+    region: str = "DEU",
+    delay: int = 1,
+    min_sims: int = 8,
+) -> list[str]:
+    """AlphaForge 2-batch ATOM escape valve: single datasets with >=8 sims, 0 zero-fail, and 2Y/conc/low-Sharpe stalls."""
+    reg = region.upper()
+    with storage._connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT dataset_id, fail_ra_count, sharpe, checks_json
+            FROM alphas_record
+            WHERE region = ? AND delay = ?
+              AND dataset_id IS NOT NULL AND dataset_id NOT LIKE '%+%'
+              AND status NOT IN ('QUICK_SIMULATED', 'QUICK_CANDIDATE')
+            """,
+            (reg, int(delay)),
+        ).fetchall()
+
+    stats: dict[str, dict[str, Any]] = {}
+    for ds_id, fail_cnt, sh, checks_raw in rows:
+        ds = str(ds_id)
+        ent = stats.setdefault(ds, {"sims": 0, "zf": 0, "max_sh": -999.0, "has_2y_or_conc": False})
+        ent["sims"] += 1
+        if int(fail_cnt or 0) == 0:
+            ent["zf"] += 1
+        if sh is not None:
+            ent["max_sh"] = max(ent["max_sh"], float(sh))
+        if checks_raw and any(k in str(checks_raw).upper() for k in ("LOW_2Y_SHARPE", "CONCENTRATED_WEIGHT")):
+            ent["has_2y_or_conc"] = True
+
+    escaped: list[str] = []
+    for ds, ent in stats.items():
+        if ent["sims"] >= int(min_sims) and ent["zf"] == 0 and (ent["has_2y_or_conc"] or ent["max_sh"] < 1.58):
+            escaped.append(ds)
+    return sorted(escaped)
+
+
 def rule_c_kb_matrix(
     storage: StorageManager,
     *,
@@ -276,7 +365,8 @@ def rule_c_kb_matrix(
     review_tasks: list[dict[str, Any]] | None = None,
     weapons_cfg: dict[str, Any] | None = None,
     cfg: dict[str, Any] | None = None,
-    crowd_expr: str = DEFAULT_CROWD_EXPR,
+    crowd_expr: str | None = None,
+    allow_cross_dataset: bool | None = None,
     sim_mode: str | None = None,
 ) -> list[dict[str, Any]]:
     """Rule C: Symptom-mapped KB payout weapons with per-family mother quota."""
@@ -288,6 +378,8 @@ def rule_c_kb_matrix(
     max_children_per_parent = int(wcfg.get("max_children_per_parent", 4))
     weapons_list: list[dict[str, Any]] = list(wcfg.get("weapons") or [])
     fallback_ids = set(wcfg.get("fallback_weapons") or [])
+    atom_lock = bool((full_cfg.get("anti_overfit_and_dedup") or {}).get("atom_single_dataset_lock", True))
+    cross_ok = (not atom_lock) if allow_cross_dataset is None else bool(allow_cross_dataset)
 
     with storage._connect() as conn:
         rows = conn.execute(
@@ -315,9 +407,19 @@ def rule_c_kb_matrix(
             sh, tvr, pc, fail_cnt, checks_json,
         ) = row
         aid_s = str(aid)
-        fam_key = str(fam or ds or "default_family")
+        ds_s = str(ds or "deu")
+        fam_key = str(fam or ds_s or "default_family")
         if family_counts.get(fam_key, 0) >= max_parents_per_family:
             continue
+
+        resolved_crowd = _resolve_dataset_crowd_expr(
+            storage,
+            reg,
+            int(dly or delay),
+            ds_s,
+            allow_cross_dataset=cross_ok,
+            explicit_crowd_expr=crowd_expr,
+        )
 
         row_dict = {
             "checks_json": checks_json,
@@ -339,13 +441,15 @@ def rule_c_kb_matrix(
         for w in matched_weapons:
             wid = str(w["id"])
             tmpl = str(w["template"])
+            if "{crowd}" in tmpl and resolved_crowd is None:
+                continue
             ks = list(w.get("ks") or [""])
             decays = list(w.get("decays") or [int(decay or 6)])
             for k in ks:
                 for d in decays:
                     if len(parent_children) >= max_children_per_parent:
                         break
-                    raw_cand = tmpl.format(core=expr, k=k, crowd=crowd_expr)
+                    raw_cand = tmpl.format(core=expr, k=k, crowd=(resolved_crowd or ""))
                     cand_expr = compress_expression(raw_cand, delay=int(dly or delay)).compressed
                     if _count_weapon_layers(cand_expr) >= 2:
                         continue
@@ -365,7 +469,7 @@ def rule_c_kb_matrix(
                     parent_children.append(
                         {
                             "rule": f"C_{wid}",
-                            "dataset_id": f"{ds or 'deu'}_kb_evolve",
+                            "dataset_id": ds_s,
                             "settings": s,
                             "expressions": [cand_expr],
                             "parent_alpha_ids": [aid_s],
@@ -404,6 +508,7 @@ def evolve(
     max_batches: int = 60,
     exclude_datasets: Sequence[str] | None = None,
     enable_rules: Sequence[str] | None = None,
+    auto_escape_atom: bool = True,
     cfg: dict[str, Any] | None = None,
     sim_mode: str | None = None,
 ) -> dict[str, Any]:
@@ -415,6 +520,7 @@ def evolve(
     review_tasks: list[dict[str, Any]] = []
 
     raw_cands: list[dict[str, Any]] = []
+    escaped_datasets: list[str] = []
     if "A" in enabled:
         raw_cands.extend(rule_a_reverse(storage, region=region, delay=delay, cfg=full_cfg, weapons_cfg=wcfg, sim_mode=mode))
     if "B" in enabled:
@@ -424,6 +530,18 @@ def evolve(
                 cfg=full_cfg, weapons_cfg=wcfg, sim_mode=mode,
             )
         )
+        if auto_escape_atom:
+            escaped_datasets = detect_atom_escape_datasets(storage, region=region, delay=delay)
+            if escaped_datasets:
+                esc_pairs = rule_b_ortho_pairs(
+                    storage, region=region, delay=delay, exclude_datasets=exclude_datasets,
+                    cfg=full_cfg, weapons_cfg=wcfg, allow_cross_dataset=True, sim_mode=mode,
+                )
+                esc_set = set(escaped_datasets)
+                for p in esc_pairs:
+                    parts = set(str(p.get("dataset_id", "")).split("+"))
+                    if parts & esc_set:
+                        raw_cands.append(p)
     if "C" in enabled:
         raw_cands.extend(
             rule_c_kb_matrix(
@@ -461,7 +579,7 @@ def evolve(
     rule_counts: dict[str, int] = {}
 
     # Pack full Exact-4 chunks per (rule, dataset, settings) first, then round-robin across
-    # rules so one rule bucket cannot starve the others when capped at max_batches.
+    # rules (ordered by historical win-rate from rule_usage telemetry).
     candidate_batches_by_rule: dict[str, list[dict[str, Any]]] = {}
     leftover_by_rule_settings: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for (rule, ds, ssig), items in buckets.items():
@@ -469,13 +587,16 @@ def evolve(
         for i in range(0, n_full, EXACT_BATCH_SIZE):
             chunk = items[i : i + EXACT_BATCH_SIZE]
             src_ids = sorted({pid for it in chunk for pid in it.get("parent_alpha_ids", [])})
+            per_item_pids = [list(it.get("parent_alpha_ids") or []) for it in chunk]
             candidate_batches_by_rule.setdefault(rule, []).append(
                 make_batch(
                     [it["expressions"][0] for it in chunk],
                     chunk[0]["settings"],
                     ds,
                     rule=rule,
+                    slot_type=str(chunk[0].get("slot_type") or "RA"),
                     source_alpha_ids=src_ids,
+                    parent_alpha_ids_per_item=per_item_pids,
                 )
             )
         rem = items[n_full:]
@@ -487,17 +608,29 @@ def evolve(
         for i in range(0, n_full, EXACT_BATCH_SIZE):
             chunk = items[i : i + EXACT_BATCH_SIZE]
             src_ids = sorted({pid for it in chunk for pid in it.get("parent_alpha_ids", [])})
+            per_item_pids = [list(it.get("parent_alpha_ids") or []) for it in chunk]
             candidate_batches_by_rule.setdefault(rule, []).append(
                 make_batch(
                     [it["expressions"][0] for it in chunk],
                     chunk[0]["settings"],
                     chunk[0]["dataset_id"],
                     rule=rule,
+                    slot_type=str(chunk[0].get("slot_type") or "RA"),
                     source_alpha_ids=src_ids,
+                    parent_alpha_ids_per_item=per_item_pids,
                 )
             )
 
-    rule_queues = [list(q) for q in candidate_batches_by_rule.values() if q]
+    usage_stats = load_rule_usage(region, cfg=full_cfg)
+
+    def _rule_win_rate(r_name: str) -> float:
+        ent = usage_stats.get(r_name)
+        if not ent or ent.get("simulated", 0) <= 0:
+            return 0.5
+        return (ent.get("zero_fail", 0) + 0.5 * ent.get("quick_candidates", 0)) / float(ent["simulated"])
+
+    ordered_rules = sorted(candidate_batches_by_rule.keys(), key=_rule_win_rate, reverse=True)
+    rule_queues = [list(candidate_batches_by_rule[r]) for r in ordered_rules if candidate_batches_by_rule[r]]
     while rule_queues and len(batches) < int(max_batches):
         next_queues: list[list[dict[str, Any]]] = []
         for q in rule_queues:
@@ -525,6 +658,7 @@ def evolve(
                     break
                 chunk = items[i : i + EXACT_BATCH_SIZE]
                 src_ids = sorted({pid for it in chunk for pid in it.get("parent_alpha_ids", [])})
+                per_item_pids = [list(it.get("parent_alpha_ids") or []) for it in chunk]
                 primary_rule = chunk[0]["rule"]
                 batches.append(
                     make_batch(
@@ -532,7 +666,9 @@ def evolve(
                         chunk[0]["settings"],
                         chunk[0]["dataset_id"],
                         rule=primary_rule,
+                        slot_type=str(chunk[0].get("slot_type") or "RA"),
                         source_alpha_ids=src_ids,
+                        parent_alpha_ids_per_item=per_item_pids,
                     )
                 )
                 rule_counts[primary_rule] = rule_counts.get(primary_rule, 0) + 1
@@ -553,6 +689,7 @@ def evolve(
             "skipped_existing": skipped_existing,
             "rule_counts": rule_counts,
             "review_tasks_count": len(review_tasks),
+            "atom_escape_datasets": escaped_datasets,
         },
     }
 

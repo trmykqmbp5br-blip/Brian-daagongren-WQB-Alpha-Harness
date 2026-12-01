@@ -43,6 +43,7 @@ class GateConfig:
     forbid_bare_vector: bool = True
     validate_ast: bool = True
     validate_fields: bool = True
+    slot_type: str | None = None
     operators_registry_path: Path = DEFAULT_DATA_DIR / "operators_registry.json"
 
 
@@ -53,6 +54,7 @@ class GateResult:
     errors: list[str] = field(default_factory=list)
     used_fields: set[str] = field(default_factory=set)
     used_operators: set[str] = field(default_factory=set)
+    repaired_expression: str = ""
 
 
 def gate_config_from_cfg(cfg: dict[str, Any] | None = None) -> GateConfig:
@@ -97,6 +99,9 @@ def check_expression(
     storage: StorageManager | None = None,
     region: str = "DEU",
     delay: int = 1,
+    universe: str | None = None,
+    instrument_type: str = "EQUITY",
+    slot_type: str | None = None,
     cfg: dict[str, Any] | None = None,
     gate_cfg: GateConfig | None = None,
 ) -> GateResult:
@@ -171,9 +176,31 @@ def check_expression(
         except SyntaxError:
             pass
 
+    eff_slot = str(slot_type or gc.slot_type or "").strip().upper()
+    if eff_slot and not any("SyntaxError" in e or "AST" in e for e in errors):
+        try:
+            from wqb_harness.core.op_compressor import measure_expression_complexity
+            cm = measure_expression_complexity(repaired_for_fields, delay=int(delay))
+            if eff_slot in {"PURE_ATOM", "PYRAMID_RA"} and int(delay) == 1 and cm.ppa_forced_route:
+                errors.append(
+                    "PPA forced-route trap (Lesson 61): Delay-1 non-PPA slot requires "
+                    f"genius_distinct_ops > 8 or field_count > 3 (got ops={cm.genius_distinct_ops}, fields={cm.field_count})"
+                )
+            elif eff_slot == "PPA":
+                if int(delay) != 1:
+                    errors.append(f"PPA slot requires delay=1, got delay={delay}")
+                if cm.ppa_calls > 8 or cm.field_count > 3:
+                    errors.append(
+                        f"PPA slot requires ppa_calls <= 8 and field_count <= 3 (got ppa_calls={cm.ppa_calls}, fields={cm.field_count})"
+                    )
+        except Exception:
+            pass
+
     if gc.validate_fields and storage is not None and used_fields:
         try:
-            field_types = _cached_field_types(storage, region, delay, used_fields)
+            field_types = _cached_field_types(
+                storage, region, delay, used_fields, universe=universe, instrument_type=instrument_type
+            )
             missing = sorted(used_fields - set(field_types.keys()))
             if missing:
                 errors.append("fields not in datafields_cache: " + ", ".join(missing))
@@ -189,22 +216,52 @@ def check_expression(
         except Exception as exc:  # pragma: no cover - defensive
             errors.append("field validation error: " + str(exc))
 
-    return GateResult(not errors, expr, errors, used_fields, used_operators)
+    return GateResult(
+        not errors,
+        expr,
+        errors,
+        used_fields,
+        used_operators,
+        repaired_expression=repaired_for_fields,
+    )
 
 
 def _cached_field_types(
-    storage: StorageManager, region: str, delay: int, candidates: Iterable[str]
+    storage: StorageManager,
+    region: str,
+    delay: int,
+    candidates: Iterable[str],
+    *,
+    universe: str | None = None,
+    instrument_type: str = "EQUITY",
 ) -> dict[str, str]:
     wanted = sorted(set(candidates))
     if not wanted:
         return {}
+    reg = region.upper()
+    dly = int(delay)
     placeholders = ",".join("?" for _ in wanted)
-    sql = (
-        "SELECT field_id, field_type FROM datafields_cache "
-        "WHERE region=? AND delay=? AND field_id IN (" + placeholders + ")"
-    )
     with storage._connect() as conn:
-        rows = conn.execute(sql, [region.upper(), int(delay)] + wanted).fetchall()
+        if universe:
+            univ = universe.upper()
+            inst = instrument_type.upper()
+            has_scope = conn.execute(
+                "SELECT 1 FROM datafields_cache WHERE region=? AND delay=? AND universe=? AND instrument_type=? LIMIT 1",
+                (reg, dly, univ, inst),
+            ).fetchone()
+            if has_scope is not None:
+                sql = (
+                    "SELECT field_id, field_type FROM datafields_cache "
+                    "WHERE region=? AND delay=? AND universe=? AND instrument_type=? AND field_id IN (" + placeholders + ")"
+                )
+                rows = conn.execute(sql, [reg, dly, univ, inst] + wanted).fetchall()
+                return {str(r["field_id"]): str(r["field_type"] or "MATRIX").upper() for r in rows}
+
+        sql = (
+            "SELECT field_id, field_type FROM datafields_cache "
+            "WHERE region=? AND delay=? AND field_id IN (" + placeholders + ")"
+        )
+        rows = conn.execute(sql, [reg, dly] + wanted).fetchall()
     return {str(r["field_id"]): str(r["field_type"] or "MATRIX").upper() for r in rows}
 
 
@@ -260,7 +317,7 @@ def enforce_expression_gate(
         )
         results.append(res)
         if res.ok:
-            accepted.append(str(expr))
+            accepted.append(res.repaired_expression or str(expr))
         else:
             logger.warning("[expression_gate] REJECTED (%s) %s: %s", source,
                            str(expr)[:80], "; ".join(res.errors))

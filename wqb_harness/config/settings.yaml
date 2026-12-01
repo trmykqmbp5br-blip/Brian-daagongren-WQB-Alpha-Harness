@@ -94,6 +94,7 @@ expression_gate:                       # 统一表达式守门员（所有生成
 run_wave:                              # P0: run-wave 接入配额账本与硬预算
   enforce_max_sims: true               # require --max-sims, positive multiple of 4
   default_max_sims: 16
+  default_quick_max_sims: 80           # QUICK 模式默认安全上限（20 批 Exact-4；可传 --max-sims 覆盖）
 
 prodcorr_daemon:                       # A4: PC 失败冷却 + 家族去重
   failure_cooldown_s: 3600             # 查询失败的 alpha 冷却 1 小时，避免反复烧 300s 锁
@@ -256,6 +257,9 @@ radar:                                 # T16 分散化雷达
   pyramid_weight: 0.1
   candidate_targets:
     - "USA/1/TOP3000/fundamental6"
+    - "USA/1/TOP3000/analyst4"
+    - "DEU/1/TOP500/model109"
+    - "DEU/1/TOP500/model26"
 
 overfit:                               # T15 防过拟合
   min_dsr: 0.90                        # 终审 DSR 下限；低于则 REJECTED (LOW_DSR)

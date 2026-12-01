@@ -62,7 +62,11 @@ class OptimizationMixin:
             sql += " AND fail_ra_count <= ?"
             params.append(int(max_fail_ra))
         if unaudited_only:
-            sql += " AND status NOT IN ('BLUE', 'SUBMITTED', 'REJECTED', 'ERROR')"
+            sql += (
+                " AND status NOT IN ('BLUE', 'SUBMITTED', 'APPROVED', 'REJECTED', "
+                "'REJECTED_BY_USER', 'ERROR', 'PENDING_REVIEW', 'QUICK_SIMULATED', 'QUICK_CANDIDATE') "
+                "AND review_json IS NULL"
+            )
         sql += " ORDER BY COALESCE(sharpe, -999999.0) DESC, id ASC"
         with self._connect() as conn:
             rows = conn.execute(sql, params).fetchall()

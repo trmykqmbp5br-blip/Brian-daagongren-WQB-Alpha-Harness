@@ -26,6 +26,7 @@ from wqb_harness.core.gates import (
     evaluate_complexity_and_recent_decay,
     evaluate_ra_checks,
     evaluate_rank_sign_test,
+    is_dead_or_invalid_alpha,
 )
 from wqb_harness.core.llm_client import BaseLLMClient
 from wqb_harness.core.local_corr import (
@@ -179,6 +180,9 @@ class FinalAuditorPipeline:
         report.candidates_loaded = len(rows)
 
         os_pnls = self.storage.get_os_pnls(region_upper)
+        ppa_pnls = self.storage.get_ppa_pnls(region_upper) if hasattr(self.storage, "get_ppa_pnls") else {}
+        min_dsr = float(self.cfg.get("overfit", {}).get("min_dsr", 0.90))
+        enforce_dsr = bool(self.cfg.get("overfit", {}).get("enforce_dsr_gate", False))
         tiers = self.storage.get_submitted_field_tiers(region_upper)
         seen_or_heavy = set(tiers["seen_fields"].keys()) | set(tiers["heavy_fields"].keys())
 
@@ -237,6 +241,28 @@ class FinalAuditorPipeline:
             if comp_diag["blocking_issues"]:
                 eligible = False
                 reasons = list(reasons) + list(comp_diag["blocking_issues"])
+
+            is_dead, dead_reason = is_dead_or_invalid_alpha(sim, self.cfg)
+            if is_dead:
+                eligible = False
+                reasons = list(reasons) + [dead_reason]
+
+            if str(row.get("slot_type") or "").upper() == "PPA" and ppa_pnls and sim.pnl_series:
+                ppac_stats = compute_local_self_corr_stats(
+                    sim.pnl_series, ppa_pnls, rolling_years=rolling_years, pnl_is_cumulative=True
+                )
+                if float(ppac_stats["max_corr"]) > 0.50:
+                    eligible = False
+                    reasons = list(reasons) + [f"Local PPAC {ppac_stats['max_corr']:.4f} > 0.50"]
+
+            dsr_val = row.get("dsr")
+            if dsr_val is not None and len(rows) >= 12 and float(dsr_val) < min_dsr:
+                msg_dsr = f"LOW_DSR ({float(dsr_val):.3f} < {min_dsr:.2f})"
+                if enforce_dsr:
+                    eligible = False
+                    reasons = list(reasons) + [msg_dsr]
+                else:
+                    comp_diag["warnings"] = list(comp_diag["warnings"]) + [msg_dsr]
 
             # T06: portfolio delta gate (replaces legacy Sharpe-tier gating for review).
             min_delta = float(self.cfg.get("portfolio_objective", {}).get("min_delta_for_review", 0.01))

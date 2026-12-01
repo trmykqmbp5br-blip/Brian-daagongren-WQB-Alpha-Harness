@@ -32,6 +32,7 @@ from wqb_harness.core.brain_api import (
     get_datafields as api_get_datafields,
     get_operators as api_get_operators,
     get_prod_corr as api_get_prod_corr,
+    get_simulation_options as api_get_simulation_options,
     get_simulation_result_json as api_get_simulation_result,
     multisimulation_progress as api_multisimulation_progress,
     set_alpha_properties as api_set_alpha_properties,
@@ -250,13 +251,22 @@ def parse_pnl_payload(pnl_payload: Any) -> dict[str, float]:
 
 
 def parse_prod_corr_payload(payload: Any) -> float:
-    """Extract max production correlation float from ace_lib DataFrame or WQB JSON."""
+    """Extract max production correlation float from ace_lib DataFrame or WQB JSON.
+
+    Explicit numeric 0.0 is valid; empty/pending payloads raise ValueError so
+    missing diagnostics are never fabricated into 0.0.
+    """
+    if isinstance(payload, bool):
+        raise TypeError("Unsupported production correlation payload type: bool")
     if isinstance(payload, (int, float)):
-        return float(payload)
+        val = float(payload)
+        if pd.isna(val):
+            raise ValueError("NaN production correlation value (NEEDS_EVIDENCE)")
+        return val
 
     if isinstance(payload, pd.DataFrame):
         if payload.empty:
-            return 0.0
+            raise ValueError("Empty production correlation DataFrame (NEEDS_EVIDENCE)")
         for col in ("correlation", "prodCorrelation", "corr", "max"):
             if col in payload.columns:
                 series = pd.to_numeric(payload[col], errors="coerce").dropna()
@@ -264,8 +274,10 @@ def parse_prod_corr_payload(payload: Any) -> float:
                     return float(series.max())
         numeric_cols = payload.select_dtypes(include=["number"])
         if not numeric_cols.empty:
-            return float(numeric_cols.max().max())
-        return 0.0
+            val = float(numeric_cols.max().max())
+            if not pd.isna(val):
+                return val
+        raise ValueError("Empty production correlation DataFrame (NEEDS_EVIDENCE)")
 
     if isinstance(payload, dict):
         schema = payload.get("schema")
@@ -289,7 +301,7 @@ def parse_prod_corr_payload(payload: Any) -> float:
                         vals.append(float(row[corr_idx]))
                     else:
                         for item in row:
-                            if isinstance(item, (int, float)) and -1.0 <= float(item) <= 1.0:
+                            if isinstance(item, (int, float)) and not isinstance(item, bool) and -1.0 <= float(item) <= 1.0:
                                 vals.append(float(item))
                 elif isinstance(row, dict):
                     for key in ("correlation", "prodCorrelation", "max"):
@@ -297,7 +309,7 @@ def parse_prod_corr_payload(payload: Any) -> float:
                             vals.append(float(row[key]))
             if vals:
                 return max(vals)
-        return 0.0
+        raise ValueError("Empty or pending production correlation payload (NEEDS_EVIDENCE)")
 
     raise TypeError(f"Unsupported production correlation payload type: {type(payload).__name__}")
 
@@ -585,6 +597,18 @@ class WQBAdapter:
             encoding="utf-8",
         )
         return operators
+
+    def sync_simulation_options(self) -> Path:
+        """Fetch OPTIONS /simulations and persist verified snapshot to data/sim_options_snapshot.json."""
+        self._ensure_session()
+        raw = api_get_simulation_options(self.http)
+        snapshot = build_sim_options_snapshot(raw)
+        self.sim_options_cache_path.parent.mkdir(parents=True, exist_ok=True)
+        self.sim_options_cache_path.write_text(
+            json.dumps(snapshot, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        return self.sim_options_cache_path
 
     def submit_multi_simulation(
         self,

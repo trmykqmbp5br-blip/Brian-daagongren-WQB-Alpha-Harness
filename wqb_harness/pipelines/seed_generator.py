@@ -243,11 +243,22 @@ class SeedGeneratorPipeline:
             dataset_id=dataset_id,
         )
 
+        probe_freqs = {
+            str(p["field_id"]): str(p.get("update_frequency") or "")
+            for p in self.storage.get_field_probe_profiles(region=region_upper, dataset_id=dataset_id)
+            if p.get("field_id") and p.get("update_frequency")
+        }
+
         # 2. Generate bare signals batch-by-batch using Instant LLM profile
         for batch_idx, raw_batch in enumerate(batches, start=1):
             clean_payload = sanitize_fields_for_prompt(raw_batch)
             if not clean_payload:
                 continue
+            if probe_freqs:
+                for item_f in clean_payload:
+                    freq = probe_freqs.get(item_f["id"])
+                    if freq:
+                        item_f["description"] = f"{item_f['description']} [FREQ:{freq}]"
             summary.field_batches_processed += 1
 
             sys_prompt, usr_prompt = build_bare_signal_prompts(
@@ -327,6 +338,7 @@ class SeedGeneratorPipeline:
                         expression=scalar_expr,
                         hypothesis=item.hypothesis,
                         economic_mechanism=item.economic_mechanism,
+                        negative_control=(item.negative_control or None),
                         fields=sorted(used_fields),
                         status="PENDING",
                     )
@@ -343,3 +355,93 @@ class SeedGeneratorPipeline:
             )
 
         return summary
+
+
+def compile_pending_seeds_to_wave(
+    storage: StorageManager,
+    *,
+    region: str,
+    delay: int = 1,
+    universe: str = "TOP500",
+    dataset_id: str | None = None,
+    sim_mode: str = "QUICK",
+    max_batches: int = 20,
+    neutralization: str = "INDUSTRY",
+    decay: int = 6,
+    truncation: float = 0.03,
+    cfg: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Deterministically gate-check and pack PENDING rows from `seed_signals` into Exact-4 Wave batches."""
+    from wqb_harness.core.expression_gate import check_expression, gate_config_from_cfg
+    from wqb_harness.core.storage import compute_alpha_md5
+    from wqb_harness.pipelines.payout_common import EXACT_BATCH_SIZE, make_batch, settings_from_dict
+
+    full_cfg = cfg if cfg is not None else load_settings()
+    reg = region.upper()
+    univ = universe.upper()
+    mode_u = sim_mode.strip().upper()
+    seeds = storage.fetch_pending_seeds(
+        region=reg, delay=int(delay), universe=univ, dataset_id=dataset_id, limit=max_batches * EXACT_BATCH_SIZE * 2
+    )
+    settings = settings_from_dict(
+        {
+            "region": reg,
+            "universe": univ,
+            "delay": int(delay),
+            "neutralization": neutralization,
+            "decay": int(decay),
+            "truncation": float(truncation),
+            "simulation_mode": mode_u,
+            "visualization": False if mode_u == "QUICK" else True,
+        }
+    )
+    gc = gate_config_from_cfg(full_cfg)
+    with storage._connect() as conn:
+        existing_md5s = {str(r[0]) for r in conn.execute("SELECT md5_hash FROM alphas_record").fetchall()}
+
+    by_ds: dict[str, list[str]] = {}
+    rejected = 0
+    for row in seeds:
+        expr = str(row["expression"])
+        gr = check_expression(
+            expr, storage=storage, region=reg, delay=int(delay), universe=univ, cfg=full_cfg, gate_cfg=gc
+        )
+        if not gr.ok:
+            rejected += 1
+            continue
+        rep_expr = gr.repaired_expression or expr
+        md5 = compute_alpha_md5(rep_expr, settings)
+        if md5 in existing_md5s:
+            continue
+        existing_md5s.add(md5)
+        ds_key = str(row.get("dataset_id") or dataset_id or "seeds")
+        by_ds.setdefault(ds_key, []).append(rep_expr)
+
+    batches: list[dict[str, Any]] = []
+    for ds_key, exprs in by_ds.items():
+        n_full = (len(exprs) // EXACT_BATCH_SIZE) * EXACT_BATCH_SIZE
+        for i in range(0, n_full, EXACT_BATCH_SIZE):
+            if len(batches) >= int(max_batches):
+                break
+            batches.append(
+                make_batch(
+                    exprs[i : i + EXACT_BATCH_SIZE],
+                    settings,
+                    ds_key,
+                    rule="seed_signals",
+                    stage="step1",
+                    seed_group=ds_key,
+                )
+            )
+    return {
+        "batches": batches,
+        "summary": {
+            "region": reg,
+            "delay": int(delay),
+            "universe": univ,
+            "seeds_scanned": len(seeds),
+            "rejected_by_gate": rejected,
+            "batches": len(batches),
+            "total_sims": len(batches) * EXACT_BATCH_SIZE,
+        },
+    }

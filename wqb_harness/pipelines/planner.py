@@ -93,17 +93,68 @@ class Planner:
             if self.scheduler.enqueue("radar", {}, pool="misc", priority=40, dedup_key="radar") is not None:
                 self._set_daemon_state("last_radar", datetime.now(timezone.utc).isoformat())
 
-        # LLM pool replenishment
+        # LLM pool replenishment (Allocator-driven target selection)
         pending_seeds = self._pending_seed_count()
         daemon_cfg = self.cfg.get("daemon", {})
         min_pending = int(daemon_cfg.get("min_pending_seeds", 40))
         if pending_seeds < min_pending:
+            from wqb_harness.pipelines.allocator import Allocator
+
+            raw_targets = list(self.cfg.get("radar", {}).get("candidate_targets", []) or [])
+            if not raw_targets:
+                raw_targets = ["USA/1/TOP3000/fundamental6"]
+            chosen = Allocator(self.scheduler.storage, self.cfg).choose(raw_targets) or raw_targets[0]
+            parts = str(chosen).strip().split("/")
+            reg = parts[0].upper() if len(parts) >= 1 and parts[0] else "USA"
+            dly = int(parts[1]) if len(parts) >= 2 and parts[1].isdigit() else 1
+            univ = parts[2].upper() if len(parts) >= 3 and parts[2] else "TOP3000"
+            ds = parts[3] if len(parts) >= 4 and parts[3] else "fundamental6"
             self.scheduler.enqueue(
                 "seed_gen",
-                {"region": "USA", "delay": 1, "universe": "TOP3000", "dataset": "fundamental6"},
+                {"region": reg, "delay": dly, "universe": univ, "dataset": ds},
                 pool="llm",
                 priority=50,
-                dedup_key="seed:USA:fundamental6",
+                dedup_key=f"seed:{reg}:{ds}",
+            )
+
+        # Single-trunk progression: PROMISING -> final_audit; stuck high-Sharpe -> symptom_optimize
+        with self.scheduler.storage._connect() as conn:
+            promising_row = conn.execute(
+                """
+                SELECT region, dataset_id FROM alphas_record
+                WHERE status = 'PROMISING' AND review_json IS NULL AND alpha_id IS NOT NULL
+                ORDER BY sharpe DESC LIMIT 1
+                """
+            ).fetchone()
+            stuck_row = conn.execute(
+                """
+                SELECT region, dataset_id, alpha_id FROM alphas_record
+                WHERE COALESCE(sharpe, 0) >= 1.50 AND COALESCE(fail_ra_count, 0) > 0
+                  AND status NOT IN ('QUICK_SIMULATED', 'QUICK_CANDIDATE', 'REJECTED', 'REJECTED_BY_USER', 'APPROVED')
+                  AND alpha_id IS NOT NULL
+                ORDER BY sharpe DESC LIMIT 1
+                """
+            ).fetchone()
+
+        if promising_row:
+            p_reg = str(promising_row[0] or "DEU").upper()
+            p_ds = str(promising_row[1] or "model109")
+            self.scheduler.enqueue(
+                "final_audit",
+                {"region": p_reg, "dataset": p_ds},
+                pool="sim",
+                priority=30,
+                dedup_key=f"audit:{p_reg}:{p_ds}",
+            )
+        if stuck_row:
+            s_reg = str(stuck_row[0] or "DEU").upper()
+            s_ds = str(stuck_row[1] or "model109")
+            self.scheduler.enqueue(
+                "symptom_optimize",
+                {"region": s_reg, "dataset": s_ds, "alpha_id": stuck_row[2]},
+                pool="llm",
+                priority=40,
+                dedup_key=f"opt:{s_reg}:{stuck_row[2]}",
             )
 
     def _pending_seed_count(self) -> int:

@@ -24,6 +24,27 @@ default:
       ks: [""]
       decays: [6]
       exploration: false
+    - id: cauchy_pc
+      tactic_signature: "quantile(CORE,driver=cauchy)"
+      symptoms: [SELF_CORRELATION, CONCENTRATED_WEIGHT, LOW_SUB_UNIVERSE_SHARPE]
+      template: "quantile({core}, driver='cauchy')"
+      ks: [""]
+      decays: [6]
+      exploration: false
+    - id: uniform_pc
+      tactic_signature: "quantile(CORE,driver=uniform)"
+      symptoms: [SELF_CORRELATION, CONCENTRATED_WEIGHT, LOW_ROBUST_UNIVERSE_SHARPE]
+      template: "quantile({core}, driver='uniform')"
+      ks: [""]
+      decays: [6]
+      exploration: false
+    - id: winsorize_clean
+      tactic_signature: "winsorize(CORE,std=3)"
+      symptoms: [SELF_CORRELATION, CONCENTRATED_WEIGHT, LOW_SUB_UNIVERSE_SHARPE, LOW_ROBUST_UNIVERSE_SHARPE]
+      template: "winsorize({core}, std=3)"
+      ks: [""]
+      decays: [6]
+      exploration: false
     - id: sparse_gate
       tactic_signature: "trade_when(rank(crowd)<0.8,CORE,nan)"
       symptoms: [SELF_CORRELATION, CONCENTRATED_WEIGHT]
@@ -45,4 +66,4 @@ default:
       ks: [""]
       decays: [3, 10]
       exploration: true
-  fallback_weapons: [gaussian_pc, sparse_gate, hump_margin]
+  fallback_weapons: [gaussian_pc, cauchy_pc, uniform_pc, winsorize_clean, hump_margin]

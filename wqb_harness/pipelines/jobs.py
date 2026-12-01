@@ -172,6 +172,57 @@ def build_handlers(
             once=True,
         )
 
+    def _symptom_optimize(payload: dict[str, Any]) -> dict[str, Any]:
+        from wqb_harness.core.file_exchange import FileExchange
+        from wqb_harness.core.kb_store import KBStore
+        from wqb_harness.pipelines.symptom_optimizer import SymptomOptimizerPipeline
+
+        adapter = adapter_factory()
+        st = _resolve_storage(storage, cfg, dry_run)
+        if adapter is not None and hasattr(adapter, "attach_storage"):
+            adapter.attach_storage(st)
+        reg = str(payload.get("region", "DEU")).upper()
+        ds = str(payload.get("dataset", "model109"))
+        kb = KBStore(config=cfg, kb_dir=kb_dir)
+        exchange = FileExchange(config=cfg)
+        opt = SymptomOptimizerPipeline(adapter, st, kb, exchange, config=cfg)
+        out_path = opt.prepare_optimize(
+            region=reg,
+            dataset_id=ds,
+            category=str(payload.get("category", "")),
+            alpha_id=payload.get("alpha_id"),
+            dry_run=dry_run,
+        )
+        return {
+            "symptom_optimize": "prepared" if out_path else "no_candidates",
+            "region": reg,
+            "dataset": ds,
+            "prompt_path": str(out_path) if out_path else None,
+        }
+
+    def _final_audit(payload: dict[str, Any]) -> dict[str, Any]:
+        from wqb_harness.pipelines.enhancer import SimBudgetTracker
+        from wqb_harness.pipelines.final_auditor import FinalAuditorPipeline
+
+        adapter = adapter_factory()
+        llm = llm_factory()
+        if adapter is None:
+            return {"final_audit": "skipped", "reason": "no_adapter"}
+        st = _resolve_storage(storage, cfg, dry_run)
+        if hasattr(adapter, "attach_storage"):
+            adapter.attach_storage(st)
+        reg = str(payload.get("region", "DEU")).upper()
+        ds = str(payload.get("dataset", "model109"))
+        budget = SimBudgetTracker(max_sims=int(payload.get("max_sims", 8)))
+        rep = FinalAuditorPipeline(adapter, st, llm, config=cfg).run(
+            reg,
+            ds,
+            budget,
+            skip_prod_corr=bool(payload.get("skip_prod_corr", False)),
+            dry_run=dry_run,
+        )
+        return rep.model_dump()
+
     return {
         "kb_sync": _kb_sync,
         "radar": _radar,
@@ -180,4 +231,6 @@ def build_handlers(
         "enhance": _enhance,
         "distill": _distill,
         "prodcorr": _prodcorr,
+        "symptom_optimize": _symptom_optimize,
+        "final_audit": _final_audit,
     }

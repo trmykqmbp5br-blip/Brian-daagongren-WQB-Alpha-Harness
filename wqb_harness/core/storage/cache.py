@@ -27,8 +27,10 @@ class CacheMixin:
         dataset_id: str,
         fields: list[dict[str, Any]],
         instrument_type: str = "EQUITY",
+        expected_count: int | None = None,
+        payload_sha256: str | None = None,
     ) -> int:
-        """Persist official dataset fields into ``datafields_cache``."""
+        """Persist official dataset fields into ``datafields_cache`` and record snapshot integrity."""
         if not fields:
             return 0
         reg = region.upper()
@@ -79,8 +81,26 @@ class CacheMixin:
             raw_json = excluded.raw_json,
             updated_at = CURRENT_TIMESTAMP
         """
+        sha = payload_sha256 or hashlib.sha256(
+            json.dumps(sorted(str(r[5]) for r in rows), ensure_ascii=False).encode("utf-8")
+        ).hexdigest()
+        exp_cnt = int(expected_count) if expected_count is not None else len(rows)
+        is_comp = 1 if len(rows) >= exp_cnt else 0
+        snap_sql = """
+        INSERT INTO dataset_snapshots (
+            region, delay, universe, instrument_type, dataset_id,
+            expected_count, actual_count, payload_sha256, is_complete, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+        ON CONFLICT(region, delay, universe, instrument_type, dataset_id) DO UPDATE SET
+            expected_count = excluded.expected_count,
+            actual_count = excluded.actual_count,
+            payload_sha256 = excluded.payload_sha256,
+            is_complete = excluded.is_complete,
+            updated_at = CURRENT_TIMESTAMP
+        """
         with self._connect() as conn:
             conn.executemany(sql, rows)
+            conn.execute(snap_sql, (reg, d, univ, inst, dataset_id, exp_cnt, len(rows), sha, is_comp))
         return len(rows)
 
 
@@ -95,18 +115,34 @@ class CacheMixin:
         data_type: str = "ALL",
         stale_days: int | None = None,
         now: datetime | None = None,
+        require_complete: bool = True,
     ) -> list[dict[str, Any]]:
-        """Read cached official fields from SQLite if present and within ``stale_days``."""
+        """Read cached official fields from SQLite if present, complete, and within ``stale_days``."""
         max_days = (
             int(stale_days)
             if stale_days is not None
             else int(self.cfg.get("datafields_cache", {}).get("stale_days", 14))
         )
+        reg = region.upper()
+        dly = int(delay)
+        univ = universe.upper()
+        inst = instrument_type.upper()
+
+        if require_complete:
+            with self._connect() as conn:
+                snap = conn.execute(
+                    "SELECT is_complete FROM dataset_snapshots "
+                    "WHERE region = ? AND delay = ? AND universe = ? AND instrument_type = ? AND dataset_id = ?",
+                    (reg, dly, univ, inst, dataset_id),
+                ).fetchone()
+            if snap is not None and int(snap["is_complete"]) == 0:
+                return []
+
         sql = (
             "SELECT * FROM datafields_cache "
             "WHERE region = ? AND delay = ? AND universe = ? AND instrument_type = ? AND dataset_id = ?"
         )
-        params: list[Any] = [region.upper(), int(delay), universe.upper(), instrument_type.upper(), dataset_id]
+        params: list[Any] = [reg, dly, univ, inst, dataset_id]
         if data_type and data_type.upper() != "ALL":
             sql += " AND field_type = ?"
             params.append(data_type.upper())

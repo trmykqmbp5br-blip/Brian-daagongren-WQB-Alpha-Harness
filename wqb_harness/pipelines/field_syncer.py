@@ -113,6 +113,7 @@ def sync_target_fields(
                 universe=univ,
                 dataset_id=ds_id,
                 fields=fields,
+                expected_count=len(fields),
             )
             datasets_synced += 1
             fields_upserted += n
@@ -165,8 +166,17 @@ def sync_all_targets(
         )
         per_target.append(res)
 
+    options_synced = False
+    if not dry_run and hasattr(adapter, "sync_simulation_options"):
+        try:
+            adapter.sync_simulation_options()
+            options_synced = True
+        except Exception as exc:
+            logger.warning("[sync-fields] OPTIONS /simulations snapshot sync skipped: %s", exc)
+
     return {
         "targets": per_target,
+        "options_synced": options_synced,
         "total_datasets_synced": sum(r["datasets_synced"] for r in per_target),
         "total_skipped_fresh": sum(r["skipped_fresh"] for r in per_target),
         "total_fields_upserted": sum(r["fields_upserted"] for r in per_target),

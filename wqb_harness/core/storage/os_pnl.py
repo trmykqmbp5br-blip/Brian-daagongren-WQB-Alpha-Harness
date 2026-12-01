@@ -28,11 +28,12 @@ class OsPnlMixin:
         expression: str,
         submitted_at: str,
         pnl_series: dict[str, float],
+        alpha_type: str = "REGULAR",
     ) -> None:
         sql = """
         INSERT INTO os_alphas_pnl (
-            alpha_id, region, universe, delay, expression, submitted_at, pnl_json, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+            alpha_id, region, universe, delay, expression, submitted_at, pnl_json, alpha_type, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
         ON CONFLICT(alpha_id) DO UPDATE SET
             region = excluded.region,
             universe = excluded.universe,
@@ -40,6 +41,7 @@ class OsPnlMixin:
             expression = excluded.expression,
             submitted_at = excluded.submitted_at,
             pnl_json = excluded.pnl_json,
+            alpha_type = excluded.alpha_type,
             updated_at = CURRENT_TIMESTAMP
         """
         with self._connect() as conn:
@@ -53,6 +55,7 @@ class OsPnlMixin:
                     expression,
                     submitted_at,
                     json.dumps(pnl_series, sort_keys=True),
+                    str(alpha_type or "REGULAR").upper(),
                 ),
             )
 
@@ -94,6 +97,17 @@ class OsPnlMixin:
         return {row["alpha_id"]: json.loads(row["pnl_json"]) for row in rows}
 
 
+    def get_ppa_pnls(self, region: str) -> dict[str, dict[str, float]]:
+        """Return OS cumulative PnL for PowerPool alphas in ``region`` (for local PPAC checks)."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT alpha_id, pnl_json FROM os_alphas_pnl "
+                "WHERE region = ? AND UPPER(COALESCE(alpha_type, 'REGULAR')) = 'POWER_POOL'",
+                (region.upper(),),
+            ).fetchall()
+        return {row["alpha_id"]: json.loads(row["pnl_json"]) for row in rows}
+
+
     def update_alpha_score(self, alpha_id: str, result: Any) -> None:
         """Persist T05 portfolio score columns for an alpha record (idempotent)."""
         with self._connect() as conn:
@@ -111,9 +125,14 @@ class OsPnlMixin:
             )
 
 
-    def _family_for(self, tier: int, dataset_id: str | None, seed_id: int | None, parent_alpha_id: str | None) -> str:
-        if tier == 0:
-            return "seed:" + str(seed_id or dataset_id or "tier0")
+    def _family_for(
+        self,
+        tier: int,
+        dataset_id: str | None,
+        seed_id: int | None,
+        parent_alpha_id: str | None,
+        canonical_expr: str | None = None,
+    ) -> str:
         if parent_alpha_id:
             with self._connect() as conn:
                 found = conn.execute(
@@ -121,5 +140,19 @@ class OsPnlMixin:
                 ).fetchone()
             if found and found["family_id"]:
                 return str(found["family_id"])
+        if seed_id is not None:
+            return "seed:" + str(seed_id)
+        if canonical_expr:
+            try:
+                from wqb_harness.core.ast_corrector import extract_identifiers
+                _, flds = extract_identifiers(canonical_expr)
+            except Exception:
+                tokens = set(re.findall(r"\b[a-zA-Z_][a-zA-Z0-9_]*\b", canonical_expr))
+                flds = {t for t in tokens if t not in {"rank", "zscore", "quantile", "winsorize", "hump", "reverse", "add", "subtract", "multiply", "divide", "industry", "subindustry", "sector", "country", "market", "nan", "gaussian", "cauchy", "uniform"}}
+            if flds:
+                sig = hashlib.md5(",".join(sorted(flds)).encode("utf-8")).hexdigest()[:8]
+                return f"fam:{dataset_id or 'ds'}:{sig}"
+        if tier == 0:
+            return "seed:" + str(seed_id or dataset_id or "tier0")
         return "seed:" + str(seed_id or parent_alpha_id or dataset_id or "unknown")
 

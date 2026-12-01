@@ -25,3 +25,10 @@ wqb_harness/kb/
 
 # local KB export folder for Google Drive desktop sync
 kb_drive_export/
+
+# runtime state / caches / locks
+wqb_harness/data/sim_slots/
+wqb_harness/data/prodcorr_*.json
+wqb_harness/data/sim_options_snapshot.json
+wqb_harness/data/operators_registry.json
+wqb_harness/data/HANDOFF.md

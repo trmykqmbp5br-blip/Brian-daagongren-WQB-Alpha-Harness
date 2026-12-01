@@ -13,6 +13,7 @@ class BareSignalItem(BaseModel):
     expression: str = Field(..., min_length=1)
     hypothesis: str = Field(..., min_length=1)
     economic_mechanism: str = ""
+    negative_control: str = ""
     fields: list[str] = Field(default_factory=list)
 
 
@@ -135,7 +136,7 @@ def build_final_review_prompts(
         '  "long_short_rationale": "做多高分/做空低分的合理性",\n'
         '  "counter_arguments_and_risks": ["具体反面质疑与风险1", "具体反面质疑与风险2"],\n'
         '  "verdict": "RECOMMEND | CAUTION | REJECT",\n'
-        '  "platform_description": "Concise English description <= 300 chars for WQB platform"\n'
+        '  "platform_description": "Three-part English <= 300 chars: Idea: ...; Rationale for data used: ...; Rationale for operators used: ..."\n'
         "}"
     )
 

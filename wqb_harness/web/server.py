@@ -203,18 +203,15 @@ class HarnessAppContext:
         return KBStore(kb_dir=self.kb_dir, config=self.cfg)
 
     def _available_datasets(self, region: str = "USA", delay: int = 1, universe: str = "TOP3000") -> list[dict[str, str]]:
-        """Dataset categories (broad groups) from /data-sets.
-
-        Each item is a platform category; its value is the representative dataset id
-        (highest pyramid multiplier in the category) so downstream CLI still gets an id."""
+        """Dataset categories (broad groups) from /data-sets when connected, else local cache/config."""
         rows: list[dict[str, Any]] = []
-        try:
-            from wqb_harness.core.brain_api import get_datasets
-            adapter = self.adapter_for(dry_run=False)
-            if self.auth_status.get("connected"):
+        if self.auth_status.get("connected"):
+            try:
+                from wqb_harness.core.brain_api import get_datasets
+                adapter = self.adapter_for(dry_run=False)
                 rows = get_datasets(adapter.http, region=region, delay=delay, universe=universe)
-        except Exception as exc:
-            logger.warning("[Web] dataset catalogue fetch failed: %s", exc)
+            except Exception as exc:
+                logger.warning("[Web] dataset catalogue fetch failed: %s", exc)
 
         groups: dict[str, dict[str, Any]] = {}
         for row in rows:

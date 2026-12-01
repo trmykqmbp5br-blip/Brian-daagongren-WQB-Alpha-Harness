@@ -23,8 +23,10 @@ from pathlib import Path
 from typing import Any, Iterable, Sequence
 
 from wqb_harness.core.config import DEFAULT_DATA_DIR, PACKAGE_ROOT, load_settings
-from wqb_harness.core.gates import evaluate_ra_checks
+from wqb_harness.core.gates import evaluate_ra_checks, is_dead_or_invalid_alpha
 from wqb_harness.core.models import SimResult, SimSettings
+from wqb_harness.core.overfit import deflated_sharpe
+from wqb_harness.core.portfolio_score import PortfolioBaseline, score_and_store
 from wqb_harness.core.storage import StorageManager, compute_alpha_md5
 from wqb_harness.core.storage.schema import compute_alpha_md5 as _compute_md5  # noqa: F401
 from wqb_harness.core.wqb_adapter import WQBAdapter, _basic_extract_fields
@@ -241,18 +243,10 @@ def save_carry_expressions(carry_path: str | Path | None, items: Sequence[dict[s
 # KB / allocator learning writeback (P2 / A1): rule & weapon usage telemetry.
 # ---------------------------------------------------------------------------
 
-def record_rule_usage(
-    *,
-    region: str,
-    rules: dict[str, int],
+def _resolve_rule_usage_path(
     cfg: dict[str, Any] | None = None,
     side_path: str | Path | None = None,
 ) -> Path:
-    """Append rule/weapon usage counts to a JSON side-table (no DB schema change).
-
-    Feeds the KB/decision-tree and Thompson allocator with which rules/weapons
-    are actually being proposed over time. Pure telemetry — never a platform action.
-    """
     full_cfg = cfg if cfg is not None else load_settings()
     raw_path = side_path or full_cfg.get("knowledge_base", {}).get(
         "rule_usage_side_table", "kb/memory/rule_usage.json"
@@ -260,6 +254,62 @@ def record_rule_usage(
     p = Path(raw_path)
     if not p.is_absolute():
         p = PACKAGE_ROOT / p
+    return p
+
+
+def _normalize_rule_entry(val: Any) -> dict[str, Any]:
+    if isinstance(val, dict):
+        return {
+            "proposed": int(val.get("proposed", 0)),
+            "simulated": int(val.get("simulated", 0)),
+            "zero_fail": int(val.get("zero_fail", 0)),
+            "quick_candidates": int(val.get("quick_candidates", 0)),
+            "avg_sharpe": float(val.get("avg_sharpe", 0.0)),
+        }
+    return {
+        "proposed": int(val or 0),
+        "simulated": 0,
+        "zero_fail": 0,
+        "quick_candidates": 0,
+        "avg_sharpe": 0.0,
+    }
+
+
+def load_rule_usage(
+    region: str,
+    cfg: dict[str, Any] | None = None,
+    side_path: str | Path | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Load rule/weapon usage and outcome telemetry for ``region``."""
+    p = _resolve_rule_usage_path(cfg=cfg, side_path=side_path)
+    if not p.is_file():
+        return {}
+    try:
+        raw = dict(json.loads(p.read_text(encoding="utf-8")))
+    except (ValueError, OSError):
+        return {}
+    reg = str(region).upper()
+    bucket = raw.get(reg) or {}
+    outcomes = (raw.get("_outcomes") or {}).get(reg) or {}
+    keys = set(bucket.keys()) | set(outcomes.keys())
+    merged: dict[str, dict[str, Any]] = {}
+    for k in keys:
+        entry = _normalize_rule_entry(outcomes.get(k) if k in outcomes else bucket.get(k))
+        if k in bucket and not isinstance(bucket.get(k), dict):
+            entry["proposed"] = int(bucket.get(k) or 0)
+        merged[str(k)] = entry
+    return merged
+
+
+def record_rule_usage(
+    *,
+    region: str,
+    rules: dict[str, int],
+    cfg: dict[str, Any] | None = None,
+    side_path: str | Path | None = None,
+) -> Path:
+    """Append rule/weapon proposal counts to a JSON side-table (plain int values for backward compatibility)."""
+    p = _resolve_rule_usage_path(cfg=cfg, side_path=side_path)
     p.parent.mkdir(parents=True, exist_ok=True)
     data: dict[str, Any] = {}
     if p.is_file():
@@ -269,7 +319,45 @@ def record_rule_usage(
             data = {}
     bucket = data.setdefault(str(region).upper(), {})
     for rule, n in rules.items():
-        bucket[str(rule)] = int(bucket.get(str(rule), 0)) + int(n)
+        prev = bucket.get(str(rule), 0)
+        prev_n = int(prev.get("proposed", 0)) if isinstance(prev, dict) else int(prev or 0)
+        bucket[str(rule)] = prev_n + int(n)
+    p.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    return p
+
+
+def record_rule_outcome(
+    *,
+    region: str,
+    rule: str,
+    simulated: int,
+    zero_fail: int,
+    quick_candidates: int,
+    sharpes: Sequence[float] = (),
+    cfg: dict[str, Any] | None = None,
+    side_path: str | Path | None = None,
+) -> Path:
+    """Record actual simulation outcomes (simulated, zero_fail, quick_candidates, avg_sharpe) under `_outcomes`."""
+    p = _resolve_rule_usage_path(cfg=cfg, side_path=side_path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    data: dict[str, Any] = {}
+    if p.is_file():
+        try:
+            data = dict(json.loads(p.read_text(encoding="utf-8")))
+        except (ValueError, OSError):
+            data = {}
+    reg = str(region).upper()
+    outcomes_bucket = data.setdefault("_outcomes", {}).setdefault(reg, {})
+    entry = _normalize_rule_entry(outcomes_bucket.get(str(rule)))
+    prev_sim = entry["simulated"]
+    new_sim = prev_sim + int(simulated)
+    if sharpes and new_sim > 0:
+        cur_sum = entry["avg_sharpe"] * prev_sim + sum(float(s) for s in sharpes)
+        entry["avg_sharpe"] = round(cur_sum / float(prev_sim + len(sharpes)), 4)
+    entry["simulated"] = new_sim
+    entry["zero_fail"] += int(zero_fail)
+    entry["quick_candidates"] += int(quick_candidates)
+    outcomes_bucket[str(rule)] = entry
     p.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     return p
 
@@ -316,6 +404,31 @@ def make_storage_and_adapter(
     return storage, adapter
 
 
+def _compute_dsr_for_result(
+    storage: StorageManager,
+    res: SimResult,
+    dataset_id: str,
+) -> float | None:
+    if not res.pnl_series or len(res.pnl_series) < 10:
+        return None
+    ordered = [float(v) for _, v in sorted(res.pnl_series.items(), key=lambda kv: kv[0])]
+    daily_rets = [ordered[i] - ordered[i - 1] for i in range(1, len(ordered))]
+    if len(daily_rets) < 2:
+        return None
+    with storage._connect() as conn:
+        rows = conn.execute(
+            "SELECT sharpe FROM alphas_record WHERE region = ? AND dataset_id = ? AND sharpe IS NOT NULL",
+            (res.settings.region.upper(), dataset_id),
+        ).fetchall()
+    trial_sharpes = [float(r[0]) for r in rows if r[0] is not None]
+    if res.sharpe is not None:
+        trial_sharpes.append(float(res.sharpe))
+    try:
+        return round(float(deflated_sharpe(daily_rets, trial_sharpes)), 4)
+    except Exception:
+        return None
+
+
 def record_results(
     storage: StorageManager,
     results: Iterable[SimResult],
@@ -323,23 +436,33 @@ def record_results(
     dataset_id: str,
     cfg: dict[str, Any] | None = None,
     parent_alpha_id: str | None = None,
+    parent_alpha_ids_per_item: Sequence[Sequence[str]] | None = None,
+    slot_type: str = "RA",
+    rule_name: str | None = None,
 ) -> dict[str, int]:
-    """Persist simulation results under strict RA gating.
+    """Persist simulation results under strict RA gating & dead-alpha filtering.
 
-    - ``FULL`` mode: ``fail_ra_count == 0`` -> ``PENDING_REVIEW`` (never auto-blue,
-      never submit); all others -> ``SIMULATED``.
-    - ``QUICK`` mode: never sets ``PENDING_REVIEW``; marks ``QUICK_CANDIDATE`` when
-      metrics clear ``quick_mode.candidate_min_sharpe`` & ``candidate_min_fitness``,
-      else ``QUICK_SIMULATED``.
+    - ``FULL`` mode: dead alphas -> ``REJECTED``; ``fail_ra_count == 0`` -> ``PROMISING``
+      (must pass ``FinalAuditorPipeline`` before becoming ``PENDING_REVIEW``); others -> ``SIMULATED``.
+    - ``QUICK`` mode: dead alphas -> ``QUICK_SIMULATED`` (never promoted); metrics clearing
+      ``quick_mode.candidate_min_sharpe`` & ``candidate_min_fitness`` -> ``QUICK_CANDIDATE``.
     """
-    counters = {"recorded": 0, "zero_fail": 0, "errors": 0, "high_sharpe": 0, "quick_candidates": 0}
-    strict_names = None
-    quick_cfg = (cfg or {}).get("quick_mode") or {}
+    counters = {
+        "recorded": 0,
+        "zero_fail": 0,
+        "errors": 0,
+        "high_sharpe": 0,
+        "quick_candidates": 0,
+        "dead_filtered": 0,
+    }
+    full_cfg = cfg if cfg is not None else load_settings()
+    strict_names = set(full_cfg.get("ra_strict_check_names", [])) or None
+    quick_cfg = full_cfg.get("quick_mode") or {}
     cand_sh = float(quick_cfg.get("candidate_min_sharpe", 1.25))
     cand_fit = float(quick_cfg.get("candidate_min_fitness", 0.70))
-    if cfg is not None:
-        strict_names = set(cfg.get("ra_strict_check_names", [])) or None
-    for res in results:
+    baseline_cache: dict[str, PortfolioBaseline] = {}
+
+    for idx, res in enumerate(results):
         if res.alpha_id is None:
             counters["errors"] += 1
             logger.warning("  ERR: %s | %s", res.raw_error, res.expression[:70])
@@ -348,8 +471,12 @@ def record_results(
         sh = float(getattr(res, "sharpe", None) or 0.0)
         fit = float(getattr(res, "fitness", None) or 0.0)
         is_quick = str(getattr(res.settings, "simulation_mode", "FULL")).upper() == "QUICK"
+        is_dead, _dead_reason = is_dead_or_invalid_alpha(res, full_cfg)
+        if is_dead:
+            counters["dead_filtered"] += 1
+
         if is_quick:
-            if sh >= cand_sh and fit >= cand_fit:
+            if not is_dead and sh >= cand_sh and fit >= cand_fit:
                 status = "QUICK_CANDIDATE"
                 tier = 1
                 counters["quick_candidates"] += 1
@@ -357,18 +484,47 @@ def record_results(
                 status = "QUICK_SIMULATED"
                 tier = 0
         else:
-            status = "PENDING_REVIEW" if fail_cnt == 0 else "SIMULATED"
-            tier = 2 if fail_cnt == 0 else 1
+            if is_dead:
+                status = "REJECTED"
+                tier = 1
+            elif fail_cnt == 0:
+                status = "PROMISING"
+                tier = 2
+            else:
+                status = "SIMULATED"
+                tier = 1
+
+        item_pids: list[str] | None = None
+        if parent_alpha_ids_per_item and idx < len(parent_alpha_ids_per_item):
+            pids = [str(p) for p in parent_alpha_ids_per_item[idx] if p]
+            if pids:
+                item_pids = pids
+        item_parent = item_pids[0] if item_pids else parent_alpha_id
+        dsr_val = None if is_quick else _compute_dsr_for_result(storage, res, dataset_id)
+
         storage.record_sim_result(
             res,
             dataset_id=dataset_id,
-            parent_alpha_id=parent_alpha_id,
+            parent_alpha_id=item_parent,
+            parent_alpha_ids=item_pids,
             fail_ra_count=fail_cnt,
             status=status,
             tier=tier,
+            template_id=rule_name,
+            slot_type=slot_type,
+            dsr=dsr_val,
         )
+        if not is_quick and res.alpha_id and res.pnl_series:
+            reg_key = res.settings.region.upper()
+            if reg_key not in baseline_cache:
+                baseline_cache[reg_key] = PortfolioBaseline.from_storage(storage, full_cfg, region=reg_key)
+            try:
+                score_and_store(storage, baseline_cache[reg_key], res, res.expression)
+            except Exception as exc:
+                logger.debug("[record_results] portfolio_score skipped for %s: %s", res.alpha_id, exc)
+
         counters["recorded"] += 1
-        if not is_quick and fail_cnt == 0:
+        if not is_quick and not is_dead and fail_cnt == 0:
             counters["zero_fail"] += 1
         if sh >= 1.50:
             counters["high_sharpe"] += 1

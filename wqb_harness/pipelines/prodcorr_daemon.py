@@ -193,6 +193,23 @@ def _load_checked_families(db_path: Path, region: str) -> set[str]:
     return {str(r[0]) for r in rows if r[0]}
 
 
+def _load_checked_datasets(db_path: Path, region: str) -> set[str]:
+    con = sqlite3.connect(str(db_path))
+    try:
+        rows = con.execute(
+            """
+            SELECT DISTINCT dataset_id
+            FROM alphas_record
+            WHERE region = ? AND prod_corr IS NOT NULL
+              AND dataset_id IS NOT NULL AND dataset_id != ''
+            """,
+            (region.upper(),),
+        ).fetchall()
+    finally:
+        con.close()
+    return {str(r[0]) for r in rows if r[0]}
+
+
 def run_daemon(
     *,
     region: str = "DEU",
@@ -227,6 +244,13 @@ def run_daemon(
         else:
             cooldown_path = resolved_db.parent / "prodcorr_cooldown.json"
     cooldown = FailureCooldown(cooldown_path, cooldown_s=cooldown_s)
+    crowded_path = resolved_db.parent / "prodcorr_crowded_families.json"
+    crowded_families: dict[str, Any] = {}
+    if crowded_path.is_file():
+        try:
+            crowded_families = dict(json.loads(crowded_path.read_text(encoding="utf-8")))
+        except (OSError, ValueError):
+            crowded_families = {}
     family_rep_only = bool(pc_cfg.get("family_representative_only", True))
 
     checked = 0
@@ -241,6 +265,7 @@ def run_daemon(
     while checked < int(max_checks):
         failed_pnls, passed_info = _load_checked_reference_pnls(resolved_db, region)
         checked_families = _load_checked_families(resolved_db, region) if family_rep_only else set()
+        checked_datasets = _load_checked_datasets(resolved_db, region) if family_rep_only else set()
         con = sqlite3.connect(str(resolved_db))
         try:
             rows = con.execute(
@@ -294,11 +319,19 @@ def run_daemon(
 
         chosen: dict[str, Any] | None = None
         if eligible:
+            non_crowded = [c for c in eligible if c["family_key"] not in crowded_families]
+            pool = non_crowded or eligible
             if family_rep_only:
-                unchecked = [c for c in eligible if c["family_key"] not in checked_families]
-                chosen = unchecked[0] if unchecked else eligible[0]
+                unchecked_ds = [c for c in pool if c["dataset_id"] and c["dataset_id"] not in checked_datasets]
+                unchecked_fam = [c for c in pool if c["family_key"] not in checked_families]
+                if unchecked_ds:
+                    chosen = unchecked_ds[0]
+                elif unchecked_fam:
+                    chosen = unchecked_fam[0]
+                else:
+                    chosen = pool[0]
             else:
-                chosen = eligible[0]
+                chosen = pool[0]
 
         if chosen is None:
             if once or dry_run:
@@ -322,6 +355,16 @@ def run_daemon(
                     passed_55 += 1
             else:
                 failed_70 += 1
+                crowded_families[chosen["family_key"]] = {
+                    "alpha_id": aid,
+                    "dataset_id": chosen["dataset_id"],
+                    "prod_corr": round(pc, 4),
+                }
+                try:
+                    crowded_path.parent.mkdir(parents=True, exist_ok=True)
+                    crowded_path.write_text(json.dumps(crowded_families, indent=2), encoding="utf-8")
+                except OSError:
+                    pass
             results.append(
                 {
                     "alpha_id": aid,
@@ -348,5 +391,6 @@ def run_daemon(
         "failed_ge_70": failed_70,
         "pruned_by_self_corr": pruned,
         "errors": errors,
+        "crowded_families": list(crowded_families.keys()),
         "results": results,
     }

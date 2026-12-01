@@ -17,11 +17,14 @@ from typing import Any, Sequence
 
 from wqb_harness.core.config import get_region_config, load_settings
 from wqb_harness.core.expression_gate import check_expression, gate_config_from_cfg
+from wqb_harness.core.gates import is_dead_or_invalid_alpha
 from wqb_harness.core.local_corr import compute_local_self_corr_stats
+from wqb_harness.core.models import SimResult
 from wqb_harness.core.storage import StorageManager, compute_alpha_md5
 from wqb_harness.pipelines.payout_common import (
     EXACT_BATCH_SIZE,
     make_batch,
+    normalize_margin_bps,
     settings_from_dict,
     settings_signature,
 )
@@ -65,36 +68,28 @@ def select_stage1_representatives(
     """Select non-overlapping Stage-1 prototypes using ZX39697's |corr|<=0.50 greedy dedup."""
     reg = region.upper()
     with storage._connect() as conn:
+        base_select = """
+            SELECT alpha_id, COALESCE(canonical_expression, expression), dataset_id,
+                   universe, delay, neutralization, decay, truncation, max_trade,
+                   sharpe, fitness, margin, pnl_json, long_count, short_count, checks_json, tier
+            FROM alphas_record
+            WHERE region = ? AND delay = ?
+        """
+        params: list[Any] = [reg, int(delay)]
         if dataset_id:
-            rows = conn.execute(
-                """
-                SELECT alpha_id, COALESCE(canonical_expression, expression), dataset_id,
-                       universe, delay, neutralization, decay, truncation, max_trade,
-                       sharpe, fitness, margin, pnl_json
-                FROM alphas_record
-                WHERE region = ? AND delay = ? AND dataset_id = ?
-                  AND alpha_id IS NOT NULL
-                  AND ABS(COALESCE(sharpe, 0)) >= ?
-                ORDER BY ABS(COALESCE(sharpe, 0)) DESC
-                LIMIT 200
-                """,
-                (reg, int(delay), dataset_id, float(min_abs_sharpe)),
-            ).fetchall()
-        else:
-            rows = conn.execute(
-                """
-                SELECT alpha_id, COALESCE(canonical_expression, expression), dataset_id,
-                       universe, delay, neutralization, decay, truncation, max_trade,
-                       sharpe, fitness, margin, pnl_json
-                FROM alphas_record
-                WHERE region = ? AND delay = ?
-                  AND alpha_id IS NOT NULL
-                  AND ABS(COALESCE(sharpe, 0)) >= ?
-                ORDER BY ABS(COALESCE(sharpe, 0)) DESC
-                LIMIT 200
-                """,
-                (reg, int(delay), float(min_abs_sharpe)),
-            ).fetchall()
+            base_select += " AND dataset_id = ?"
+            params.append(dataset_id)
+        base_select += " AND alpha_id IS NOT NULL AND ABS(COALESCE(sharpe, 0)) >= ? AND COALESCE(tier, 0) != 9"
+        params.append(float(min_abs_sharpe))
+
+        rows_early = conn.execute(
+            base_select + " AND COALESCE(tier, 0) <= 1 ORDER BY ABS(COALESCE(sharpe, 0)) DESC LIMIT 200",
+            params,
+        ).fetchall()
+        rows = rows_early if rows_early else conn.execute(
+            base_select + " ORDER BY ABS(COALESCE(sharpe, 0)) DESC LIMIT 200",
+            params,
+        ).fetchall()
 
     kept: list[dict[str, Any]] = []
     kept_pnls: dict[str, dict[str, float]] = {}
@@ -102,9 +97,33 @@ def select_stage1_representatives(
     for row in rows:
         if len(kept) >= int(limit):
             break
-        aid, expr, ds, univ, dly, neut, decay, trunc, mtrade, sh, fit, mgn, pnl_raw = row
+        aid, expr, ds, univ, dly, neut, decay, trunc, mtrade, sh, fit, mgn, pnl_raw, l_cnt, s_cnt, checks_raw, _tier = row
         aid_s = str(aid)
         pnl = _parse_pnl(pnl_raw)
+        sim_obj = SimResult(
+            alpha_id=aid_s,
+            expression=str(expr),
+            settings=settings_from_dict(
+                {
+                    "region": reg,
+                    "universe": str(univ or "TOP500"),
+                    "delay": int(dly if dly is not None else delay),
+                    "neutralization": str(neut or "INDUSTRY"),
+                    "decay": int(decay if decay is not None else 0),
+                    "truncation": float(trunc if trunc is not None else 0.03),
+                }
+            ),
+            sharpe=float(sh or 0.0),
+            fitness=float(fit or 0.0),
+            margin_bps=normalize_margin_bps(mgn),
+            long_count=int(l_cnt) if l_cnt is not None else None,
+            short_count=int(s_cnt) if s_cnt is not None else None,
+            pnl_series=pnl or None,
+        )
+        is_dead, _ = is_dead_or_invalid_alpha(sim_obj)
+        if is_dead:
+            continue
+
         if pnl and kept_pnls:
             stats = compute_local_self_corr_stats(
                 pnl, kept_pnls, rolling_years=rolling_years, pnl_is_cumulative=True
@@ -137,6 +156,44 @@ def select_stage1_representatives(
             kept_pnls[aid_s] = pnl
 
     return kept
+
+
+def resolve_best_prior_settings(
+    storage: StorageManager,
+    rep: dict[str, Any],
+    *,
+    axis: str,
+) -> dict[str, Any]:
+    """Lock the winning prior-axis setting from DB history for controlled stepwise sweeps."""
+    base = {
+        "universe": str(rep.get("universe") or "TOP500"),
+        "neutralization": str(rep.get("neutralization") or "INDUSTRY"),
+        "decay": int(rep.get("decay") if rep.get("decay") is not None else 0),
+    }
+    if axis == "universe":
+        return base
+
+    expr = str(rep["expression"])
+    rev_expr = f"reverse({expr})" if not expr.startswith("reverse(") else expr
+    with storage._connect() as conn:
+        row = conn.execute(
+            """
+            SELECT universe, neutralization, decay
+            FROM alphas_record
+            WHERE region = ? AND delay = ?
+              AND COALESCE(canonical_expression, expression) IN (?, ?)
+              AND sharpe IS NOT NULL
+            ORDER BY (fail_ra_count = 0) DESC, ABS(sharpe) DESC
+            LIMIT 1
+            """,
+            (str(rep["region"]).upper(), int(rep["delay"]), expr, rev_expr),
+        ).fetchone()
+    if row is not None:
+        if axis in {"neutralization", "decay"} and row[0]:
+            base["universe"] = str(row[0]).upper()
+        if axis == "decay" and row[1]:
+            base["neutralization"] = str(row[1]).upper()
+    return base
 
 
 def _pack_candidates_to_exact4(
@@ -199,6 +256,7 @@ def build_stepwise_sweep_wave(
     prototypes: Sequence[dict[str, Any]] | None = None,
     values: Sequence[Any] | None = None,
     sim_mode: str = "QUICK",
+    state_path: str | Path | None = None,
     cfg: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Generate Exact-4 batches sweeping strictly ONE setting axis per call.
@@ -211,9 +269,18 @@ def build_stepwise_sweep_wave(
     if axis_l not in {"universe", "neutralization", "decay"}:
         raise ValueError(f"axis must be 'universe', 'neutralization', or 'decay', got {axis!r}")
 
-    reps = list(prototypes) if prototypes is not None else select_stage1_representatives(
-        storage, region=reg, delay=delay, dataset_id=dataset_id
-    )
+    if prototypes is not None:
+        reps = list(prototypes)
+    elif state_path and Path(state_path).is_file():
+        try:
+            saved_state = json.loads(Path(state_path).read_text(encoding="utf-8"))
+            reps = list(saved_state.get("prototypes") or [])
+        except Exception:
+            reps = []
+        if not reps:
+            reps = select_stage1_representatives(storage, region=reg, delay=delay, dataset_id=dataset_id)
+    else:
+        reps = select_stage1_representatives(storage, region=reg, delay=delay, dataset_id=dataset_id)
     if not reps:
         return {"batches": [], "summary": {"region": reg, "axis": axis_l, "prototypes": 0, "batches": 0}}
 
@@ -228,15 +295,19 @@ def build_stepwise_sweep_wave(
         sweep_vals = list(DEFAULT_DECAY_GRID)
 
     items: list[dict[str, Any]] = []
+    locked_reps: list[dict[str, Any]] = []
     for rep in reps:
+        locked = resolve_best_prior_settings(storage, rep, axis=axis_l)
+        rep_locked = {**rep, **locked}
+        locked_reps.append(rep_locked)
         expr = f"reverse({rep['expression']})" if rep.get("needs_reverse") and not str(rep["expression"]).startswith("reverse(") else str(rep["expression"])
         for val in sweep_vals:
             s_dict = {
                 "region": reg,
-                "universe": str(val).upper() if axis_l == "universe" else rep["universe"],
+                "universe": str(val).upper() if axis_l == "universe" else rep_locked["universe"],
                 "delay": int(rep["delay"]),
-                "neutralization": str(val).upper() if axis_l == "neutralization" else rep["neutralization"],
-                "decay": int(val) if axis_l == "decay" else int(rep["decay"]),
+                "neutralization": str(val).upper() if axis_l == "neutralization" else rep_locked["neutralization"],
+                "decay": int(val) if axis_l == "decay" else int(rep_locked["decay"]),
                 "truncation": float(rep["truncation"]),
                 "max_trade": str(rep.get("max_trade") or "OFF"),
                 "simulation_mode": sim_mode.upper(),
@@ -249,6 +320,14 @@ def build_stepwise_sweep_wave(
                     "settings": settings_from_dict(s_dict),
                 }
             )
+
+    if state_path:
+        sp = Path(state_path)
+        sp.parent.mkdir(parents=True, exist_ok=True)
+        sp.write_text(
+            json.dumps({"region": reg, "delay": int(delay), "axis": axis_l, "prototypes": locked_reps}, indent=2, ensure_ascii=False),
+            encoding="utf-8",
+        )
 
     batches = _pack_candidates_to_exact4(
         items, storage, cfg=full_cfg, sim_mode=sim_mode, rule_label=f"sweep_{axis_l}"
@@ -275,6 +354,7 @@ def build_sweep_wave_to_file(
     dataset_id: str | None = None,
     axis: str = "decay",
     sim_mode: str = "QUICK",
+    state_path: str | Path | None = None,
     cfg: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     res = build_stepwise_sweep_wave(
@@ -284,6 +364,7 @@ def build_sweep_wave_to_file(
         dataset_id=dataset_id,
         axis=axis,
         sim_mode=sim_mode,
+        state_path=state_path,
         cfg=cfg,
     )
     op = Path(out_path)
@@ -297,5 +378,6 @@ __all__ = [
     "DEFAULT_DECAY_GRID",
     "build_stepwise_sweep_wave",
     "build_sweep_wave_to_file",
+    "resolve_best_prior_settings",
     "select_stage1_representatives",
 ]

@@ -17,16 +17,22 @@ from typing import Any, Sequence
 
 from wqb_harness.core.config import load_settings
 from wqb_harness.core.expression_gate import check_expression
+from wqb_harness.core.gates import check_step1_funnel
 from wqb_harness.core.quota import QuotaGuard
 from wqb_harness.core.sim_slot_semaphore import SimSlotSemaphore
 from wqb_harness.pipelines.payout_common import (
     EXACT_BATCH_SIZE,
     batch_md5s,
+    load_carry_expressions,
     load_wave_batches,
+    make_batch,
     make_storage_and_adapter,
     normalize_margin_bps,
     record_results,
+    record_rule_outcome,
+    save_carry_expressions,
     settings_from_dict,
+    settings_signature,
 )
 
 logger = logging.getLogger("wqb_harness.wave_executor")
@@ -47,6 +53,44 @@ def _validate_max_sims(max_sims: int | None) -> int | None:
     if val <= 0 or val % EXACT_BATCH_SIZE != 0:
         raise ValueError(f"max_sims must be a positive multiple of {EXACT_BATCH_SIZE}, got {val}")
     return val
+
+
+def _merge_carry_batches(
+    batches: Sequence[dict[str, Any]],
+    carry_path: str | Path | None,
+) -> list[dict[str, Any]]:
+    """Combine carry-forward <4 leftovers with incoming batches sharing settings_signature."""
+    if not carry_path:
+        return list(batches)
+    carry_items = load_carry_expressions(carry_path)
+    if not carry_items:
+        return list(batches)
+
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for item in carry_items:
+        s = settings_from_dict(item.get("settings") or {})
+        grouped.setdefault(settings_signature(s), []).append(item)
+
+    extra_batches: list[dict[str, Any]] = []
+    remaining: list[dict[str, Any]] = []
+    for _sig, items in grouped.items():
+        n_full = (len(items) // EXACT_BATCH_SIZE) * EXACT_BATCH_SIZE
+        for i in range(0, n_full, EXACT_BATCH_SIZE):
+            chunk = items[i : i + EXACT_BATCH_SIZE]
+            s = settings_from_dict(chunk[0].get("settings") or {})
+            extra_batches.append(
+                make_batch(
+                    [str(it["expression"]) for it in chunk],
+                    s,
+                    str(chunk[0].get("dataset_id") or "carry"),
+                    rule=str(chunk[0].get("rule") or "carry_forward"),
+                    slot_type=str(chunk[0].get("slot_type") or "RA"),
+                )
+            )
+        remaining.extend(items[n_full:])
+
+    save_carry_expressions(carry_path, remaining)
+    return extra_batches + list(batches)
 
 
 def run_wave_batches(
@@ -70,16 +114,25 @@ def run_wave_batches(
     sem = SimSlotSemaphore(max_slots=int(global_slots)) if global_slots else None
     quota = QuotaGuard(storage, cfg) if not dry_run else None
 
+    effective_batches = _merge_carry_batches(batches, carry_path)
+
     sims_done = 0
     zero_fail = 0
     skipped_dups = 0
     gate_rejected = 0
+    step1_broken_cnt = 0
+    broken_seed_groups: set[str] = set()
     errors: list[str] = []
     t_start = time.time()
 
-    for idx, batch in enumerate(batches, 1):
+    for idx, batch in enumerate(effective_batches, 1):
         if max_sims is not None and sims_done + EXACT_BATCH_SIZE > max_sims:
             break
+        seed_group = str(batch.get("seed_group") or "")
+        if seed_group and seed_group in broken_seed_groups:
+            step1_broken_cnt += 1
+            continue
+
         exprs = list(batch.get("expressions") or [])
         if len(exprs) != EXACT_BATCH_SIZE:
             errors.append(f"batch #{idx}: expected {EXACT_BATCH_SIZE} expressions, got {len(exprs)}")
@@ -96,15 +149,19 @@ def run_wave_batches(
             )
         is_quick = str(getattr(settings, "simulation_mode", "FULL")).upper() == "QUICK"
         dataset_id = str(batch.get("dataset_id") or "deu_model_wave")
+        slot_type = str(batch.get("slot_type") or "RA").upper()
 
-        # Unified expression_gate last line of defense before submission
+        # Unified expression_gate last line of defense before submission (returns AST-repaired expressions)
         gate_ok = True
+        repaired_exprs: list[str] = []
         for expr in exprs:
             gr = check_expression(
                 expr,
                 storage=storage,
                 region=settings.region,
                 delay=int(settings.delay),
+                universe=settings.universe,
+                slot_type=batch.get("slot_type"),
                 cfg=cfg,
             )
             if not gr.ok:
@@ -112,10 +169,11 @@ def run_wave_batches(
                 gate_rejected += 1
                 errors.append(f"gate rejected ({dataset_id}): {'; '.join(gr.errors)}")
                 break
+            repaired_exprs.append(gr.repaired_expression or expr)
         if not gate_ok:
             continue
 
-        md5s = batch_md5s(batch, settings=settings)
+        md5s = batch_md5s({**batch, "expressions": repaired_exprs}, settings=settings)
         with storage._connect() as conn:
             if is_quick:
                 existing = conn.execute(
@@ -142,7 +200,7 @@ def run_wave_batches(
         token = sem.acquire(timeout_s=300.0) if sem is not None else None
         try:
             results = adapter.submit_multi_simulation(
-                exprs,
+                repaired_exprs,
                 settings,
                 fetch_pnl=True,
                 fetch_yearly_stats=True,
@@ -162,9 +220,38 @@ def run_wave_batches(
 
         src_ids = batch.get("source_alpha_ids") or []
         parent_id = str(src_ids[0]) if src_ids else None
+        per_item_pids = batch.get("parent_alpha_ids_per_item")
+        rule_name = batch.get("rule")
         counters = record_results(
-            storage, results, dataset_id=dataset_id, cfg=cfg, parent_alpha_id=parent_id
+            storage,
+            results,
+            dataset_id=dataset_id,
+            cfg=cfg,
+            parent_alpha_id=parent_id,
+            parent_alpha_ids_per_item=per_item_pids,
+            slot_type=slot_type,
+            rule_name=str(rule_name) if rule_name else None,
         )
+        if rule_name:
+            try:
+                sharpes = [float(r.sharpe) for r in results if getattr(r, "sharpe", None) is not None]
+                record_rule_outcome(
+                    region=settings.region,
+                    rule=str(rule_name),
+                    simulated=counters["recorded"],
+                    zero_fail=counters["zero_fail"],
+                    quick_candidates=counters["quick_candidates"],
+                    sharpes=sharpes,
+                    cfg=cfg,
+                )
+            except Exception:
+                pass
+
+        if str(batch.get("stage") or "").lower() == "step1" and seed_group:
+            if not check_step1_funnel(results, cfg):
+                broken_seed_groups.add(seed_group)
+                logger.info("[%s] Step-1 funnel circuit breaker tripped for seed_group=%s", slot_name, seed_group)
+
         sims_done += counters["recorded"]
         zero_fail += counters["zero_fail"]
         if counters["errors"]:
@@ -172,11 +259,12 @@ def run_wave_batches(
 
     return {
         "slot": slot_name,
-        "batches": len(batches),
+        "batches": len(effective_batches),
         "sims": sims_done,
         "zero_fail": zero_fail,
         "skipped_dups": skipped_dups,
         "gate_rejected": gate_rejected,
+        "step1_circuit_broken": step1_broken_cnt,
         "errors": errors,
         "elapsed_s": round(time.time() - t_start, 2),
     }
@@ -247,7 +335,8 @@ def run_waves_parallel(
                         "res = run_wave_batches(batches, dry_run=False, db_path=sys.argv[2] or None, "
                         "config=sys.argv[6] or None, "
                         "slot_name=sys.argv[3], global_slots=int(sys.argv[4]) if sys.argv[4] else None, "
-                        "sim_mode=sys.argv[7] or None); "
+                        "sim_mode=sys.argv[7] or None, "
+                        "carry_path=(sys.argv[8] if (sys.argv[3] == 'slot-1' and sys.argv[8]) else None)); "
                         "open(sys.argv[5], 'w', encoding='utf-8').write(json.dumps(res, ensure_ascii=False))"
                     ),
                     str(shard_file),
@@ -257,6 +346,7 @@ def run_waves_parallel(
                     str(out_file),
                     str(config) if isinstance(config, (str, Path)) else "",
                     str(sim_mode or ""),
+                    str(carry_path or ""),
                 ]
                 procs.append((slot_id, subprocess.Popen(cmd), out_file))
 

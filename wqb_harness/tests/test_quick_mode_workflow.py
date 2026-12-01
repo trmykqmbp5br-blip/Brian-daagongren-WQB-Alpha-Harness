@@ -120,7 +120,7 @@ def test_wave_executor_quick_unlimited_quota_and_full_in_place_upgrade(tmp_path:
     with st._connect() as conn:
         rows = conn.execute("SELECT alpha_id, status FROM alphas_record").fetchall()
     assert len(rows) == 4
-    assert all(r[1] == "PENDING_REVIEW" and str(r[0]).startswith("FULL_") for r in rows)
+    assert all(r[1] == "PROMISING" and str(r[0]).startswith("FULL_") for r in rows)
 
 
 def test_promote_quick_strict_vs_ppa_and_selfcorr_dedup(tmp_path: Path) -> None:

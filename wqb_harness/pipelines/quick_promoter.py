@@ -18,12 +18,19 @@ from typing import Any
 
 from wqb_harness.core.config import get_region_config, load_settings
 from wqb_harness.core.expression_gate import check_expression, gate_config_from_cfg
-from wqb_harness.core.local_corr import compute_local_self_corr_stats
+from wqb_harness.core.gates import is_dead_or_invalid_alpha
+from wqb_harness.core.local_corr import (
+    build_pnl_matrix,
+    compute_local_self_corr_stats,
+    multichannel_decay_prune,
+)
+from wqb_harness.core.models import SimResult
 from wqb_harness.core.storage import StorageManager
 from wqb_harness.pipelines.payout_common import (
     EXACT_BATCH_SIZE,
     make_batch,
     normalize_margin_bps,
+    save_carry_expressions,
     settings_from_dict,
     settings_signature,
 )
@@ -50,9 +57,10 @@ def promote_quick_candidates(
     delay: int = 1,
     allow_ppa: bool = False,
     max_batches: int = 20,
+    carry_path: str | Path | None = None,
     cfg: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Select, deduplicate, cluster, gate-check, and pack Quick candidates into FULL Exact-4 batches."""
+    """Select, dead-filter, multichannel-prune, deduplicate, gate-check, and pack Quick candidates."""
     full_cfg = cfg if cfg is not None else load_settings()
     reg = region.upper()
     dly = int(delay)
@@ -63,8 +71,6 @@ def promote_quick_candidates(
     min_fit = float(qcfg.get("promote_ppa_min_fitness", 0.70) if allow_ppa else qcfg.get("promote_ra_min_fitness", 1.00))
     min_margin = float(reg_cfg.get("margin_min_bps", 15.0))
     dedup_corr = float(qcfg.get("dedup_vs_existing_corr", 0.80))
-    cluster_corr = float(qcfg.get("cluster_corr_threshold", 0.85))
-    max_per_cluster = int(qcfg.get("max_per_cluster", 2))
     gate_cfg = gate_config_from_cfg(full_cfg)
 
     with storage._connect() as conn:
@@ -72,7 +78,8 @@ def promote_quick_candidates(
             """
             SELECT alpha_id, expression, dataset_id, universe, delay,
                    neutralization, decay, truncation, max_trade,
-                   sharpe, fitness, margin, fail_ra_count, pnl_json
+                   sharpe, fitness, margin, fail_ra_count, pnl_json,
+                   long_count, short_count
             FROM alphas_record
             WHERE region = ? AND delay = ?
               AND status IN ('QUICK_CANDIDATE', 'QUICK_SIMULATED')
@@ -102,14 +109,13 @@ def promote_quick_candidates(
         if p:
             existing_pnls[str(aid)] = p
 
-    filtered_out = {"ra_or_margin": 0, "existing_corr": 0, "cluster_cap": 0, "gate": 0}
-    cluster_reps: list[tuple[str, dict[str, float], int]] = []  # (rep_id, pnl, count)
-    kept: list[dict[str, Any]] = []
+    filtered_out = {"ra_or_margin": 0, "dead_alpha": 0, "existing_corr": 0, "multichannel_pruned": 0, "gate": 0}
+    pre_prune: list[tuple[dict[str, Any], SimResult]] = []
 
     for row in rows:
         (
             aid, expr, ds, univ, r_dly, neut, decay, trunc, max_tr,
-            sh, fit, mgn, fail_cnt, pnl_raw,
+            sh, fit, mgn, fail_cnt, pnl_raw, l_cnt, s_cnt,
         ) = row
         mgn_bps = normalize_margin_bps(mgn)
         if not allow_ppa:
@@ -118,35 +124,6 @@ def promote_quick_candidates(
                 continue
 
         pnl = _parse_pnl(pnl_raw)
-        if pnl and existing_pnls:
-            stats = compute_local_self_corr_stats(pnl, existing_pnls, pnl_is_cumulative=True)
-            if float(stats["max_corr"]) > dedup_corr:
-                filtered_out["existing_corr"] += 1
-                continue
-
-        if pnl and cluster_reps:
-            matched_idx: int | None = None
-            for idx, (rep_id, rep_pnl, _cnt) in enumerate(cluster_reps):
-                c_stats = compute_local_self_corr_stats(pnl, {rep_id: rep_pnl}, pnl_is_cumulative=True)
-                if float(c_stats["max_corr"]) > cluster_corr:
-                    matched_idx = idx
-                    break
-            if matched_idx is not None:
-                rep_id, rep_pnl, cnt = cluster_reps[matched_idx]
-                if cnt >= max_per_cluster:
-                    filtered_out["cluster_cap"] += 1
-                    continue
-                cluster_reps[matched_idx] = (rep_id, rep_pnl, cnt + 1)
-            else:
-                cluster_reps.append((str(aid), pnl, 1))
-        elif pnl:
-            cluster_reps.append((str(aid), pnl, 1))
-
-        gr = check_expression(str(expr), storage=storage, region=reg, delay=int(r_dly or dly), cfg=full_cfg, gate_cfg=gate_cfg)
-        if not gr.ok:
-            filtered_out["gate"] += 1
-            continue
-
         s = settings_from_dict(
             {
                 "region": reg,
@@ -160,24 +137,63 @@ def promote_quick_candidates(
                 "visualization": True,
             }
         )
-        kept.append(
-            {
-                "alpha_id": str(aid),
-                "expression": str(expr),
-                "dataset_id": str(ds or "quick_promoted"),
-                "settings": s,
-            }
+        sim_obj = SimResult(
+            alpha_id=str(aid),
+            expression=str(expr),
+            settings=s,
+            sharpe=float(sh or 0.0),
+            fitness=float(fit or 0.0),
+            margin_bps=mgn_bps,
+            long_count=int(l_cnt) if l_cnt is not None else None,
+            short_count=int(s_cnt) if s_cnt is not None else None,
+            pnl_series=pnl or None,
         )
+        is_dead, _ = is_dead_or_invalid_alpha(sim_obj, full_cfg)
+        if is_dead:
+            filtered_out["dead_alpha"] += 1
+            continue
+
+        if pnl and existing_pnls:
+            stats = compute_local_self_corr_stats(pnl, existing_pnls, pnl_is_cumulative=True)
+            if float(stats["max_corr"]) > dedup_corr:
+                filtered_out["existing_corr"] += 1
+                continue
+
+        gr = check_expression(
+            str(expr), storage=storage, region=reg, delay=int(r_dly or dly),
+            universe=str(univ or "TOP500"), cfg=full_cfg, gate_cfg=gate_cfg,
+        )
+        if not gr.ok:
+            filtered_out["gate"] += 1
+            continue
+
+        item = {
+            "alpha_id": str(aid),
+            "expression": gr.repaired_expression or str(expr),
+            "dataset_id": str(ds or "quick_promoted"),
+            "settings": s,
+        }
+        pre_prune.append((item, sim_obj))
+
+    # GM 3-channel (Sharpe/Fitness/Margin) decay pruning when >1 candidate has PnL
+    with_pnl = [sim for _, sim in pre_prune if sim.pnl_series]
+    if len(with_pnl) > 1:
+        pnl_mat = build_pnl_matrix(with_pnl, pnl_is_cumulative=True)
+        survivors = multichannel_decay_prune(with_pnl, pnl_mat, full_cfg, pnl_is_cumulative=False)
+        surv_ids = {s.alpha_id for s in survivors}
+        kept = [it for it, sim in pre_prune if (not sim.pnl_series or sim.alpha_id in surv_ids)]
+        filtered_out["multichannel_pruned"] = len(pre_prune) - len(kept)
+    else:
+        kept = [it for it, _ in pre_prune]
 
     by_sig: dict[str, list[dict[str, Any]]] = {}
     for item in kept:
         by_sig.setdefault(settings_signature(item["settings"]), []).append(item)
 
     batches: list[dict[str, Any]] = []
-    remainder = 0
+    remainder_items: list[dict[str, Any]] = []
     for _ssig, items in by_sig.items():
         n_full = (len(items) // EXACT_BATCH_SIZE) * EXACT_BATCH_SIZE
-        remainder += len(items) - n_full
         for i in range(0, n_full, EXACT_BATCH_SIZE):
             if len(batches) >= int(max_batches):
                 break
@@ -189,10 +205,24 @@ def promote_quick_candidates(
                     chunk[0]["dataset_id"],
                     rule="promote_quick_ppa" if allow_ppa else "promote_quick_ra",
                     source_alpha_ids=[c["alpha_id"] for c in chunk],
+                    parent_alpha_ids_per_item=[[c["alpha_id"]] for c in chunk],
                 )
             )
+        if n_full < len(items):
+            for c in items[n_full:]:
+                remainder_items.append(
+                    {
+                        "expression": c["expression"],
+                        "dataset_id": c["dataset_id"],
+                        "settings": c["settings"].model_dump(),
+                        "rule": "promote_quick_ppa" if allow_ppa else "promote_quick_ra",
+                    }
+                )
         if len(batches) >= int(max_batches):
             break
+
+    if carry_path and remainder_items:
+        save_carry_expressions(carry_path, remainder_items)
 
     return {
         "batches": batches,
@@ -204,7 +234,7 @@ def promote_quick_candidates(
             "kept_candidates": len(kept),
             "batches": len(batches),
             "total_sims": len(batches) * EXACT_BATCH_SIZE,
-            "remainder_dropped": remainder,
+            "remainder_dropped": len(remainder_items),
             "filtered_out": filtered_out,
         },
     }

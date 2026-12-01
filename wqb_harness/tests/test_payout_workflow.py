@@ -213,7 +213,7 @@ def test_run_wave_dry_run_multislot_and_pending_review(tmp_path: Path) -> None:
     st = StorageManager(db_path=db, config=CFG)
     with st._connect() as conn:
         statuses = [r[0] for r in conn.execute("SELECT status FROM alphas_record")]
-    assert statuses and set(statuses) == {"PENDING_REVIEW"}
+    assert statuses and set(statuses) == {"PROMISING"}
 
 
 # ---------------------------------------------------------------------------

@@ -1,0 +1,255 @@
+"""Session Handoff & 3+1 Slot Allocation Summary (read-only).
+
+Generates a compact structured summary (JSON + Markdown) of:
+- OS pool counts (total, regular, PPA) by region
+- 30-day S_A / S_P / S_H scores and ATOM_RECOVERY_PRIORITY flag
+- 3+1 slot recommendations (PPA, PURE_ATOM, PYRAMID_RA, SUPER_ALPHA)
+- Funnel status counts (QUICK_CANDIDATE, PROMISING, PENDING_REVIEW, APPROVED)
+- 2-batch ATOM escape datasets & ProdCorr crowded families
+- Active inflight batches
+"""
+from __future__ import annotations
+
+import json
+import sqlite3
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+from wqb_harness.core.config import load_settings
+from wqb_harness.core.quota import QuotaGuard
+from wqb_harness.core.storage import StorageManager
+from wqb_harness.pipelines.auto_evolve_payout import detect_atom_escape_datasets
+
+
+def _table_exists(conn: sqlite3.Connection, name: str) -> bool:
+    row = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name = ?",
+        (name,),
+    ).fetchone()
+    return row is not None
+
+
+def _compute_30d_metrics(storage: StorageManager, region: str) -> dict[str, float]:
+    """Compute 30-day S_A, S_P, S_H metrics from submitted/approved records."""
+    if hasattr(storage, "compute_30d_sa_sp_sh"):
+        try:
+            res = storage.compute_30d_sa_sp_sh(region=region)
+            if isinstance(res, dict):
+                return {
+                    "S_A": float(res.get("S_A", 0.0)),
+                    "S_P": float(res.get("S_P", 0.0)),
+                    "S_H": float(res.get("S_H", 0.0)),
+                }
+        except Exception:
+            pass
+
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat()
+    with storage._connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT slot_type, sharpe, status, created_at
+            FROM alphas_record
+            WHERE region = ? AND status IN ('APPROVED', 'SUBMITTED', 'ACTIVE')
+              AND created_at >= ?
+            """,
+            (region, cutoff),
+        ).fetchall()
+
+    total = len(rows)
+    if total == 0:
+        return {"S_A": 0.0, "S_P": 0.0, "S_H": 0.0}
+
+    atom_cnt = sum(1 for r in rows if str(r[0] or "").upper() in {"PURE_ATOM", "ATOM"})
+    pyr_cnt = sum(1 for r in rows if str(r[0] or "").upper() in {"PYRAMID_RA", "PYRAMID"})
+    high_cnt = sum(1 for r in rows if float(r[1] or 0.0) >= 2.0)
+    return {
+        "S_A": round(atom_cnt / total, 4),
+        "S_P": round(pyr_cnt / total, 4),
+        "S_H": round(high_cnt / total, 4),
+    }
+
+
+def _load_crowded_families(storage: StorageManager) -> list[str]:
+    path = Path(storage.db_path).parent / "prodcorr_crowded_families.json"
+    if not path.exists():
+        return []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, list):
+            return [str(x) for x in data]
+        if isinstance(data, dict):
+            return [str(x) for x in data.get("crowded_families", [])]
+    except Exception:
+        pass
+    return []
+
+
+def build_handoff_summary(
+    storage: StorageManager,
+    *,
+    region: str = "DEU",
+    delay: int = 1,
+    cfg: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Collect read-only handoff state across OS, funnel, slots, and inflight queues."""
+    full_cfg = cfg if cfg is not None else load_settings()
+    reg = region.upper()
+    dly = int(delay)
+    remaining_quota = QuotaGuard(storage, full_cfg).remaining_today()
+
+    funnel_keys = ("QUICK_CANDIDATE", "PROMISING", "PENDING_REVIEW", "APPROVED")
+    funnel_counts: dict[str, int] = {k: 0 for k in funnel_keys}
+    os_counts = {"total": 0, "ppa": 0, "regular": 0}
+    inflight_batches: list[dict[str, Any]] = []
+
+    with storage._connect() as conn:
+        for st_name in funnel_keys:
+            row = conn.execute(
+                "SELECT COUNT(*) FROM alphas_record WHERE region = ? AND delay = ? AND status = ?",
+                (reg, dly, st_name),
+            ).fetchone()
+            funnel_counts[st_name] = int(row[0] or 0) if row else 0
+
+        if _table_exists(conn, "os_alphas_pnl"):
+            os_rows = conn.execute(
+                "SELECT COALESCE(alpha_type, 'REGULAR') FROM os_alphas_pnl WHERE region = ?",
+                (reg,),
+            ).fetchall()
+            os_counts["total"] = len(os_rows)
+            os_counts["ppa"] = sum(1 for r in os_rows if str(r[0] or "").upper() in {"PPA", "POWERPOOL"})
+            os_counts["regular"] = os_counts["total"] - os_counts["ppa"]
+
+        if _table_exists(conn, "inflight_batches"):
+            b_rows = conn.execute(
+                """
+                SELECT batch_hash, location_url, status, created_at
+                FROM inflight_batches
+                WHERE status NOT IN ('DONE', 'COMPLETED', 'FAILED', 'CANCELLED')
+                ORDER BY created_at DESC
+                LIMIT 20
+                """
+            ).fetchall()
+            inflight_batches = [
+                {
+                    "batch_id": r[0],
+                    "location_url": r[1],
+                    "status": r[2],
+                    "created_at": r[3],
+                }
+                for r in b_rows
+            ]
+
+    scores_30d = _compute_30d_metrics(storage, reg)
+    atom_recovery_priority = scores_30d["S_A"] < 0.50
+
+    slot_recommendations = [
+        {
+            "slot": "PPA",
+            "priority": "NORMAL",
+            "constraint": "delay=1, ppa_calls<=8, fields<=3",
+            "os_ppa_count": os_counts["ppa"],
+        },
+        {
+            "slot": "PURE_ATOM",
+            "priority": "ATOM_RECOVERY_PRIORITY" if atom_recovery_priority else "NORMAL",
+            "constraint": "ops>8 or fields>3 on D1 (Lesson 61)",
+            "S_A": scores_30d["S_A"],
+        },
+        {
+            "slot": "PYRAMID_RA",
+            "priority": "NORMAL",
+            "constraint": "ops>8 or fields>3 on D1; multi-dataset pyramid",
+            "S_P": scores_30d["S_P"],
+        },
+        {
+            "slot": "SUPER_ALPHA",
+            "priority": "OPPORTUNISTIC",
+            "constraint": "combine orthogonal ACTIVE regular alphas",
+            "S_H": scores_30d["S_H"],
+        },
+    ]
+
+    atom_escape = detect_atom_escape_datasets(storage, region=reg, delay=dly)
+    crowded_families = _load_crowded_families(storage)
+
+    return {
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "region": reg,
+        "delay": dly,
+        "remaining_quota": int(remaining_quota),
+        "os_counts": os_counts,
+        "scores_30d": scores_30d,
+        "atom_recovery_priority": atom_recovery_priority,
+        "slot_recommendations": slot_recommendations,
+        "funnel_counts": funnel_counts,
+        "atom_escape_datasets": atom_escape,
+        "crowded_families": crowded_families,
+        "inflight_batches": inflight_batches,
+    }
+
+
+def format_handoff_md(summary: dict[str, Any]) -> str:
+    """Format handoff summary dict as concise Markdown."""
+    os_c = summary.get("os_counts", {})
+    sc = summary.get("scores_30d", {})
+    fc = summary.get("funnel_counts", {})
+    lines = [
+        f"# WQB Mining Handoff ({summary.get('region')}/D{summary.get('delay')})",
+        f"- Generated: `{summary.get('generated_at')}` | Remaining Quota: `{summary.get('remaining_quota')}`",
+        f"- OS Pool: total={os_c.get('total', 0)} (regular={os_c.get('regular', 0)}, ppa={os_c.get('ppa', 0)})",
+        f"- 30d Scores: S_A={sc.get('S_A', 0.0):.2f}, S_P={sc.get('S_P', 0.0):.2f}, S_H={sc.get('S_H', 0.0):.2f}"
+        + (" **[ATOM_RECOVERY_PRIORITY]**" if summary.get("atom_recovery_priority") else ""),
+        "",
+        "## Funnel Status",
+        f"- QUICK_CANDIDATE={fc.get('QUICK_CANDIDATE', 0)}, PROMISING={fc.get('PROMISING', 0)}, "
+        f"PENDING_REVIEW={fc.get('PENDING_REVIEW', 0)}, APPROVED={fc.get('APPROVED', 0)}",
+        "",
+        "## 3+1 Slot Recommendations",
+    ]
+    for rec in summary.get("slot_recommendations", []):
+        lines.append(f"- `{rec['slot']}` [{rec['priority']}]: {rec['constraint']}")
+
+    escape = summary.get("atom_escape_datasets", [])
+    lines.append("")
+    lines.append(f"## ATOM Escape Datasets ({len(escape)})")
+    if escape:
+        lines.append("- " + ", ".join(str(x) for x in escape))
+    else:
+        lines.append("- None")
+
+    crowded = summary.get("crowded_families", [])
+    lines.append("")
+    lines.append(f"## Crowded Families ({len(crowded)})")
+    if crowded:
+        lines.append("- " + ", ".join(str(x) for x in crowded[:15]))
+    else:
+        lines.append("- None")
+
+    inflight = summary.get("inflight_batches", [])
+    lines.append("")
+    lines.append(f"## Inflight Batches ({len(inflight)})")
+    if inflight:
+        for b in inflight:
+            lines.append(f"- `{b['batch_id']}` status={b['status']} url={b.get('location_url', '')}")
+    else:
+        lines.append("- None")
+
+    return "\n".join(lines) + "\n"
+
+
+def write_handoff(
+    storage: StorageManager,
+    *,
+    out_path: str | Path | None = None,
+    region: str = "DEU",
+    delay: int = 1,
+    cfg: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Build handoff summary and write Markdown to HANDOFF.md (or custom path)."""
+    summary = build_handoff_summary(storage, region=region, delay=delay, cfg=cfg)
+    target = Path(out_path) if out_path else (Path(storage.db_path).parent.parent / "HANDOFF.md")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(format_handoff_md(summary), encoding="utf-8")
+    summary["handoff_path"] = str(target)
+    return summary

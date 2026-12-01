@@ -355,4 +355,10 @@ def validate_settings(
     if not re.fullmatch(r"P\d+Y\d+M(?:\d+D)?", tp):
         raise OfficialSettingsError(f"testPeriod={tp!r} must match P<n>Y<n>M[<n>D]")
 
+    if "simulationMode" in normalized and normalized["simulationMode"] is not None:
+        sm = str(normalized["simulationMode"]).strip().upper()
+        if sm not in {"QUICK", "FULL"}:
+            raise OfficialSettingsError(f"simulationMode={sm!r} must be QUICK or FULL")
+        normalized["simulationMode"] = sm
+
     return normalized

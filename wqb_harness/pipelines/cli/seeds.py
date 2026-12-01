@@ -92,10 +92,21 @@ def handle_prepare_seeds(
     ]
     dry_flag = "--dry-run" if args.dry_run else ""
 
+    probe_freqs = {
+        str(p["field_id"]): str(p.get("update_frequency") or "")
+        for p in storage.get_field_probe_profiles(region=region_upper, dataset_id=dataset_id)
+        if p.get("field_id") and p.get("update_frequency")
+    }
+
     for idx, raw_batch in enumerate(batches, start=1):
         clean_fields = sanitize_fields_for_prompt(raw_batch)
         if not clean_fields:
             continue
+        if probe_freqs:
+            for item_f in clean_fields:
+                freq = probe_freqs.get(item_f["id"])
+                if freq:
+                    item_f["description"] = f"{item_f['description']} [FREQ:{freq}]"
         env = exchange.create_envelope(
             task_type="seed_generation",
             context={
@@ -245,6 +256,7 @@ def handle_ingest_seeds(
                 expression=scalar_expr,
                 hypothesis=item.hypothesis,
                 economic_mechanism=item.economic_mechanism,
+                negative_control=(item.negative_control or None),
                 fields=sorted(used_fields),
                 status="PENDING",
             )
