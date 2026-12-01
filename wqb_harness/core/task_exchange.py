@@ -24,7 +24,9 @@ T = TypeVar("T", bound=BaseModel)
 
 TaskType = Literal[
     "seed_generation",
+    "hypothesis_spec",
     "symptom_optimization",
+    "evolve_plan",
     "knowledge_distillation",
     "final_audit",
     "kb_forum_cleaning",
@@ -32,7 +34,9 @@ TaskType = Literal[
 
 _TASK_PREFIX_MAP: dict[str, str] = {
     "seed_generation": "seed",
+    "hypothesis_spec": "hyp",
     "symptom_optimization": "opt",
+    "evolve_plan": "evolve",
     "knowledge_distillation": "distill",
     "final_audit": "audit",
     "kb_forum_cleaning": "kb_clean",
@@ -40,7 +44,9 @@ _TASK_PREFIX_MAP: dict[str, str] = {
 
 _INGEST_CMD_MAP: dict[str, str] = {
     "seed_generation": "ingest-seeds",
+    "hypothesis_spec": "ingest-hypothesis",
     "symptom_optimization": "ingest-optimize",
+    "evolve_plan": "ingest-evolve",
     "knowledge_distillation": "ingest-distill",
     "final_audit": "ingest-audit",
     "kb_forum_cleaning": "kb-ingest-clean",
@@ -55,12 +61,34 @@ class TaskResultValidationError(ValueError):
         self.field_errors = field_errors or []
 
 
+def compute_envelope_sha256(
+    task_id: str,
+    task_type: str,
+    context: dict[str, Any],
+    payload: dict[str, Any],
+) -> str:
+    """Compute deterministic SHA-256 provenance digest for a TaskEnvelope."""
+    canonical = json.dumps(
+        {
+            "task_id": task_id,
+            "task_type": task_type,
+            "context": context,
+            "payload": payload,
+        },
+        sort_keys=True,
+        ensure_ascii=False,
+        default=str,
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
 class TaskEnvelope(BaseModel):
     """Self-contained zero-Key task package exchanged between Python harness and host AI."""
 
     task_id: str
     task_type: TaskType
     created_at: str
+    envelope_sha256: str = ""
     context: dict[str, Any] = Field(default_factory=dict)
     instructions: list[str] = Field(default_factory=list)
     payload: dict[str, Any] = Field(default_factory=dict)
@@ -146,13 +174,15 @@ class TaskExchange:
         response_model: type[BaseModel],
         task_id: str | None = None,
     ) -> TaskEnvelope:
-        """Build a ``TaskEnvelope`` with embedded JSON Schema and expected result path."""
+        """Build a ``TaskEnvelope`` with embedded JSON Schema, SHA-256 digest, and expected result path."""
         tid = task_id or generate_task_id(task_type, salt=json.dumps(context, sort_keys=True, default=str))
         result_path = self.tasks_dir / self._result_filename(task_type, tid)
+        env_sha = compute_envelope_sha256(tid, task_type, context, payload)
         return TaskEnvelope(
             task_id=tid,
             task_type=task_type,
             created_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            envelope_sha256=env_sha,
             context=context,
             instructions=instructions,
             payload=payload,
@@ -192,11 +222,28 @@ class TaskExchange:
                 return candidate
         return None
 
+    def verify_envelope_integrity(self, envelope: TaskEnvelope) -> None:
+        """Verify SHA-256 provenance digest when ``envelope_sha256`` is present."""
+        if not envelope.envelope_sha256:
+            return
+        expected = compute_envelope_sha256(
+            envelope.task_id,
+            envelope.task_type,
+            envelope.context,
+            envelope.payload,
+        )
+        if envelope.envelope_sha256 != expected:
+            raise TaskResultValidationError(
+                "TaskEnvelope integrity check failed: envelope_sha256 mismatch (stale or tampered task file)."
+            )
+
     def load_envelope(self, task_path: str | Path) -> TaskEnvelope:
-        """Load a previously written ``TaskEnvelope`` from disk."""
+        """Load and integrity-check a previously written ``TaskEnvelope`` from disk."""
         path = Path(task_path)
         raw = path.read_text(encoding="utf-8")
-        return TaskEnvelope.model_validate_json(raw)
+        env = TaskEnvelope.model_validate_json(raw)
+        self.verify_envelope_integrity(env)
+        return env
 
     def load_and_validate_result(
         self,
@@ -277,3 +324,32 @@ class TaskExchange:
         if not self.tasks_dir.exists():
             return []
         return sorted(self.tasks_dir.glob("*_task_*.json"))
+
+    def describe_waiting_state(self, task_paths: list[Path] | None = None) -> dict[str, Any]:
+        """Return structured WAITING_FOR_AI summary for pending TaskEnvelope files."""
+        paths = list(task_paths) if task_paths is not None else self.list_pending_tasks()
+        items: list[dict[str, Any]] = []
+        for p in paths:
+            try:
+                env = self.load_envelope(p)
+                ingest_cmd = _INGEST_CMD_MAP.get(env.task_type, "ingest")
+                items.append(
+                    {
+                        "task_id": env.task_id,
+                        "task_type": env.task_type,
+                        "envelope_sha256": env.envelope_sha256,
+                        "task_path": str(p),
+                        "expected_result_path": env.expected_result_path,
+                        "ingest_command": (
+                            f"python -m wqb_harness.pipelines.harness_cli {ingest_cmd} "
+                            f'--result "{env.expected_result_path}"'
+                        ),
+                    }
+                )
+            except Exception as exc:
+                items.append({"task_path": str(p), "error": str(exc)})
+        return {
+            "status": "WAITING_FOR_AI",
+            "pending_count": len(items),
+            "tasks": items,
+        }

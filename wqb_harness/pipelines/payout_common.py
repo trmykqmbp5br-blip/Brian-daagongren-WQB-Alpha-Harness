@@ -100,19 +100,47 @@ def settings_to_dict(settings: SimSettings) -> dict[str, Any]:
     }
 
 
+def compute_batch_seal(batch: dict[str, Any]) -> str:
+    """Compute deterministic SHA-256 seal for an Exact-4 wave batch."""
+    import hashlib
+    canonical = json.dumps(
+        {
+            "v": "WQB_SEAL_V1",
+            "dataset_id": str(batch.get("dataset_id") or ""),
+            "settings": settings_to_dict(settings_from_dict(batch.get("settings") or {})),
+            "expressions": list(batch.get("expressions") or []),
+            "producer": str(batch.get("producer") or "wqb_harness"),
+        },
+        sort_keys=True,
+        ensure_ascii=False,
+        default=str,
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def verify_batch_seal(batch: dict[str, Any]) -> bool:
+    """Return True iff batch carries a valid WQB_SEAL_V1 batch_seal."""
+    seal = batch.get("batch_seal")
+    if not seal:
+        return False
+    return str(seal) == compute_batch_seal(batch)
+
+
 def make_batch(
     expressions: Sequence[str],
     settings: SimSettings,
     dataset_id: str,
     **extra: Any,
 ) -> dict[str, Any]:
-    """Create one wave batch dict (caller must supply exactly 4 expressions)."""
+    """Create one sealed wave batch dict (caller must supply exactly 4 expressions)."""
     batch: dict[str, Any] = {
         "dataset_id": dataset_id,
         "settings": settings_to_dict(settings),
         "expressions": list(expressions),
     }
     batch.update(extra)
+    batch.setdefault("producer", str(extra.get("rule") or "wqb_harness"))
+    batch["batch_seal"] = compute_batch_seal(batch)
     return batch
 
 
@@ -140,22 +168,40 @@ def pack_exact_batches(
     return batches, remainder
 
 
-def load_wave_batches(paths: Sequence[str | Path]) -> list[dict[str, Any]]:
-    """Load and validate wave JSON files (a JSON list of Exact-4 batches)."""
+def load_wave_batches(
+    paths: Sequence[str | Path],
+    *,
+    require_seal: bool = False,
+) -> list[dict[str, Any]]:
+    """Load and validate wave JSON files (list of Exact-4 batches or ``{"batches": [...]}``)."""
     batches: list[dict[str, Any]] = []
     for raw_path in paths:
         path = Path(raw_path)
         data = json.loads(path.read_text(encoding="utf-8"))
+        wave_meta: dict[str, Any] = {}
         if isinstance(data, dict):
-            data = [data]
+            if isinstance(data.get("batches"), list):
+                wave_meta = dict(data.get("wave_meta") or {})
+                data = data["batches"]
+            else:
+                data = [data]
         if not isinstance(data, list):
             raise ValueError(f"Wave file must contain a JSON list of batches: {path}")
         for idx, batch in enumerate(data, 1):
+            if wave_meta:
+                for mk in ("envelope_id", "envelope_sha256"):
+                    if wave_meta.get(mk):
+                        batch.setdefault(mk, wave_meta[mk])
             exprs = batch.get("expressions")
             if not isinstance(exprs, list) or len(exprs) != EXACT_BATCH_SIZE:
                 raise ValueError(
                     f"{path} batch #{idx}: expected exactly {EXACT_BATCH_SIZE} "
                     f"expressions, got {len(exprs) if isinstance(exprs, list) else 'N/A'}"
+                )
+            if require_seal and not verify_batch_seal(batch):
+                raise ValueError(
+                    f"{path} batch #{idx}: unsealed or tampered wave batch rejected. "
+                    "Generate waves via wqb_harness prepare/ingest/compile commands rather than hand-writing wave JSON."
                 )
             batches.append(batch)
     return batches
@@ -437,6 +483,7 @@ def record_results(
     cfg: dict[str, Any] | None = None,
     parent_alpha_id: str | None = None,
     parent_alpha_ids_per_item: Sequence[Sequence[str]] | None = None,
+    optimization_meta_per_item: Sequence[dict[str, Any] | None] | None = None,
     slot_type: str = "RA",
     rule_name: str | None = None,
 ) -> dict[str, int]:
@@ -522,6 +569,71 @@ def record_results(
                 score_and_store(storage, baseline_cache[reg_key], res, res.expression)
             except Exception as exc:
                 logger.debug("[record_results] portfolio_score skipped for %s: %s", res.alpha_id, exc)
+
+        if not is_quick and res.alpha_id and optimization_meta_per_item and idx < len(optimization_meta_per_item):
+            om = optimization_meta_per_item[idx]
+            if isinstance(om, dict) and om.get("parent_alpha_id") and om.get("tactic_signature"):
+                try:
+                    from wqb_harness.core.kb_store import KBStore
+                    from wqb_harness.core.task_exchange import TaskExchange
+                    from wqb_harness.pipelines.delta_distiller import DeltaDistillerPipeline, evaluate_delta_gate
+
+                    p_aid = str(om["parent_alpha_id"])
+                    p_row = storage.get_alpha_by_id(p_aid) or {}
+                    p_sh = p_row.get("sharpe")
+                    p_mgn = normalize_margin_bps(p_row.get("margin")) if p_row.get("margin") is not None else None
+                    p_ra = p_row.get("fail_ra_count")
+                    p_sc = p_row.get("self_corr")
+                    c_mgn = normalize_margin_bps(getattr(res, "margin_bps", None))
+                    c_sc = (storage.get_alpha_by_id(str(res.alpha_id)) or {}).get("self_corr")
+                    run_rec = {
+                        "region": res.settings.region.upper(),
+                        "category": str(om.get("category") or dataset_id),
+                        "dataset_id": dataset_id,
+                        "parent_alpha_id": p_aid,
+                        "child_alpha_id": str(res.alpha_id),
+                        "symptom_code": str(om.get("symptom_code") or "WEAK_SHARPE_WITH_POTENTIAL"),
+                        "tactic_signature": str(om["tactic_signature"]),
+                        "parent_sharpe": p_sh,
+                        "child_sharpe": res.sharpe,
+                        "parent_margin_bps": p_mgn,
+                        "child_margin_bps": c_mgn,
+                        "parent_fail_ra_count": p_ra,
+                        "child_fail_ra_count": fail_cnt,
+                        "parent_self_corr": p_sc,
+                        "child_self_corr": c_sc,
+                    }
+                    passed_dg, _dg_reason = evaluate_delta_gate(run_rec, full_cfg)
+                    storage.record_optimization_run(
+                        task_id=str(om.get("task_id") or f"evolve_{dataset_id}"),
+                        region=run_rec["region"],
+                        category=run_rec["category"],
+                        dataset_id=dataset_id,
+                        parent_alpha_id=p_aid,
+                        symptom_code=run_rec["symptom_code"],
+                        slot_index=int(om.get("slot_index") or (idx + 1)),
+                        slot_type=str(om.get("slot_type") or "convergent"),
+                        prescription_id=om.get("prescription_id"),
+                        tactic_signature=run_rec["tactic_signature"],
+                        child_expression=res.expression,
+                        child_alpha_id=str(res.alpha_id),
+                        parent_sharpe=p_sh,
+                        child_sharpe=res.sharpe,
+                        parent_margin_bps=p_mgn,
+                        child_margin_bps=c_mgn,
+                        parent_fail_ra_count=p_ra,
+                        child_fail_ra_count=fail_cnt,
+                        parent_self_corr=p_sc,
+                        child_self_corr=c_sc,
+                        delta_gate_passed=passed_dg,
+                        distilled=False,
+                    )
+                    distiller = DeltaDistillerPipeline(
+                        storage, KBStore(config=full_cfg), TaskExchange(config=full_cfg), config=full_cfg,
+                    )
+                    distiller.evaluate_and_track_streak(run_rec)
+                except Exception as exc:
+                    logger.warning("[record_results] optimization_runs/DeltaDistiller telemetry warning: %s", exc)
 
         counters["recorded"] += 1
         if not is_quick and not is_dead and fail_cnt == 0:

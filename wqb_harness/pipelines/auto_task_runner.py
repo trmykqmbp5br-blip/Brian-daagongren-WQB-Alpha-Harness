@@ -31,15 +31,198 @@ class AutoSolveError(RuntimeError):
 
 
 def _resolve_model_map() -> dict[str, type[BaseModel]]:
+    from wqb_harness.pipelines.auto_evolve_payout import EvolvePlanResponse
     from wqb_harness.pipelines.delta_distiller import DistillationBatchResponse
+    from wqb_harness.pipelines.hypothesis_compiler import HypothesisSpecResponse
     from wqb_harness.pipelines.symptom_optimizer import OptimizationBatchResponse
 
     return {
         "seed_generation": BareSignalBatchResponse,
+        "hypothesis_spec": HypothesisSpecResponse,
         "final_audit": FinalAuditBatchResponse,
         "symptom_optimization": OptimizationBatchResponse,
+        "evolve_plan": EvolvePlanResponse,
         "knowledge_distillation": DistillationBatchResponse,
     }
+
+
+def _system_prompt_for(task_type: str) -> str:
+    if task_type == "seed_generation":
+        return (
+            "You are a WorldQuant BRAIN quantitative researcher (GM Stage-0). "
+            "Design pure, simple 1-2 field bare economic signals using ONLY allowed_basic_operators and provided fields. "
+            "Always provide an economic hypothesis and falsifiable negative_control."
+        )
+    if task_type == "hypothesis_spec":
+        return (
+            "You are an AEGIS/AlphaForge Stage-1 Hypothesis Architect embedded in wqb_harness. "
+            "Ground your Spec in context.kb_pyramid, obey Lesson 61 slot constraints, cite KB prescriptions, "
+            "and declare a concrete falsification_rule."
+        )
+    if task_type in {"symptom_optimization", "evolve_plan"}:
+        return (
+            "You are a KB-governed Alpha Optimization Specialist. "
+            "Enforce 3 convergent slots (citing allowed prescription_id) + 1 exploration slot (prescription_id=null), "
+            "never use blocked_tactic_signatures, and strip crowded exposure on PROD_CORRELATION."
+        )
+    if task_type == "final_audit":
+        return (
+            "You are a skeptical WorldQuant BRAIN Final Auditor. "
+            "Conduct a two-sided economic debate with >=2 concrete counter_arguments_and_risks, "
+            "and write a concise 3-part platform_description: "
+            "'Idea: ...; Rationale for data used: ...; Rationale for operators used: ...'."
+        )
+    if task_type == "knowledge_distillation":
+        return (
+            "You are an AEGIS Knowledge Distiller. Distill verified Delta-Gate breakthroughs into reusable "
+            "{x} operator_pattern prescriptions with quantified before/after evidence and clear boundaries."
+        )
+    return "You are a precise WQ BRAIN research assistant."
+
+
+def build_dry_run_mock_handler(exchange: TaskExchange) -> Any:
+    """Deterministic offline handler for ``solve-task --dry-run`` using envelope payload."""
+
+    def _handle(_profile: str, _sys: str, user_prompt: str, response_model: type[BaseModel]) -> BaseModel:
+        payload: dict[str, Any] = {}
+        marker = "\n\nPayload:\n"
+        if marker in user_prompt:
+            rest = user_prompt.split(marker, 1)[1]
+            raw_json = rest.split("\n\nOutput schema", 1)[0].strip()
+            try:
+                payload = json.loads(raw_json)
+            except Exception:
+                payload = {}
+
+        env_sha = ""
+        ctx_marker = "\n\nContext:\n"
+        if ctx_marker in user_prompt and marker in user_prompt:
+            ctx_raw = user_prompt.split(ctx_marker, 1)[1].split(marker, 1)[0].strip()
+            try:
+                ctx_obj = json.loads(ctx_raw)
+                env_sha = str(ctx_obj.get("envelope_sha256") or "")
+            except Exception:
+                pass
+
+        name = response_model.__name__
+        if name == "BareSignalBatchResponse":
+            fids = [str(f.get("id")) for f in (payload.get("fields") or []) if f.get("id")]
+            f0 = fids[0] if fids else "f1"
+            f1 = fids[1] if len(fids) > 1 else f0
+            return response_model.model_validate({
+                "signals": [
+                    {
+                        "expression": f"ts_rank({f0}, 20)",
+                        "hypothesis": f"Mean reversion in {f0}",
+                        "economic_mechanism": "Short-term dislocation unwind",
+                        "fields": [f0],
+                        "negative_control": "Fails if shuffled",
+                    },
+                    {
+                        "expression": f"divide({f0}, add(abs({f1}), 1.0))",
+                        "hypothesis": f"Normalized {f0} vs {f1}",
+                        "economic_mechanism": "Scale-adjusted fundamental ratio",
+                        "fields": [f0, f1] if f1 != f0 else [f0],
+                        "negative_control": "Fails under random sign",
+                    },
+                ]
+            })
+        if name == "HypothesisSpecResponse":
+            fids = [str(f.get("id")) for f in (payload.get("fields") or []) if f.get("id")]
+            while len(fids) < 2 and fids:
+                fids.append(fids[0])
+            p1 = fids[:2] or ["f1", "f2"]
+            p2 = fids[2:4] or p1
+            return response_model.model_validate({
+                "envelope_sha256": env_sha,
+                "spec_name": f"mock_{payload.get('dataset_id', 'ds')}",
+                "slot_type": "PURE_ATOM",
+                "economic_thesis": "Relative value and momentum dislocation across clean dataset signals.",
+                "falsification_rule": "Reject if Quick Sharpe < 1.25 or negative control outperforms.",
+                "kb_citations": ["DT-WQR-001"],
+                "rationale": "Grounded in Pyramid KB Level 1-4 rules using normalized ts_rank and zscore.",
+                "pillars": {"p1": p1, "p2": p2},
+                "custom_templates": [
+                    "add(ts_zscore(ts_rank(group_neutralize(ts_delta({field}, 5), sector), 20), 60), winsorize(ts_rank(ts_decay_linear(ts_mean(abs({field}), 10), 5), 20), std=3))"
+                ],
+                "grid": {"decay": [6], "neutralization": ["INDUSTRY"], "truncation": [0.03]},
+            })
+        if name == "OptimizationBatchResponse":
+            prescs = payload.get("prescriptions") or []
+            pid = str(prescs[0].get("prescription_id") or "DT-WQR-001") if prescs else "DT-WQR-001"
+            tsig = str(prescs[0].get("tactic_signature") or "wqr_ts_rank_126_group_rank_subind") if prescs else "wqr_mock"
+            p_expr = str((payload.get("parent_alpha") or {}).get("expression") or "rank(f1)")
+            return response_model.model_validate({
+                "slots": [
+                    {"slot_index": 1, "slot_type": "convergent", "prescription_id": pid, "tactic_signature": tsig, "expression": f"quantile({p_expr}, driver='gaussian')", "rationale": "Apply Gaussian quantile compression per prescription."},
+                    {"slot_index": 2, "slot_type": "convergent", "prescription_id": pid, "tactic_signature": tsig, "expression": f"winsorize({p_expr}, std=3)", "rationale": "Suppress tail concentration per prescription."},
+                    {"slot_index": 3, "slot_type": "convergent", "prescription_id": pid, "tactic_signature": tsig, "expression": f"hump({p_expr}, hump=0.01)", "rationale": "Reduce turnover drag per prescription."},
+                    {"slot_index": 4, "slot_type": "exploration", "prescription_id": None, "tactic_signature": "explore_cauchy", "expression": f"quantile({p_expr}, driver='cauchy')", "rationale": "Exploratory Cauchy tail compression."},
+                ]
+            })
+        if name == "EvolvePlanResponse":
+            pair_decs = [
+                {"pair_id": str(p["pair_id"]), "approved": True, "rationale": "Orthogonal economic pair."}
+                for p in (payload.get("rule_b_candidates") or [])
+            ]
+            parent_prescs = []
+            for m in (payload.get("mothers") or []):
+                prescs = m.get("prescriptions") or []
+                pid = str(prescs[0].get("prescription_id") or "DT-WQR-013") if prescs else "DT-WQR-013"
+                tsig = str(prescs[0].get("tactic_signature") or "wqr_prodcorr_vector_neut_ortho") if prescs else "wqr_mock"
+                expr = str(m.get("expression") or "rank(f1)")
+                parent_prescs.append({
+                    "parent_alpha_id": str(m["alpha_id"]),
+                    "slots": [
+                        {"slot_index": 1, "slot_type": "convergent", "prescription_id": pid, "tactic_signature": tsig, "expression": f"quantile({expr}, driver='gaussian')", "rationale": "Apply KB Gaussian orthogonalization."},
+                        {"slot_index": 2, "slot_type": "convergent", "prescription_id": pid, "tactic_signature": tsig, "expression": f"winsorize({expr}, std=3)", "rationale": "Apply KB tail winsorization."},
+                        {"slot_index": 3, "slot_type": "convergent", "prescription_id": pid, "tactic_signature": tsig, "expression": f"hump({expr}, hump=0.01)", "rationale": "Apply KB turnover hump."},
+                        {"slot_index": 4, "slot_type": "exploration", "prescription_id": None, "tactic_signature": "explore_cauchy", "expression": f"quantile({expr}, driver='cauchy')", "rationale": "Explore Cauchy transform."},
+                    ],
+                })
+            return response_model.model_validate({
+                "envelope_sha256": env_sha,
+                "pair_decisions": pair_decs,
+                "parent_prescriptions": parent_prescs,
+            })
+        if name == "FinalAuditBatchResponse":
+            cands = payload.get("candidates") or []
+            return response_model.model_validate({
+                "reviews": [
+                    {
+                        "alpha_id": str(c["alpha_id"]),
+                        "review": {
+                            "economic_explanation": "Captures cross-sectional mispricing with controlled risk.",
+                            "high_value_meaning": "High values indicate attractive risk-adjusted quality.",
+                            "long_short_rationale": "Long top quantile, short bottom quantile within peer group.",
+                            "counter_arguments_and_risks": ["Macro regime shift risk", "Crowding compression risk"],
+                            "verdict": "RECOMMEND",
+                            "platform_description": "Idea: cross-sectional mispricing; Rationale for data used: clean dataset signal; Rationale for operators used: rank and winsorize.",
+                        },
+                    }
+                    for c in cands
+                ]
+            })
+        if name == "DistillationBatchResponse":
+            bths = payload.get("breakthroughs") or []
+            return response_model.model_validate({
+                "entries": [
+                    {
+                        "run_id": int(b["run_id"]),
+                        "title": f"Verified {b.get('symptom_code', 'OPT')} Prescription",
+                        "symptom": str(b.get("symptom_code") or "WEAK_SHARPE_WITH_POTENTIAL"),
+                        "tactic_signature": str(b.get("tactic_signature") or "distilled_tactic"),
+                        "operator_pattern": "quantile({x}, driver='gaussian')",
+                        "evidence": "Verified positive Delta-Gate breakthrough.",
+                        "boundary": "Apply to non-dead signals in target region.",
+                        "target_scope": "region_category",
+                    }
+                    for b in bths
+                ]
+            })
+        raise AutoSolveError(f"No dry-run mock template for {name}")
+
+    return _handle
 
 
 class AutoTaskRunner:
@@ -50,7 +233,7 @@ class AutoTaskRunner:
 
     @staticmethod
     def _profile_for(task_type: str) -> str:
-        if task_type == "seed_generation":
+        if task_type in {"seed_generation", "hypothesis_spec"}:
             return "bare_signal_instant"
         return "review_reasoning"
 
@@ -66,7 +249,7 @@ class AutoTaskRunner:
             raise AutoSolveError("Unsupported task type for auto solve: " + task_type)
 
         profile = self._profile_for(task_type)
-        sys_prompt = "You are a precise WQ BRAIN research assistant."
+        sys_prompt = _system_prompt_for(task_type)
         payload_data = dict(getattr(envelope, "payload", None) or {})
 
         if task_type == "seed_generation" and payload_data.get("fields"):
@@ -80,7 +263,8 @@ class AutoTaskRunner:
             )
         else:
             instructions = "\n".join(str(x) for x in envelope.instructions)
-            context_text = json.dumps(envelope.context, ensure_ascii=False, default=str)
+            ctx_with_sha = {**envelope.context, "envelope_sha256": envelope.envelope_sha256}
+            context_text = json.dumps(ctx_with_sha, ensure_ascii=False, default=str)
             payload_text = json.dumps(payload_data, ensure_ascii=False, default=str)
             schema_text = json.dumps(envelope.output_schema, ensure_ascii=False)
             user_prompt = (

@@ -229,6 +229,7 @@ def run_wave_batches(
             cfg=cfg,
             parent_alpha_id=parent_id,
             parent_alpha_ids_per_item=per_item_pids,
+            optimization_meta_per_item=batch.get("optimization_meta_per_item"),
             slot_type=slot_type,
             rule_name=str(rule_name) if rule_name else None,
         )
@@ -281,10 +282,11 @@ def run_waves_parallel(
     global_slots: int | None = None,
     carry_path: str | Path | None = None,
     sim_mode: str | None = None,
+    require_seal: bool = False,
 ) -> dict[str, Any]:
     """Load wave JSON file(s) and execute across 1..N worker slots."""
     _validate_max_sims(max_sims)
-    batches = load_wave_batches(wave_paths)
+    batches = load_wave_batches(wave_paths, require_seal=require_seal)
     if max_sims is not None:
         max_batches = max_sims // EXACT_BATCH_SIZE
         batches = batches[:max_batches]

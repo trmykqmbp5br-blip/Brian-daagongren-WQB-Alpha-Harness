@@ -98,6 +98,18 @@ def handle_prepare_seeds(
         if p.get("field_id") and p.get("update_frequency")
     }
 
+    from wqb_harness.pipelines.handoff import build_handoff_summary
+    kb = KBStore(config=cfg, kb_dir=getattr(args, "kb_dir", None))
+    handoff_summary = build_handoff_summary(storage, region=region_upper, delay=int(args.delay), cfg=cfg)
+    active_slot = "PURE_ATOM" if handoff_summary.get("atom_recovery_priority") else "RA"
+    kb_pyramid = kb.build_pyramid_context(
+        region=region_upper,
+        delay=int(args.delay),
+        category=category,
+        slot_type=active_slot,
+        query_hint=dataset_id,
+    )
+
     for idx, raw_batch in enumerate(batches, start=1):
         clean_fields = sanitize_fields_for_prompt(raw_batch)
         if not clean_fields:
@@ -117,6 +129,9 @@ def handle_prepare_seeds(
                 "category": category,
                 "batch_index": idx,
                 "total_batches": len(batches),
+                "slot_type": active_slot,
+                "slot_recommendation": handoff_summary.get("slot_recommendations", []),
+                "kb_pyramid": kb_pyramid,
             },
             instructions=instructions,
             payload={

@@ -99,6 +99,27 @@ def build_handlers(
         if hasattr(adapter, "attach_storage"):
             adapter.attach_storage(st)
         if llm is None:
+            if str(cfg.get("harness", {}).get("mode", "")).lower() == "host_harness":
+                import argparse as _ap
+                from wqb_harness.core.task_exchange import TaskExchange
+                from wqb_harness.pipelines.cli.seeds import handle_prepare_seeds
+
+                exchange = TaskExchange(config=cfg)
+                ns = _ap.Namespace(
+                    region=reg, delay=dly, universe=univ, dataset=ds,
+                    category=str(payload.get("category") or ds),
+                    max_field_batches=int(payload.get("max_field_batches", 1)),
+                    dry_run=dry_run, db_path=str(st.db_path), kb_dir=str(kb_dir) if kb_dir else None,
+                    allow_interactive_persona=False,
+                )
+                tasks = handle_prepare_seeds(ns, cfg, exchange)
+                return {
+                    "seed_gen": "WAITING_FOR_AI",
+                    "status": "WAITING_FOR_AI",
+                    "region": reg,
+                    "dataset": ds,
+                    "task_paths": [str(t) for t in tasks],
+                }
             return {"seed_gen": "deferred", "reason": "no_llm", "region": reg, "dataset": ds}
         from wqb_harness.pipelines.seed_generator import SeedGeneratorPipeline
 
@@ -173,8 +194,10 @@ def build_handlers(
         )
 
     def _symptom_optimize(payload: dict[str, Any]) -> dict[str, Any]:
-        from wqb_harness.core.file_exchange import FileExchange
         from wqb_harness.core.kb_store import KBStore
+        from wqb_harness.core.task_exchange import TaskExchange
+        from wqb_harness.pipelines.auto_task_runner import AutoTaskRunner
+        from wqb_harness.pipelines.enhancer import SimBudgetTracker
         from wqb_harness.pipelines.symptom_optimizer import SymptomOptimizerPipeline
 
         adapter = adapter_factory()
@@ -184,21 +207,33 @@ def build_handlers(
         reg = str(payload.get("region", "DEU")).upper()
         ds = str(payload.get("dataset", "model109"))
         kb = KBStore(config=cfg, kb_dir=kb_dir)
-        exchange = FileExchange(config=cfg)
+        exchange = TaskExchange(config=cfg)
         opt = SymptomOptimizerPipeline(adapter, st, kb, exchange, config=cfg)
-        out_path = opt.prepare_optimize(
+        task_path = opt.prepare_optimize(
             region=reg,
             dataset_id=ds,
             category=str(payload.get("category", "")),
             alpha_id=payload.get("alpha_id"),
             dry_run=dry_run,
         )
-        return {
-            "symptom_optimize": "prepared" if out_path else "no_candidates",
-            "region": reg,
-            "dataset": ds,
-            "prompt_path": str(out_path) if out_path else None,
-        }
+        if task_path is None:
+            return {"symptom_optimize": "no_candidates", "region": reg, "dataset": ds}
+        llm = llm_factory()
+        if llm is None:
+            return {
+                "symptom_optimize": "WAITING_FOR_AI",
+                "status": "WAITING_FOR_AI",
+                "region": reg,
+                "dataset": ds,
+                "task_path": str(task_path),
+            }
+        runner = AutoTaskRunner(exchange, llm, cfg)
+        res_path = runner.solve(task_path)
+        budget = SimBudgetTracker(int(payload.get("max_sims", 4)))
+        summary = opt.ingest_optimize(
+            result_path=res_path, budget=budget, task_path=task_path, dry_run=dry_run,
+        )
+        return summary.model_dump()
 
     def _final_audit(payload: dict[str, Any]) -> dict[str, Any]:
         from wqb_harness.pipelines.enhancer import SimBudgetTracker
@@ -213,6 +248,25 @@ def build_handlers(
             adapter.attach_storage(st)
         reg = str(payload.get("region", "DEU")).upper()
         ds = str(payload.get("dataset", "model109"))
+        if llm is None and str(cfg.get("harness", {}).get("mode", "")).lower() == "host_harness":
+            import argparse as _ap
+            from wqb_harness.core.task_exchange import TaskExchange
+            from wqb_harness.pipelines.cli.audit import handle_prepare_audit
+
+            exchange = TaskExchange(config=cfg)
+            ns = _ap.Namespace(
+                region=reg, dataset=ds, max_sims=int(payload.get("max_sims", 8)),
+                skip_prod_corr=bool(payload.get("skip_prod_corr", False)),
+                dry_run=dry_run, db_path=str(st.db_path), allow_interactive_persona=False,
+            )
+            task_path = handle_prepare_audit(ns, cfg, exchange)
+            return {
+                "final_audit": "WAITING_FOR_AI" if task_path else "no_candidates",
+                "status": "WAITING_FOR_AI" if task_path else "no_candidates",
+                "region": reg,
+                "dataset": ds,
+                "task_path": str(task_path) if task_path else None,
+            }
         budget = SimBudgetTracker(max_sims=int(payload.get("max_sims", 8)))
         rep = FinalAuditorPipeline(adapter, st, llm, config=cfg).run(
             reg,

@@ -33,6 +33,7 @@ _SYMPTOM_PRIORITY: list[str] = [
     "LOW_2Y_SHARPE",
     "HIGH_TURNOVER",
     "CONCENTRATED_WEIGHT",
+    "PROD_CORRELATION",
     "SELF_CORRELATION",
     "LOW_MARGIN",
     "LOW_FITNESS",
@@ -132,6 +133,10 @@ def diagnose_alpha_symptoms(
     for name in failed_names:
         if name in supported:
             detected.add(name)
+
+    prod_corr_val = alpha_row.get("prod_corr")
+    if prod_corr_val is not None and float(prod_corr_val) >= 0.65 and "PROD_CORRELATION" in supported:
+        detected.add("PROD_CORRELATION")
 
     margin_val = alpha_row.get("margin")
     margin_min = float(region_cfg.get("margin_min_bps", 10.0))
@@ -288,16 +293,27 @@ class SymptomOptimizerPipeline:
         reg_upper = region.upper()
         cat_clean = category or dataset_id
         region_cfg = get_region_config(self.cfg, reg_upper)
-        atom_lock = (
-            bool(atom_single_dataset_lock)
-            if atom_single_dataset_lock is not None
-            else bool(self.cfg.get("anti_overfit_and_dedup", {}).get("atom_single_dataset_lock", True))
-        )
 
         parent_row = self._select_parent_alpha(reg_upper, dataset_id, alpha_id=alpha_id)
         if parent_row is None:
             logger.info("[SymptomOpt] No eligible parent alpha found for %s/%s.", reg_upper, dataset_id)
             return None
+
+        atom_escape = False
+        try:
+            from wqb_harness.pipelines.auto_evolve_payout import detect_atom_escape_datasets
+            atom_escape = dataset_id in detect_atom_escape_datasets(
+                self.storage, region=reg_upper, delay=int(parent_row.get("delay", 1)),
+            )
+        except Exception:
+            atom_escape = False
+
+        if atom_single_dataset_lock is not None:
+            atom_lock = bool(atom_single_dataset_lock)
+        elif atom_escape:
+            atom_lock = False
+        else:
+            atom_lock = bool(self.cfg.get("anti_overfit_and_dedup", {}).get("atom_single_dataset_lock", True))
 
         parent_aid = str(parent_row["alpha_id"])
         symptoms = diagnose_alpha_symptoms(parent_row, region_cfg, self.cfg)
@@ -325,6 +341,64 @@ class SymptomOptimizerPipeline:
             dataset_id,
             limit=15,
         )
+        if not atom_lock:
+            try:
+                with self.storage._connect() as conn:
+                    other_rows = conn.execute(
+                        """
+                        SELECT field_id, description FROM datafields_cache
+                        WHERE region = ? AND delay = ? AND dataset_id != ?
+                          AND description IS NOT NULL AND description != ''
+                        LIMIT 10
+                        """,
+                        (reg_upper, int(parent_row.get("delay", 1)), dataset_id),
+                    ).fetchall()
+                seen_cf = {str(c.get("id")) for c in companion_fields}
+                for fid_r, desc_r in other_rows:
+                    if str(fid_r) not in seen_cf:
+                        companion_fields.append({"id": str(fid_r), "description": str(desc_r)})
+            except Exception:
+                pass
+
+        evo_sample = self.storage.sample_evolution_context(reg_upper, top_k=5, random_k=20)
+        evolution_benchmarks = {
+            "top_benchmarks": [
+                {
+                    "alpha_id": r.get("alpha_id"),
+                    "expression": r.get("expression"),
+                    "sharpe": r.get("sharpe"),
+                    "fitness": r.get("fitness"),
+                    "fail_ra_count": r.get("fail_ra_count"),
+                    "prod_corr": r.get("prod_corr"),
+                }
+                for r in evo_sample.get("top_benchmarks", [])
+            ],
+            "random_history": [
+                {
+                    "alpha_id": r.get("alpha_id"),
+                    "expression": r.get("expression"),
+                    "sharpe": r.get("sharpe"),
+                    "fitness": r.get("fitness"),
+                    "fail_ra_count": r.get("fail_ra_count"),
+                    "prod_corr": r.get("prod_corr"),
+                }
+                for r in evo_sample.get("random_history", [])
+            ],
+        }
+        crowded_list: list[str] = []
+        crowded_path = Path(self.storage.db_path).parent / "prodcorr_crowded_families.json"
+        if crowded_path.is_file():
+            try:
+                cdata = json.loads(crowded_path.read_text(encoding="utf-8"))
+                if isinstance(cdata, dict):
+                    crowded_list = [str(k) for k in cdata.keys()][:20]
+            except Exception:
+                pass
+        prodcorr_feedback = {
+            "parent_prod_corr": parent_row.get("prod_corr"),
+            "crowded_families": crowded_list,
+            "atom_escape_triggered": atom_escape,
+        }
         all_dataset_field_ids: list[str] = []
         try:
             raw_ds_fields = self.adapter.get_datafields(
@@ -398,6 +472,8 @@ class SymptomOptimizerPipeline:
                 "prescriptions": [p.model_dump() for p in prescriptions],
                 "blockers": [b.model_dump() for b in kb_res.blockers],
                 "companion_fields_for_slot4": companion_fields,
+                "evolution_benchmarks": evolution_benchmarks,
+                "prodcorr_feedback": prodcorr_feedback,
             },
             response_model=OptimizationBatchResponse,
         )

@@ -1,0 +1,308 @@
+"""Single Deterministic State-Machine Conductor & Task Solver (v3).
+
+Python owns the train track:
+  1. ``compute_next_action`` inspects ``workspace/tasks/``, ``datafields_cache``,
+     ``alphas_record``, ``seed_signals``, and ``optimization_runs`` in strict
+     deterministic priority order and emits the single next action.
+  2. ``solve_and_optionally_ingest`` routes any pending ``TaskEnvelope`` through
+     ``AutoTaskRunner`` and dispatches the validated result to its exact ingest
+     handler.
+"""
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+from typing import Any
+
+from wqb_harness.core.config import DEFAULT_REPORTS_DIR, load_settings
+from wqb_harness.core.kb_store import KBStore
+from wqb_harness.core.llm_client import BaseLLMClient
+from wqb_harness.core.storage import StorageManager
+from wqb_harness.core.task_exchange import TaskExchange
+from wqb_harness.pipelines.allocator import Allocator
+from wqb_harness.pipelines.auto_task_runner import AutoTaskRunner
+from wqb_harness.pipelines.handoff import build_handoff_summary
+
+
+def compute_next_action(
+    storage: StorageManager,
+    exchange: TaskExchange,
+    *,
+    region: str = "DEU",
+    delay: int = 1,
+    universe: str | None = None,
+    dataset_id: str | None = None,
+    cfg: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Deterministically compute the next single-trunk action (halting on WAITING_FOR_AI)."""
+    full_cfg = cfg if cfg is not None else load_settings()
+    reg_u = region.upper()
+    dly = int(delay)
+
+    # 1. Pending TaskEnvelopes take strict precedence (WAITING_FOR_AI)
+    pending_tasks = exchange.list_pending_tasks()
+    if pending_tasks:
+        waiting = exchange.describe_waiting_state(pending_tasks)
+        first_task = str(pending_tasks[0])
+        return {
+            "stage": "WAITING_FOR_AI",
+            "blocked_by_pending_tasks": True,
+            **waiting,
+            "recommended_command": (
+                f"python -m wqb_harness.pipelines.harness_cli solve-task --task \"{first_task}\" --ingest"
+            ),
+        }
+
+    # 2. Resolve target (region, delay, universe, dataset)
+    univ_u = universe.upper() if universe else ("TOP3000" if reg_u == "USA" else "TOP500")
+    ds_sel = dataset_id
+    if not ds_sel:
+        candidates = list(full_cfg.get("radar", {}).get("candidate_targets", []) or [])
+        reg_candidates = [c for c in candidates if str(c).upper().startswith(f"{reg_u}/{dly}/")]
+        chosen = Allocator(storage, full_cfg).choose(reg_candidates or candidates) if (reg_candidates or candidates) else None
+        if chosen:
+            parts = str(chosen).strip().split("/")
+            if len(parts) >= 4:
+                univ_u = parts[2].upper()
+                ds_sel = parts[3]
+    if not ds_sel:
+        ds_sel = "fundamental6" if reg_u == "USA" else "model109"
+
+    handoff = build_handoff_summary(storage, region=reg_u, delay=dly, cfg=full_cfg)
+    active_slot = "PURE_ATOM" if handoff.get("atom_recovery_priority") else "PYRAMID_RA"
+
+    with storage._connect() as conn:
+        audited_ready = int(
+            conn.execute(
+                """
+                SELECT COUNT(*) FROM alphas_record
+                WHERE region = ? AND delay = ? AND status = 'PENDING_REVIEW'
+                  AND review_json IS NOT NULL AND prod_corr IS NOT NULL AND prod_corr < 0.70
+                """,
+                (reg_u, dly),
+            ).fetchone()[0]
+            or 0
+        )
+
+    base_extra: dict[str, Any] = {
+        "region": reg_u,
+        "delay": dly,
+        "universe": univ_u,
+        "dataset_id": ds_sel,
+        "slot_priority": active_slot,
+        "ready_for_ranking_count": audited_ready,
+    }
+
+    # 3. Complete field snapshot check
+    cached_fields = storage.get_cached_datafields(
+        region=reg_u, delay=dly, universe=univ_u, dataset_id=ds_sel, require_complete=True,
+    )
+    if not cached_fields:
+        return {
+            "stage": "SYNC_FIELDS",
+            "blocked_by_pending_tasks": False,
+            "recommended_command": (
+                f"python -m wqb_harness.pipelines.harness_cli sync-fields "
+                f"--targets {reg_u}/{dly}/{univ_u} --datasets {ds_sel}"
+            ),
+            **base_extra,
+        }
+
+    # 4. Undistilled Delta-Gate breakthroughs -> Station 4
+    breakthroughs = storage.fetch_undistilled_breakthroughs(region=reg_u)
+    if breakthroughs:
+        return {
+            "stage": "DISTILL_BREAKTHROUGHS",
+            "blocked_by_pending_tasks": False,
+            "count": len(breakthroughs),
+            "recommended_command": (
+                f"python -m wqb_harness.pipelines.harness_cli prepare-distill --region {reg_u}"
+            ),
+            **base_extra,
+        }
+
+    # 5. Unaudited PROMISING -> Station 3 FinalAudit
+    with storage._connect() as conn:
+        prom_row = conn.execute(
+            """
+            SELECT dataset_id, COUNT(*) FROM alphas_record
+            WHERE region = ? AND delay = ? AND status = 'PROMISING'
+              AND review_json IS NULL AND alpha_id IS NOT NULL
+            GROUP BY dataset_id
+            ORDER BY COUNT(*) DESC
+            LIMIT 1
+            """,
+            (reg_u, dly),
+        ).fetchone()
+        quick_cnt = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM alphas_record WHERE region = ? AND delay = ? AND status = 'QUICK_CANDIDATE'",
+                (reg_u, dly),
+            ).fetchone()[0]
+            or 0
+        )
+        stuck_cnt = int(
+            conn.execute(
+                """
+                SELECT COUNT(*) FROM alphas_record
+                WHERE region = ? AND delay = ? AND alpha_id IS NOT NULL
+                  AND COALESCE(sharpe, 0) >= 1.40
+                  AND (COALESCE(fail_ra_count, 0) > 0 OR COALESCE(prod_corr, 0) >= 0.58)
+                  AND status NOT IN ('QUICK_SIMULATED', 'QUICK_CANDIDATE', 'REJECTED', 'REJECTED_BY_USER', 'APPROVED', 'PENDING_REVIEW')
+                """,
+                (reg_u, dly),
+            ).fetchone()[0]
+            or 0
+        )
+        pending_seeds = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM seed_signals WHERE region = ? AND delay = ? AND universe = ? AND dataset_id = ? AND status = 'PENDING'",
+                (reg_u, dly, univ_u, ds_sel),
+            ).fetchone()[0]
+            or 0
+        )
+
+    if prom_row and int(prom_row[1] or 0) > 0:
+        top_ds = str(prom_row[0] or ds_sel)
+        return {
+            "stage": "FINAL_AUDIT",
+            "blocked_by_pending_tasks": False,
+            "count": int(prom_row[1]),
+            "audit_dataset_id": top_ds,
+            "recommended_command": (
+                f"python -m wqb_harness.pipelines.harness_cli prepare-audit --region {reg_u} --dataset {top_ds}"
+            ),
+            **base_extra,
+        }
+
+    # 6. QUICK_CANDIDATE >= 4 -> promote-quick
+    if quick_cnt >= 4:
+        return {
+            "stage": "PROMOTE_QUICK",
+            "blocked_by_pending_tasks": False,
+            "count": quick_cnt,
+            "recommended_command": (
+                f"python -m wqb_harness.pipelines.harness_cli promote-quick --region {reg_u} --delay {dly} "
+                f"--out workspace/waves/promote_{reg_u}.json"
+            ),
+            **base_extra,
+        }
+
+    # 7. Stuck high-potential parents -> Station 2 prepare-evolve
+    if stuck_cnt > 0:
+        return {
+            "stage": "SYMPTOM_EVOLVE",
+            "blocked_by_pending_tasks": False,
+            "count": stuck_cnt,
+            "recommended_command": (
+                f"python -m wqb_harness.pipelines.harness_cli prepare-evolve --region {reg_u} --delay {dly}"
+            ),
+            **base_extra,
+        }
+
+    # 8. PENDING seed_signals >= 4 -> compile-seeds
+    if pending_seeds >= 4:
+        return {
+            "stage": "COMPILE_SEEDS",
+            "blocked_by_pending_tasks": False,
+            "count": pending_seeds,
+            "recommended_command": (
+                f"python -m wqb_harness.pipelines.harness_cli compile-seeds "
+                f"--region {reg_u} --delay {dly} --universe {univ_u} --dataset {ds_sel} "
+                f"--out workspace/waves/seeds_{reg_u}_{ds_sel}.json"
+            ),
+            **base_extra,
+        }
+
+    # 9. Default: Station 1 prepare-hypothesis
+    return {
+        "stage": "PREPARE_HYPOTHESIS",
+        "blocked_by_pending_tasks": False,
+        "recommended_command": (
+            f"python -m wqb_harness.pipelines.harness_cli prepare-hypothesis "
+            f"--region {reg_u} --delay {dly} --universe {univ_u} --dataset {ds_sel} --slot-type {active_slot}"
+        ),
+        **base_extra,
+    }
+
+
+def solve_and_optionally_ingest(
+    task_path: Path,
+    *,
+    cfg: dict[str, Any],
+    storage: StorageManager,
+    adapter: Any,
+    kb: KBStore,
+    exchange: TaskExchange,
+    llm: BaseLLMClient,
+    ingest: bool = False,
+    out_wave_path: Path | None = None,
+    max_sims: int = 4,
+    dry_run: bool = False,
+    reports_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Solve one TaskEnvelope via AutoTaskRunner and optionally ingest into the pipeline."""
+    t_path = Path(task_path)
+    env = exchange.load_envelope(t_path)
+    res_path = AutoTaskRunner(exchange, llm, cfg).solve(t_path)
+
+    out: dict[str, Any] = {
+        "task_id": env.task_id,
+        "task_type": env.task_type,
+        "task_path": str(t_path),
+        "result_path": str(res_path),
+        "ingested": False,
+    }
+    if not ingest:
+        return out
+
+    ns = argparse.Namespace(
+        result=str(res_path),
+        task=str(t_path),
+        dry_run=dry_run,
+        db_path=str(storage.db_path),
+        config=None,
+        kb_dir=str(kb.kb_dir),
+        tasks_dir=str(exchange.tasks_dir),
+        reports_dir=str(reports_dir or DEFAULT_REPORTS_DIR),
+        allow_interactive_persona=False,
+        max_sims=int(max_sims),
+    )
+
+    tt = str(env.task_type)
+    if tt == "seed_generation":
+        from wqb_harness.pipelines.cli.seeds import handle_ingest_seeds
+        summary = handle_ingest_seeds(ns, cfg, exchange)
+        out["ingest_summary"] = summary.model_dump()
+    elif tt == "hypothesis_spec":
+        from wqb_harness.pipelines.hypothesis_compiler import ingest_hypothesis_task
+        wave_out = out_wave_path or (exchange.tasks_dir.parent / "waves" / f"hyp_{env.task_id}.json")
+        res = ingest_hypothesis_task(storage, kb, exchange, result_path=res_path, out_wave_path=wave_out, task_path=t_path, cfg=cfg)
+        out["ingest_summary"] = res["summary"]
+    elif tt == "symptom_optimization":
+        from wqb_harness.pipelines.enhancer import SimBudgetTracker
+        from wqb_harness.pipelines.symptom_optimizer import SymptomOptimizerPipeline
+        opt = SymptomOptimizerPipeline(adapter, storage, kb, exchange, config=cfg)
+        summary = opt.ingest_optimize(
+            result_path=res_path, budget=SimBudgetTracker(int(max_sims)), task_path=t_path, dry_run=dry_run,
+        )
+        out["ingest_summary"] = summary.model_dump()
+    elif tt == "evolve_plan":
+        from wqb_harness.pipelines.auto_evolve_payout import ingest_evolve_task
+        wave_out = out_wave_path or (exchange.tasks_dir.parent / "waves" / f"evolve_{env.task_id}.json")
+        res = ingest_evolve_task(storage, kb, exchange, result_path=res_path, out_wave_path=wave_out, task_path=t_path, cfg=cfg)
+        out["ingest_summary"] = res["summary"]
+    elif tt == "final_audit":
+        from wqb_harness.pipelines.cli.audit import handle_ingest_audit
+        rep = handle_ingest_audit(ns, cfg, exchange, reports_dir or DEFAULT_REPORTS_DIR)
+        out["ingest_summary"] = rep.model_dump()
+    elif tt == "knowledge_distillation":
+        from wqb_harness.pipelines.delta_distiller import DeltaDistillerPipeline
+        distiller = DeltaDistillerPipeline(storage, kb, exchange, config=cfg)
+        summary = distiller.ingest_distill(result_path=res_path, task_path=t_path)
+        out["ingest_summary"] = summary.model_dump()
+    else:
+        raise ValueError(f"Unsupported task_type for ingest: {tt}")
+
+    out["ingested"] = True
+    return out

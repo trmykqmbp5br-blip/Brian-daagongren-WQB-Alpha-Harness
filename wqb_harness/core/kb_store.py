@@ -753,6 +753,36 @@ class KBStore:
             if len(layer1_matches) >= l1_max:
                 break
 
+        if not layer1_matches and sym_upper == "PROD_CORRELATION":
+            layer1_matches.extend([
+                PlaybookEntry(
+                    prescription_id="DT-WQR-013",
+                    symptom="PROD_CORRELATION",
+                    title="同源正交剥离与高阶拥挤中性化",
+                    region="GLOBAL",
+                    category="ALL",
+                    tactic_signature="wqr_prodcorr_vector_neut_ortho",
+                    operator_pattern="quantile(vector_neut({x}, ts_mean({x}, 126)), driver='gaussian')",
+                    evidence="对高生产相关性母本剥离共性趋势 exposure 并重塑高斯截面，建议配合 CROWDING 或 STATISTICAL 中性化",
+                    boundary="严禁在未剔除拥挤字段前仅改窗口微调；保持 D1 非 PPA 算子下限",
+                    source="layer1",
+                    score=1.0,
+                ),
+                PlaybookEntry(
+                    prescription_id="DT-WQR-014",
+                    symptom="PROD_CORRELATION",
+                    title="稀疏状态门控重塑持仓集合",
+                    region="GLOBAL",
+                    category="ALL",
+                    tactic_signature="wqr_prodcorr_sparse_regime_gate",
+                    operator_pattern="trade_when(abs(ts_zscore({x}, 63)) > 0.4, quantile({x}, driver='cauchy'), nan)",
+                    evidence="通过改变有效持仓股票集合与尾部压缩分布，显著压低与平台生产库的重叠度",
+                    boundary="若换手偏低需调低门控阈值至 0.25，避免样本覆写不足",
+                    source="layer1",
+                    score=1.0,
+                ),
+            ])
+
         prescriptions = list(layer1_matches)
         l2_count = 0
         l2_explore_count = 0
@@ -816,4 +846,94 @@ class KBStore:
             "layer1_blockers": l1_blockers,
             "layer2_items": l2_total,
             "layer2_cleaned": l2_cleaned,
+        }
+
+    def build_pyramid_context(
+        self,
+        *,
+        region: str,
+        delay: int = 1,
+        category: str = "general",
+        slot_type: str = "PURE_ATOM",
+        query_hint: str = "",
+    ) -> dict[str, Any]:
+        """Build AEGIS 4-level Pyramid KB context for embedded AI task envelopes."""
+        from wqb_harness.core.config import get_region_config
+
+        reg_u = region.upper()
+        slot_u = str(slot_type or "PURE_ATOM").upper()
+        cat_clean = (category or "general").strip() or "general"
+
+        if slot_u == "PPA":
+            slot_rule = "PPA: delay=1, ppa_calls<=8, fields<=3"
+        elif slot_u in {"PURE_ATOM", "PYRAMID_RA"}:
+            slot_rule = f"{slot_u}: D1 requires ops>8 or fields>3 (Lesson 61); keep <=20 total ops, <=2 group_backfill"
+        else:
+            slot_rule = "RA: keep <=20 total ops, <=2 group_backfill, no stacked nonlinear weapons"
+
+        level1 = {
+            "slot_type": slot_u,
+            "delay": int(delay),
+            "slot_rule": slot_rule,
+            "forbid_stacked_weapons": True,
+            "forbid_bare_vector": True,
+        }
+
+        v_entries: list[PlaybookEntry] = []
+        for p in (
+            self._playbook_file_for(reg_u, cat_clean),
+            self._playbook_file_for(reg_u, "general"),
+            self._playbook_file_for("GLOBAL", "ALL"),
+        ):
+            if p.is_file():
+                v_entries.extend(self.load_playbook_file(p))
+        level2 = [
+            {
+                "id": e.prescription_id,
+                "symptom": e.symptom,
+                "title": e.title,
+                "pattern": e.operator_pattern,
+            }
+            for e in v_entries[:4]
+        ]
+
+        reg_cfg = get_region_config(self.cfg, reg_u)
+        blockers = self.load_blockers(reg_u, category=cat_clean)
+        level3 = {
+            "region": reg_u,
+            "margin_min_bps": reg_cfg.get("margin_min_bps"),
+            "max_trade": reg_cfg.get("max_trade"),
+            "allowed_neutralizations": list(reg_cfg.get("allowed_neutralizations") or []),
+            "blockers": [
+                {
+                    "symptom": b.symptom,
+                    "tactic_signature": b.tactic_signature,
+                    "reason": b.reason,
+                }
+                for b in blockers[:8]
+            ],
+        }
+
+        q_res = self.retrieve_for_symptom(
+            region=reg_u,
+            category=cat_clean,
+            symptom="WEAK_SHARPE_WITH_POTENTIAL",
+            query_hint=query_hint or cat_clean,
+        )
+        level4 = [
+            {
+                "id": p.prescription_id,
+                "title": p.title,
+                "pattern": p.operator_pattern,
+                "source": p.source,
+            }
+            for p in q_res.prescriptions
+            if p.source != "layer1"
+        ][:5]
+
+        return {
+            "level1_slot_and_syntax": level1,
+            "level2_vertical_playbooks": level2,
+            "level3_regional_and_blockers": level3,
+            "level4_community_fts": level4,
         }

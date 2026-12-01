@@ -355,6 +355,8 @@ def _build_parser(default_max_sims: int) -> argparse.ArgumentParser:
     p_rw.add_argument("--global-slots", type=int, default=None, help="Cross-process sim slot cap")
     p_rw.add_argument("--carry-path", default=None, help="Carry-forward file for <4 leftovers")
     p_rw.add_argument("--sim-mode", choices=["QUICK", "FULL"], default=None, help="Override simulationMode (QUICK|FULL)")
+    p_rw.add_argument("--require-seal", action="store_true", help="Reject unsealed/hand-written wave JSON")
+    p_rw.add_argument("--allow-unsealed-wave", action="store_true", help="Explicitly allow unsealed wave JSON in live mode")
 
     p_pcd = sub.add_parser("prodcorr-daemon", parents=[common], help="300s-locked ProdCorr audit daemon")
     p_pcd.add_argument("--region", default="DEU")
@@ -369,6 +371,8 @@ def _build_parser(default_max_sims: int) -> argparse.ArgumentParser:
     p_cs.add_argument("--spec", required=True)
     p_cs.add_argument("--out", required=True)
     p_cs.add_argument("--sim-mode", choices=["QUICK", "FULL"], default=None, help="Override simulationMode (default from settings.yaml)")
+    p_cs.add_argument("--require-envelope", action="store_true", help="Require envelope_sha256 provenance on spec")
+    p_cs.add_argument("--allow-unsealed-spec", action="store_true", help="Explicitly allow spec without envelope_sha256 in live mode")
 
     p_ep = sub.add_parser("evolve-payout", parents=[common], help="Generate next-gen Exact-4 evolution wave from DB")
     p_ep.add_argument("--region", default="DEU")
@@ -461,6 +465,49 @@ def _build_parser(default_max_sims: int) -> argparse.ArgumentParser:
     p_ho.add_argument("--delay", type=int, default=1)
     p_ho.add_argument("--write", default=None, help="Write HANDOFF.md to path (or default if flag passed with path)")
     p_ho.add_argument("--json", action="store_true")
+
+    p_na = sub.add_parser("next-action", parents=[common], help="Deterministic state-machine conductor (WAITING_FOR_AI or next stage)")
+    p_na.add_argument("--region", default="DEU")
+    p_na.add_argument("--delay", type=int, default=1)
+    p_na.add_argument("--universe", default=None)
+    p_na.add_argument("--dataset", default=None)
+    p_na.add_argument("--json", action="store_true")
+
+    p_stask = sub.add_parser("solve-task", parents=[common], help="Solve pending TaskEnvelope(s) via AutoTaskRunner & optionally ingest")
+    p_stask.add_argument("--task", default=None, help="Path to *_task_*.json")
+    p_stask.add_argument("--all-pending", action="store_true", help="Solve all pending tasks in workspace/tasks/")
+    p_stask.add_argument("--ingest", action="store_true", help="Also run the corresponding ingest handler")
+    p_stask.add_argument("--out-wave", default=None, help="Optional output wave path for hypothesis_spec/evolve_plan ingest")
+    p_stask.add_argument("--max-sims", type=int, default=4)
+
+    p_phyp = sub.add_parser("prepare-hypothesis", parents=[common], help="Station 1: export sealed hypothesis_spec TaskEnvelope with Pyramid KB")
+    p_phyp.add_argument("--region", required=True)
+    p_phyp.add_argument("--delay", type=int, default=1)
+    p_phyp.add_argument("--universe", default="TOP500")
+    p_phyp.add_argument("--dataset", required=True)
+    p_phyp.add_argument("--category", default="")
+    p_phyp.add_argument("--slot-type", choices=["PPA", "PURE_ATOM", "PYRAMID_RA", "RA"], default=None)
+    p_phyp.add_argument("--field-limit", type=int, default=80)
+
+    p_ihyp = sub.add_parser("ingest-hypothesis", parents=[common], help="Station 1: validate AI HypothesisSpecResponse & compile sealed Wave JSON")
+    p_ihyp.add_argument("--result", required=True)
+    p_ihyp.add_argument("--task", default=None)
+    p_ihyp.add_argument("--out", required=True)
+    p_ihyp.add_argument("--sim-mode", choices=["QUICK", "FULL"], default=None)
+
+    p_pevo = sub.add_parser("prepare-evolve", parents=[common], help="Station 2: export sealed evolve_plan TaskEnvelope with KB & ProdCorr feedback")
+    p_pevo.add_argument("--region", default="DEU")
+    p_pevo.add_argument("--delay", type=int, default=1)
+    p_pevo.add_argument("--max-parents", type=int, default=4)
+    p_pevo.add_argument("--exclude-datasets", default="")
+    p_pevo.add_argument("--sim-mode", choices=["QUICK", "FULL"], default=None)
+
+    p_ievo = sub.add_parser("ingest-evolve", parents=[common], help="Station 2: validate AI EvolvePlanResponse & compile sealed Wave JSON")
+    p_ievo.add_argument("--result", required=True)
+    p_ievo.add_argument("--task", default=None)
+    p_ievo.add_argument("--out", required=True)
+    p_ievo.add_argument("--max-batches", type=int, default=60)
+    p_ievo.add_argument("--sim-mode", choices=["QUICK", "FULL"], default=None)
 
     return parser
 
@@ -774,16 +821,22 @@ def main(argv: Sequence[str] | None = None) -> int:
             from wqb_harness.pipelines.payout_common import load_wave_batches
             from wqb_harness.pipelines.wave_executor import run_waves_parallel
             sim_mode_override = getattr(args, "sim_mode", None)
+            enforce_seal = bool(getattr(args, "require_seal", False)) or (
+                not bool(args.dry_run)
+                and bool((cfg.get("harness") or {}).get("enforce_sealed_waves", True))
+                and not bool(getattr(args, "allow_unsealed_wave", False))
+            )
+            try:
+                loaded = load_wave_batches(args.wave, require_seal=enforce_seal)
+            except ValueError as exc:
+                logger.error("run-wave seal/wave validation error: %s", exc)
+                return 2
             is_all_quick = (str(sim_mode_override).upper() == "QUICK")
             if sim_mode_override is None:
-                try:
-                    loaded = load_wave_batches(args.wave)
-                    is_all_quick = bool(loaded) and all(
-                        str((b.get("settings") or {}).get("simulation_mode", "FULL")).upper() == "QUICK"
-                        for b in loaded
-                    )
-                except Exception:
-                    is_all_quick = False
+                is_all_quick = bool(loaded) and all(
+                    str((b.get("settings") or {}).get("simulation_mode", "FULL")).upper() == "QUICK"
+                    for b in loaded
+                )
             max_sims = getattr(args, "max_sims", None)
             if max_sims is None and not bool(args.dry_run):
                 rw_cfg = cfg.get("run_wave") or {}
@@ -801,6 +854,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     global_slots=getattr(args, "global_slots", None),
                     carry_path=getattr(args, "carry_path", None),
                     sim_mode=sim_mode_override,
+                    require_seal=enforce_seal,
                 )
             except ValueError as exc:
                 logger.error("run-wave argument error: %s", exc)
@@ -823,9 +877,34 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0
 
         if args.command == "compile-spec":
+            import yaml as _yaml
             from wqb_harness.pipelines.hypothesis_compiler import (
                 SpecValidationError, compile_spec_file,
             )
+            enforce_env = bool(getattr(args, "require_envelope", False)) or (
+                not bool(args.dry_run)
+                and bool((cfg.get("harness") or {}).get("enforce_envelope_specs", True))
+                and not bool(getattr(args, "allow_unsealed_spec", False))
+            )
+            if enforce_env:
+                sp = Path(args.spec)
+                raw_s = sp.read_text(encoding="utf-8")
+                spec_obj = _yaml.safe_load(raw_s) if sp.suffix.lower() in {".yaml", ".yml"} else json.loads(raw_s)
+                env_sha = str((spec_obj or {}).get("envelope_sha256") or "").strip()
+                if not env_sha:
+                    logger.error(
+                        "compile-spec requires envelope_sha256 provenance; use prepare-hypothesis -> ingest-hypothesis instead."
+                    )
+                    return 2
+                matched_env = any(
+                    env_sha in p.read_text(encoding="utf-8", errors="ignore")
+                    for folder in (exchange.tasks_dir, exchange.archive_dir)
+                    if folder.exists()
+                    for p in folder.glob("hyp_task_*.json")
+                )
+                if not matched_env:
+                    logger.error("compile-spec envelope_sha256 '%s' not found in TaskExchange.", env_sha)
+                    return 2
             try:
                 result = compile_spec_file(
                     args.spec, args.out, db_path=args.db_path,
@@ -1070,6 +1149,164 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(json.dumps(summary, ensure_ascii=False, indent=2))
             else:
                 print(format_handoff_md(summary))
+            return 0
+
+        if args.command == "next-action":
+            from wqb_harness.pipelines.orchestrator import compute_next_action
+            st = StorageManager(db_path=_resolve_db_path(args), config=cfg)
+            act = compute_next_action(
+                st,
+                exchange,
+                region=args.region,
+                delay=int(args.delay),
+                universe=getattr(args, "universe", None),
+                dataset_id=getattr(args, "dataset", None),
+                cfg=cfg,
+            )
+            print(json.dumps(act, ensure_ascii=False, indent=2))
+            return 0
+
+        if args.command == "solve-task":
+            from wqb_harness.core.kb_store import KBStore
+            from wqb_harness.core.llm_client import MockLLMClient, create_llm_client
+            from wqb_harness.pipelines.auto_task_runner import build_dry_run_mock_handler
+            from wqb_harness.pipelines.orchestrator import solve_and_optionally_ingest
+
+            adapter, st = _init_adapter_and_storage(args, cfg, require_auth=False)
+            kb = KBStore(config=cfg, kb_dir=getattr(args, "kb_dir", None))
+            if bool(args.dry_run):
+                llm = MockLLMClient(handler=build_dry_run_mock_handler(exchange), config=cfg)
+            else:
+                try:
+                    llm = create_llm_client(cfg)
+                except Exception:
+                    llm = MockLLMClient(handler=build_dry_run_mock_handler(exchange), config=cfg)
+
+            task_paths: list[Path] = []
+            if getattr(args, "all_pending", False):
+                task_paths = exchange.list_pending_tasks()
+            elif getattr(args, "task", None):
+                task_paths = [Path(args.task)]
+            else:
+                pending = exchange.list_pending_tasks()
+                if pending:
+                    task_paths = [pending[0]]
+
+            if not task_paths:
+                print(json.dumps({"solved": 0, "reason": "no_pending_tasks"}, ensure_ascii=False, indent=2))
+                return 0
+
+            out_wave = Path(args.out_wave) if getattr(args, "out_wave", None) else None
+            results = [
+                solve_and_optionally_ingest(
+                    tp,
+                    cfg=cfg,
+                    storage=st,
+                    adapter=adapter,
+                    kb=kb,
+                    exchange=exchange,
+                    llm=llm,
+                    ingest=bool(getattr(args, "ingest", False)),
+                    out_wave_path=out_wave,
+                    max_sims=int(getattr(args, "max_sims", 4)),
+                    dry_run=bool(args.dry_run),
+                    reports_dir=reports_dir,
+                )
+                for tp in task_paths
+            ]
+            print(json.dumps({"solved": len(results), "results": results}, ensure_ascii=False, indent=2))
+            return 0
+
+        if args.command == "prepare-hypothesis":
+            from wqb_harness.core.kb_store import KBStore
+            from wqb_harness.pipelines.hypothesis_compiler import SpecValidationError, prepare_hypothesis_task
+
+            st = StorageManager(db_path=_resolve_db_path(args), config=cfg)
+            kb = KBStore(config=cfg, kb_dir=getattr(args, "kb_dir", None))
+            try:
+                tp = prepare_hypothesis_task(
+                    st,
+                    kb,
+                    exchange,
+                    region=args.region,
+                    delay=int(args.delay),
+                    universe=args.universe,
+                    dataset_id=args.dataset,
+                    category=args.category,
+                    slot_type=getattr(args, "slot_type", None),
+                    field_limit=int(getattr(args, "field_limit", 80)),
+                    cfg=cfg,
+                    dry_run=bool(args.dry_run),
+                )
+            except SpecValidationError as exc:
+                logger.error("prepare-hypothesis failed: %s", exc)
+                return 3
+            print(json.dumps({"task_path": str(tp)}, ensure_ascii=False, indent=2))
+            return 0
+
+        if args.command == "ingest-hypothesis":
+            from wqb_harness.core.kb_store import KBStore
+            from wqb_harness.pipelines.hypothesis_compiler import SpecValidationError, ingest_hypothesis_task
+
+            st = StorageManager(db_path=_resolve_db_path(args), config=cfg)
+            kb = KBStore(config=cfg, kb_dir=getattr(args, "kb_dir", None))
+            try:
+                res = ingest_hypothesis_task(
+                    st,
+                    kb,
+                    exchange,
+                    result_path=args.result,
+                    out_wave_path=args.out,
+                    task_path=getattr(args, "task", None),
+                    sim_mode=getattr(args, "sim_mode", None),
+                    cfg=cfg,
+                )
+            except SpecValidationError as exc:
+                logger.error("ingest-hypothesis failed: %s", exc)
+                return 3
+            print(json.dumps(res["summary"], ensure_ascii=False, indent=2))
+            return 0
+
+        if args.command == "prepare-evolve":
+            from wqb_harness.core.kb_store import KBStore
+            from wqb_harness.pipelines.auto_evolve_payout import prepare_evolve_task
+
+            st = StorageManager(db_path=_resolve_db_path(args), config=cfg)
+            kb = KBStore(config=cfg, kb_dir=getattr(args, "kb_dir", None))
+            excl = [x.strip() for x in str(args.exclude_datasets).split(",") if x.strip()]
+            tp = prepare_evolve_task(
+                st,
+                kb,
+                exchange,
+                region=args.region,
+                delay=int(args.delay),
+                max_parents=int(args.max_parents),
+                exclude_datasets=excl,
+                sim_mode=getattr(args, "sim_mode", None),
+                cfg=cfg,
+                dry_run=bool(args.dry_run),
+            )
+            print(json.dumps({"task_path": str(tp) if tp else None}, ensure_ascii=False, indent=2))
+            return 0
+
+        if args.command == "ingest-evolve":
+            from wqb_harness.core.kb_store import KBStore
+            from wqb_harness.pipelines.auto_evolve_payout import ingest_evolve_task
+
+            st = StorageManager(db_path=_resolve_db_path(args), config=cfg)
+            kb = KBStore(config=cfg, kb_dir=getattr(args, "kb_dir", None))
+            res = ingest_evolve_task(
+                st,
+                kb,
+                exchange,
+                result_path=args.result,
+                out_wave_path=args.out,
+                task_path=getattr(args, "task", None),
+                max_batches=int(args.max_batches),
+                sim_mode=getattr(args, "sim_mode", None),
+                cfg=cfg,
+            )
+            print(json.dumps(res["summary"], ensure_ascii=False, indent=2))
             return 0
 
     except TaskResultValidationError as exc:

@@ -105,7 +105,7 @@ def rule_a_reverse(
     weapons_cfg: dict[str, Any] | None = None,
     sim_mode: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Rule A: Flip strong negative signals (sharpe <= -0.80) via reverse(expr)."""
+    """Rule A: Flip strong negative signals (sharpe <= -1.20 AND fitness <= -0.50) via reverse(expr)."""
     full_cfg = cfg if cfg is not None else load_settings()
     wcfg = weapons_cfg if weapons_cfg is not None else load_weapons_config()
     mode = _resolve_sim_mode(full_cfg, sim_mode)
@@ -116,7 +116,8 @@ def rule_a_reverse(
             SELECT alpha_id, expression, dataset_id, universe, delay,
                    neutralization, decay, truncation
             FROM alphas_record
-            WHERE region = ? AND delay = ? AND sharpe <= -0.80
+            WHERE region = ? AND delay = ?
+              AND sharpe <= -1.20 AND fitness <= -0.50
               AND alpha_id IS NOT NULL
               AND expression NOT LIKE 'reverse(%'
             ORDER BY sharpe ASC
@@ -192,6 +193,15 @@ def rule_b_ortho_pairs(
     excl = {d.strip() for d in (exclude_datasets or []) if d.strip()}
     atom_lock = bool((full_cfg.get("anti_overfit_and_dedup") or {}).get("atom_single_dataset_lock", True))
     cross_ok = (not atom_lock) if allow_cross_dataset is None else bool(allow_cross_dataset)
+    try:
+        from wqb_harness.core.kb_store import KBStore
+        blocked_sigs = {
+            b.tactic_signature.strip().lower()
+            for b in KBStore(config=full_cfg).load_blockers(reg)
+            if b.tactic_signature.strip()
+        }
+    except Exception:
+        blocked_sigs = set()
     with storage._connect() as conn:
         rows = conn.execute(
             """
@@ -380,6 +390,15 @@ def rule_c_kb_matrix(
     fallback_ids = set(wcfg.get("fallback_weapons") or [])
     atom_lock = bool((full_cfg.get("anti_overfit_and_dedup") or {}).get("atom_single_dataset_lock", True))
     cross_ok = (not atom_lock) if allow_cross_dataset is None else bool(allow_cross_dataset)
+    try:
+        from wqb_harness.core.kb_store import KBStore
+        blocked_sigs = {
+            b.tactic_signature.strip().lower()
+            for b in KBStore(config=full_cfg).load_blockers(reg)
+            if b.tactic_signature.strip()
+        }
+    except Exception:
+        blocked_sigs = set()
 
     with storage._connect() as conn:
         rows = conn.execute(
@@ -440,6 +459,9 @@ def rule_c_kb_matrix(
 
         for w in matched_weapons:
             wid = str(w["id"])
+            tsig = str(w.get("tactic_signature") or wid).strip().lower()
+            if wid.lower() in blocked_sigs or tsig in blocked_sigs:
+                continue
             tmpl = str(w["template"])
             if "{crowd}" in tmpl and resolved_crowd is None:
                 continue
@@ -724,3 +746,451 @@ def evolve_to_file(
         rp.parent.mkdir(parents=True, exist_ok=True)
         rp.write_text(json.dumps(result["review_tasks"], indent=2, ensure_ascii=False), encoding="utf-8")
     return result
+
+
+# ---------------------------------------------------------------------------
+# Station 2 Embedded AI Contract: prepare-evolve / ingest-evolve
+# ---------------------------------------------------------------------------
+from pydantic import BaseModel, Field, model_validator
+from wqb_harness.pipelines.symptom_optimizer import OptimizationSlot, diagnose_alpha_symptoms
+
+
+class EvolvePairDecision(BaseModel):
+    """AI economic vetting decision on a low-PnL-correlation Rule B pair."""
+
+    pair_id: str = Field(..., min_length=1)
+    approved: bool = True
+    custom_expression: str | None = None
+    rationale: str = Field(..., min_length=5)
+
+
+class EvolveParentPrescription(BaseModel):
+    """3 convergent + 1 exploration slot prescription for one high-Sharpe mother."""
+
+    parent_alpha_id: str = Field(..., min_length=1)
+    shared_settings_override: dict[str, Any] = Field(default_factory=dict)
+    slots: list[OptimizationSlot] = Field(..., min_length=4, max_length=4)
+
+    @model_validator(mode="after")
+    def _validate_3_plus_1(self) -> "EvolveParentPrescription":
+        ordered = sorted(self.slots, key=lambda s: s.slot_index)
+        if [s.slot_index for s in ordered] != [1, 2, 3, 4]:
+            raise ValueError("slots must have slot_index [1, 2, 3, 4] exactly")
+        for s in ordered[:3]:
+            if s.slot_type != "convergent" or not (s.prescription_id and s.prescription_id.strip()):
+                raise ValueError(f"Slot {s.slot_index} must be convergent with a non-empty prescription_id")
+        if ordered[3].slot_type != "exploration" or (ordered[3].prescription_id and ordered[3].prescription_id.strip()):
+            raise ValueError("Slot 4 must be exploration with prescription_id=null")
+        self.slots = ordered
+        return self
+
+
+class EvolvePlanResponse(BaseModel):
+    """Schema-validated Station 2 regional evolution plan authored by embedded AI."""
+
+    envelope_sha256: str = ""
+    pair_decisions: list[EvolvePairDecision] = Field(default_factory=list)
+    parent_prescriptions: list[EvolveParentPrescription] = Field(default_factory=list)
+
+
+def prepare_evolve_task(
+    storage: StorageManager,
+    kb_store: Any,
+    exchange: Any,
+    *,
+    region: str = "DEU",
+    delay: int = 1,
+    max_parents: int = 4,
+    exclude_datasets: Sequence[str] | None = None,
+    sim_mode: str | None = None,
+    cfg: dict[str, Any] | None = None,
+    dry_run: bool = False,
+) -> Path | None:
+    """Export a sealed Station-2 ``evolve_plan`` TaskEnvelope combining Rule A/B + KB-prescribed Rule C."""
+    from wqb_harness.core.config import get_region_config
+    from wqb_harness.pipelines.payout_common import normalize_margin_bps
+
+    full_cfg = cfg if cfg is not None else load_settings()
+    wcfg = load_weapons_config()
+    reg_u = region.upper()
+    dly = int(delay)
+    mode = _resolve_sim_mode(full_cfg, sim_mode)
+    region_cfg = get_region_config(full_cfg, reg_u)
+
+    # 1. Deterministic Rule A
+    rule_a = rule_a_reverse(storage, region=reg_u, delay=dly, cfg=full_cfg, weapons_cfg=wcfg, sim_mode=mode)
+    rule_a_payload = [
+        {
+            "dataset_id": c["dataset_id"],
+            "expression": c["expressions"][0],
+            "settings": settings_to_dict(c["settings"]),
+            "parent_alpha_ids": list(c.get("parent_alpha_ids") or []),
+            "rule": c["rule"],
+        }
+        for c in rule_a
+    ]
+
+    # 2. Low-corr Rule B pairs (plus ATOM escape cross-dataset pairs if triggered)
+    escaped_datasets = detect_atom_escape_datasets(storage, region=reg_u, delay=dly)
+    rule_b = rule_b_ortho_pairs(
+        storage, region=reg_u, delay=dly, exclude_datasets=exclude_datasets,
+        cfg=full_cfg, weapons_cfg=wcfg, sim_mode=mode,
+    )
+    if escaped_datasets:
+        esc_pairs = rule_b_ortho_pairs(
+            storage, region=reg_u, delay=dly, exclude_datasets=exclude_datasets,
+            cfg=full_cfg, weapons_cfg=wcfg, allow_cross_dataset=True, sim_mode=mode,
+        )
+        esc_set = set(escaped_datasets)
+        seen_b = {c["expressions"][0] for c in rule_b}
+        for p in esc_pairs:
+            if set(str(p.get("dataset_id", "")).split("+")) & esc_set and p["expressions"][0] not in seen_b:
+                seen_b.add(p["expressions"][0])
+                rule_b.append(p)
+
+    rule_b_payload = [
+        {
+            "pair_id": f"pair_{idx}",
+            "dataset_id": c["dataset_id"],
+            "proposed_expression": c["expressions"][0],
+            "settings": settings_to_dict(c["settings"]),
+            "parent_alpha_ids": list(c.get("parent_alpha_ids") or []),
+            "rule": c["rule"],
+        }
+        for idx, c in enumerate(rule_b[:12], 1)
+    ]
+
+    # 3. High-Sharpe mothers + KB prescriptions & blockers
+    with storage._connect() as conn:
+        mother_rows = conn.execute(
+            """
+            SELECT alpha_id, expression, canonical_expression, dataset_id, family_id,
+                   universe, delay, neutralization, decay, truncation, sharpe, fitness,
+                   turnover, margin, prod_corr, self_corr, fail_ra_count, checks_json
+            FROM alphas_record
+            WHERE region = ? AND delay = ? AND alpha_id IS NOT NULL
+              AND COALESCE(sharpe, 0) >= 1.40
+              AND (fail_ra_count > 0 OR prod_corr IS NULL OR prod_corr >= 0.58)
+            ORDER BY sharpe DESC
+            LIMIT 40
+            """,
+            (reg_u, dly),
+        ).fetchall()
+
+    mothers_payload: list[dict[str, Any]] = []
+    fam_counts: dict[str, int] = {}
+    for row in mother_rows:
+        if len(mothers_payload) >= int(max_parents):
+            break
+        r_dict = dict(row)
+        ds_s = str(r_dict.get("dataset_id") or "deu")
+        fam_key = str(r_dict.get("family_id") or ds_s or "default_family")
+        if fam_counts.get(fam_key, 0) >= 2:
+            continue
+        fam_counts[fam_key] = fam_counts.get(fam_key, 0) + 1
+
+        symptoms = diagnose_alpha_symptoms(r_dict, region_cfg, full_cfg)
+        primary_sym = symptoms[0] if symptoms else "WEAK_SHARPE_WITH_POTENTIAL"
+        kb_res = kb_store.retrieve_for_symptom(
+            region=reg_u,
+            category=ds_s,
+            symptom=primary_sym,
+            query_hint=str(r_dict.get("canonical_expression") or r_dict.get("expression") or ""),
+        )
+        prescriptions = list(kb_res.prescriptions)
+        if not prescriptions:
+            prescriptions = list(
+                kb_store.retrieve_for_symptom(region=reg_u, category=ds_s, symptom="LOW_SUB_UNIVERSE_SHARPE").prescriptions
+            )
+        mothers_payload.append(
+            {
+                "alpha_id": str(r_dict["alpha_id"]),
+                "dataset_id": ds_s,
+                "family_id": fam_key,
+                "expression": str(r_dict.get("canonical_expression") or r_dict.get("expression") or ""),
+                "settings": {
+                    "region": reg_u,
+                    "universe": str(r_dict.get("universe") or "TOP500"),
+                    "delay": int(r_dict.get("delay") or dly),
+                    "neutralization": str(r_dict.get("neutralization") or "INDUSTRY"),
+                    "decay": int(r_dict.get("decay") or 6),
+                    "truncation": float(r_dict.get("truncation") if r_dict.get("truncation") is not None else 0.03),
+                    "simulation_mode": mode,
+                },
+                "metrics": {
+                    "sharpe": r_dict.get("sharpe"),
+                    "fitness": r_dict.get("fitness"),
+                    "margin_bps": normalize_margin_bps(r_dict.get("margin")),
+                    "turnover": r_dict.get("turnover"),
+                    "prod_corr": r_dict.get("prod_corr"),
+                    "self_corr": r_dict.get("self_corr"),
+                    "fail_ra_count": int(r_dict.get("fail_ra_count") or 0),
+                },
+                "diagnosed_symptoms": symptoms or [primary_sym],
+                "primary_symptom": primary_sym,
+                "allowed_prescription_ids": [p.prescription_id for p in prescriptions],
+                "blocked_tactic_signatures": [b.tactic_signature for b in kb_res.blockers],
+                "prescriptions": [p.model_dump() for p in prescriptions],
+                "blockers": [b.model_dump() for b in kb_res.blockers],
+            }
+        )
+
+    if not rule_a_payload and not rule_b_payload and not mothers_payload:
+        logger.info("[prepare-evolve] No Rule A, Rule B, or Rule C candidates for %s/D%d.", reg_u, dly)
+        return None
+
+    evo_sample = storage.sample_evolution_context(reg_u, top_k=5, random_k=20)
+    evolution_benchmarks = {
+        "top_benchmarks": [
+            {
+                "alpha_id": r.get("alpha_id"),
+                "expression": r.get("expression"),
+                "sharpe": r.get("sharpe"),
+                "prod_corr": r.get("prod_corr"),
+            }
+            for r in evo_sample.get("top_benchmarks", [])
+        ],
+        "random_history": [
+            {
+                "alpha_id": r.get("alpha_id"),
+                "expression": r.get("expression"),
+                "sharpe": r.get("sharpe"),
+                "prod_corr": r.get("prod_corr"),
+            }
+            for r in evo_sample.get("random_history", [])
+        ],
+    }
+
+    env = exchange.create_envelope(
+        task_type="evolve_plan",
+        context={
+            "region": reg_u,
+            "delay": dly,
+            "sim_mode": mode,
+            "atom_escape_datasets": escaped_datasets,
+        },
+        instructions=[
+            "Review payload.rule_b_candidates: approve economically sound pairs or provide custom_expression.",
+            "For EVERY mother in payload.mothers, design EXACTLY 4 slots: slots 1-3 slot_type='convergent' citing allowed_prescription_ids; slot 4 slot_type='exploration' with prescription_id=null.",
+            "NEVER use any tactic_signature listed in a mother's blocked_tactic_signatures.",
+            "For PROD_CORRELATION symptoms, strip crowded fields and apply orthogonalization / sparse gating + CROWDING or STATISTICAL neutralization.",
+            "Echo envelope_sha256 and return strict JSON matching output_schema.",
+        ],
+        payload={
+            "rule_a_candidates": rule_a_payload,
+            "rule_b_candidates": rule_b_payload,
+            "mothers": mothers_payload,
+            "evolution_benchmarks": evolution_benchmarks,
+        },
+        response_model=EvolvePlanResponse,
+    )
+    dry_flag = "--dry-run" if dry_run else ""
+    return exchange.write_task(env, extra_ingest_flags=dry_flag)
+
+
+def ingest_evolve_task(
+    storage: StorageManager,
+    kb_store: Any,
+    exchange: Any,
+    *,
+    result_path: str | Path,
+    out_wave_path: str | Path,
+    task_path: str | Path | None = None,
+    max_batches: int = 60,
+    sim_mode: str | None = None,
+    cfg: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Validate AI-authored EvolvePlanResponse against KB blockers & expression_gate, then write sealed Wave JSON."""
+    from wqb_harness.core.expression_gate import check_expression, gate_config_from_cfg
+    from wqb_harness.core.task_exchange import TaskResultValidationError
+    from wqb_harness.pipelines.payout_common import settings_signature
+
+    full_cfg = cfg if cfg is not None else load_settings()
+    r_path = Path(result_path)
+    t_path = Path(task_path) if task_path is not None else exchange.find_matching_task_path(r_path)
+    if t_path is None or not t_path.is_file():
+        raise TaskResultValidationError(f"Could not locate matching evolve_task_*.json for {r_path}")
+
+    envelope = exchange.load_envelope(t_path)
+    parsed = exchange.load_and_validate_result(r_path, EvolvePlanResponse)
+    if parsed.envelope_sha256 and envelope.envelope_sha256 and parsed.envelope_sha256 != envelope.envelope_sha256:
+        raise TaskResultValidationError("envelope_sha256 mismatch between evolve_task and result JSON")
+
+    ctx = envelope.context
+    reg_u = str(ctx["region"]).upper()
+    dly = int(ctx.get("delay", 1))
+    mode = _resolve_sim_mode(full_cfg, sim_mode or ctx.get("sim_mode"))
+    gc = gate_config_from_cfg(full_cfg)
+
+    with storage._connect() as conn:
+        existing_md5s = {str(r[0]) for r in conn.execute("SELECT md5_hash FROM alphas_record").fetchall()}
+
+    batches: list[dict[str, Any]] = []
+    rule_counts: dict[str, int] = {}
+
+    # 1. Rule A + approved Rule B packed into Exact-4 buckets
+    ab_items: list[dict[str, Any]] = []
+    for item_a in envelope.payload.get("rule_a_candidates", []):
+        ab_items.append(
+            {
+                "rule": str(item_a.get("rule") or "A_reverse"),
+                "dataset_id": str(item_a["dataset_id"]),
+                "settings": settings_from_dict(item_a["settings"]),
+                "expr": str(item_a["expression"]),
+                "pids": list(item_a.get("parent_alpha_ids") or []),
+            }
+        )
+
+    pair_by_id = {str(p["pair_id"]): p for p in envelope.payload.get("rule_b_candidates", [])}
+    for dec in parsed.pair_decisions:
+        if not dec.approved:
+            continue
+        pair = pair_by_id.get(dec.pair_id)
+        if pair is None:
+            raise TaskResultValidationError(f"Unknown pair_id in pair_decisions: {dec.pair_id}")
+        expr_use = (dec.custom_expression or pair["proposed_expression"]).strip()
+        s_obj = settings_from_dict(pair["settings"])
+        gr = check_expression(expr_use, storage=storage, region=reg_u, delay=dly, universe=s_obj.universe, cfg=full_cfg, gate_cfg=gc)
+        if not gr.ok:
+            raise TaskResultValidationError(f"Rule B pair {dec.pair_id} failed expression_gate: {'; '.join(gr.errors)}")
+        ab_items.append(
+            {
+                "rule": str(pair.get("rule") or "B_ortho_pair"),
+                "dataset_id": str(pair["dataset_id"]),
+                "settings": s_obj,
+                "expr": gr.repaired_expression or expr_use,
+                "pids": list(pair.get("parent_alpha_ids") or []),
+            }
+        )
+
+    ab_buckets: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for it in ab_items:
+        md5 = compute_alpha_md5(it["expr"], it["settings"])
+        if md5 in existing_md5s:
+            continue
+        existing_md5s.add(md5)
+        ab_buckets.setdefault((it["rule"], settings_signature(it["settings"])), []).append(it)
+
+    for (r_label, _ssig), items in ab_buckets.items():
+        n_full = (len(items) // EXACT_BATCH_SIZE) * EXACT_BATCH_SIZE
+        for i in range(0, n_full, EXACT_BATCH_SIZE):
+            if len(batches) >= int(max_batches):
+                break
+            chunk = items[i : i + EXACT_BATCH_SIZE]
+            batches.append(
+                make_batch(
+                    [c["expr"] for c in chunk],
+                    chunk[0]["settings"],
+                    chunk[0]["dataset_id"],
+                    rule=r_label,
+                    producer="ingest_evolve",
+                    envelope_id=envelope.task_id,
+                    envelope_sha256=envelope.envelope_sha256,
+                    source_alpha_ids=sorted({p for c in chunk for p in c["pids"]}),
+                    parent_alpha_ids_per_item=[c["pids"] for c in chunk],
+                )
+            )
+            rule_counts[r_label] = rule_counts.get(r_label, 0) + 1
+
+    # 2. Rule C: each mother's 4 slots form 1 sealed Exact-4 batch with optimization_meta_per_item
+    mothers_by_id = {str(m["alpha_id"]): m for m in envelope.payload.get("mothers", [])}
+    for presc in parsed.parent_prescriptions:
+        if len(batches) >= int(max_batches):
+            break
+        mother = mothers_by_id.get(presc.parent_alpha_id)
+        if mother is None:
+            raise TaskResultValidationError(f"Unknown parent_alpha_id in parent_prescriptions: {presc.parent_alpha_id}")
+        allowed_pids = set(mother.get("allowed_prescription_ids") or [])
+        blocked_sigs = {str(x).strip().lower() for x in (mother.get("blocked_tactic_signatures") or [])}
+
+        s_dict = dict(mother["settings"])
+        for k, v in (presc.shared_settings_override or {}).items():
+            if k in {"neutralization", "decay", "truncation", "max_trade"} and v is not None:
+                s_dict[k] = v
+        s_dict["simulation_mode"] = mode
+        s_obj = settings_from_dict(s_dict)
+
+        slot_exprs: list[str] = []
+        slot_metas: list[dict[str, Any]] = []
+        for slot in presc.slots:
+            if slot.slot_type == "convergent" and allowed_pids and slot.prescription_id not in allowed_pids:
+                raise TaskResultValidationError(
+                    f"Parent {presc.parent_alpha_id} slot {slot.slot_index}: prescription_id '{slot.prescription_id}' not in allowed menu {sorted(allowed_pids)}"
+                )
+            if slot.tactic_signature.strip().lower() in blocked_sigs:
+                raise TaskResultValidationError(
+                    f"Parent {presc.parent_alpha_id} slot {slot.slot_index}: tactic_signature '{slot.tactic_signature}' is blacklisted"
+                )
+            gr = check_expression(
+                slot.expression,
+                storage=storage,
+                region=reg_u,
+                delay=dly,
+                universe=s_obj.universe,
+                cfg=full_cfg,
+                gate_cfg=gc,
+            )
+            if not gr.ok:
+                raise TaskResultValidationError(
+                    f"Parent {presc.parent_alpha_id} slot {slot.slot_index} failed expression_gate: {'; '.join(gr.errors)}"
+                )
+            rep_expr = gr.repaired_expression or slot.expression
+            md5 = compute_alpha_md5(rep_expr, s_obj)
+            if md5 in existing_md5s:
+                raise TaskResultValidationError(
+                    f"Parent {presc.parent_alpha_id} slot {slot.slot_index}: duplicate MD5 already exists"
+                )
+            existing_md5s.add(md5)
+            slot_exprs.append(rep_expr)
+            slot_metas.append(
+                {
+                    "task_id": envelope.task_id,
+                    "parent_alpha_id": presc.parent_alpha_id,
+                    "symptom_code": str(mother.get("primary_symptom") or "WEAK_SHARPE_WITH_POTENTIAL"),
+                    "slot_index": slot.slot_index,
+                    "slot_type": slot.slot_type,
+                    "prescription_id": slot.prescription_id,
+                    "tactic_signature": slot.tactic_signature,
+                    "category": str(mother["dataset_id"]),
+                }
+            )
+
+        r_label = f"C_ai_{mother.get('primary_symptom', 'opt')}"
+        batches.append(
+            make_batch(
+                slot_exprs,
+                s_obj,
+                str(mother["dataset_id"]),
+                rule=r_label,
+                producer="ingest_evolve",
+                envelope_id=envelope.task_id,
+                envelope_sha256=envelope.envelope_sha256,
+                source_alpha_ids=[presc.parent_alpha_id],
+                parent_alpha_ids_per_item=[[presc.parent_alpha_id] for _ in range(EXACT_BATCH_SIZE)],
+                optimization_meta_per_item=slot_metas,
+            )
+        )
+        rule_counts[r_label] = rule_counts.get(r_label, 0) + 1
+
+    op = Path(out_wave_path)
+    op.parent.mkdir(parents=True, exist_ok=True)
+    op.write_text(json.dumps(batches, indent=2, ensure_ascii=False), encoding="utf-8")
+
+    if rule_counts:
+        try:
+            record_rule_usage(region=reg_u, rules=rule_counts, cfg=full_cfg)
+        except Exception:
+            pass
+
+    exchange.archive_task_pair(t_path, r_path)
+    return {
+        "batches": batches,
+        "summary": {
+            "region": reg_u,
+            "batches": len(batches),
+            "total_sims": len(batches) * EXACT_BATCH_SIZE,
+            "rule_counts": rule_counts,
+            "envelope_id": envelope.task_id,
+            "output_path": str(op),
+        },
+    }

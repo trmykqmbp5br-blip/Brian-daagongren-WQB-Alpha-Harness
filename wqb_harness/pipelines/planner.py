@@ -157,6 +157,18 @@ class Planner:
                 dedup_key=f"opt:{s_reg}:{stuck_row[2]}",
             )
 
+        undistilled = self.scheduler.storage.fetch_undistilled_breakthroughs()
+        if undistilled:
+            d_reg = str(undistilled[0]["region"]).upper()
+            d_ds = undistilled[0].get("dataset_id")
+            self.scheduler.enqueue(
+                "distill",
+                {"region": d_reg, "dataset": d_ds},
+                pool="llm",
+                priority=35,
+                dedup_key=f"distill:{d_reg}",
+            )
+
     def _pending_seed_count(self) -> int:
         with self.scheduler.storage._connect() as conn:
             row = conn.execute("SELECT COUNT(*) AS n FROM seed_signals WHERE status='PENDING'").fetchone()

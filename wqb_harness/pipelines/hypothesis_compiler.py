@@ -282,7 +282,10 @@ def compile_spec(
     dataset_id = str(spec.get("dataset_id") or spec.get("spec_name") or "spec_wave")
     slot_type = str(spec.get("slot_type") or "RA").upper()
     thesis = str(spec.get("economic_thesis") or "").strip()
-    templates = list(spec.get("templates") or ["standalone_rank", "pair_sum_gaussian"])
+    templates = list(
+        spec.get("templates")
+        or ([] if spec.get("custom_templates") else ["standalone_rank", "pair_sum_gaussian"])
+    )
     do_compress = bool(spec.get("op_compress", True))
 
     probe_freqs = {
@@ -456,3 +459,253 @@ def compile_spec_file(
     op.write_text(json.dumps(result["batches"], indent=2, ensure_ascii=False), encoding="utf-8")
     result["summary"]["output_path"] = str(op)
     return result
+
+
+# ---------------------------------------------------------------------------
+# Station 1 Embedded AI Contract: prepare-hypothesis / ingest-hypothesis
+# ---------------------------------------------------------------------------
+from typing import Literal
+from pydantic import BaseModel, Field
+
+
+class HypothesisSpecResponse(BaseModel):
+    """Schema-validated Station 1 hypothesis Spec authored by embedded AI inside TaskExchange."""
+
+    envelope_sha256: str = ""
+    spec_name: str = Field(..., min_length=1)
+    slot_type: Literal["PPA", "PURE_ATOM", "PYRAMID_RA", "RA"] = "PURE_ATOM"
+    economic_thesis: str = Field(..., min_length=10)
+    falsification_rule: str = Field(..., min_length=5)
+    kb_citations: list[str] = Field(default_factory=list)
+    rationale: str = Field(..., min_length=15)
+    pillars: dict[str, list[str]] = Field(..., min_length=1)
+    crowding_field: str | None = None
+    templates: list[str] = Field(default_factory=list)
+    custom_templates: list[str] = Field(default_factory=list)
+    include_negative_controls: bool = False
+    allow_cross_dataset: bool = False
+    grid: dict[str, Any] = Field(default_factory=dict)
+    backfill_window: int = 63
+    max_group_backfill: int = 2
+
+
+def prepare_hypothesis_task(
+    storage: StorageManager,
+    kb_store: Any,
+    exchange: Any,
+    *,
+    region: str,
+    delay: int = 1,
+    universe: str = "TOP500",
+    dataset_id: str,
+    category: str = "",
+    slot_type: str | None = None,
+    field_limit: int = 80,
+    cfg: dict[str, Any] | None = None,
+    dry_run: bool = False,
+) -> Path:
+    """Export a sealed Station-1 ``hypothesis_spec`` TaskEnvelope with 4-level Pyramid KB context."""
+    from wqb_harness.core.prompts import sanitize_fields_for_prompt
+    from wqb_harness.pipelines.handoff import build_handoff_summary
+
+    full_cfg = cfg if cfg is not None else load_settings()
+    reg_u = region.upper()
+    dly = int(delay)
+    univ_u = universe.upper()
+    cat_clean = category or dataset_id
+
+    fields = storage.get_cached_datafields(
+        region=reg_u, delay=dly, universe=univ_u, dataset_id=dataset_id, require_complete=True,
+    )
+    if not fields:
+        with storage._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT field_id, field_type, description
+                FROM datafields_cache
+                WHERE region = ? AND delay = ? AND dataset_id = ?
+                ORDER BY field_id ASC
+                """,
+                (reg_u, dly, dataset_id),
+            ).fetchall()
+        fields = [
+            {"id": str(r[0]), "type": str(r[1] or "MATRIX"), "description": str(r[2] or "")}
+            for r in rows
+            if r[0]
+        ]
+
+    if not fields:
+        raise SpecValidationError(
+            f"No complete cached fields for {reg_u}/D{dly}/{univ_u}/{dataset_id}. Run sync-fields first."
+        )
+
+    ban_res = storage.check_fields_allowed([str(f["id"]) for f in fields if f.get("id")], reg_u)
+    banned_set = set(ban_res.get("banned_fields") or [])
+    eligible_fields = [f for f in fields if str(f.get("id") or "") not in banned_set][: int(field_limit)]
+
+    probe_freqs = {
+        str(p["field_id"]): str(p.get("update_frequency") or "")
+        for p in storage.get_field_probe_profiles(region=reg_u, dataset_id=dataset_id)
+        if p.get("field_id") and p.get("update_frequency")
+    }
+    clean_fields = sanitize_fields_for_prompt(eligible_fields)
+    type_by_id = {str(f.get("id")): str(f.get("type") or "MATRIX").upper() for f in eligible_fields}
+    for cf in clean_fields:
+        cf["type"] = type_by_id.get(cf["id"], "MATRIX")
+        freq = probe_freqs.get(cf["id"])
+        if freq:
+            cf["description"] = f"{cf['description']} [FREQ:{freq}]"
+
+    handoff_summary = build_handoff_summary(storage, region=reg_u, delay=dly, cfg=full_cfg)
+    resolved_slot = str(
+        slot_type or ("PURE_ATOM" if handoff_summary.get("atom_recovery_priority") else "RA")
+    ).upper()
+    kb_pyramid = kb_store.build_pyramid_context(
+        region=reg_u,
+        delay=dly,
+        category=cat_clean,
+        slot_type=resolved_slot,
+        query_hint=dataset_id,
+    )
+    builtin_names = sorted(load_builtin_templates_meta().keys())
+
+    env = exchange.create_envelope(
+        task_type="hypothesis_spec",
+        context={
+            "region": reg_u,
+            "delay": dly,
+            "universe": univ_u,
+            "dataset_id": dataset_id,
+            "category": cat_clean,
+            "slot_type": resolved_slot,
+            "slot_recommendations": handoff_summary.get("slot_recommendations", []),
+            "kb_pyramid": kb_pyramid,
+        },
+        instructions=[
+            "Design a grounded economic hypothesis Spec using ONLY the provided field IDs.",
+            "Cite at least one KB prescription or rule in kb_citations and declare a concrete falsification_rule.",
+            f"Respect Lesson 61 for slot_type={resolved_slot}: D1 PURE_ATOM/PYRAMID_RA needs ops>8 or fields>3; PPA needs delay=1, ppa_calls<=8, fields<=3.",
+            "In custom_templates, use {field} (iterates over all pillar fields), {field:<exact_field_id>}, and optional {crowd}.",
+            "Echo context/envelope_sha256 into envelope_sha256 and return strict JSON matching output_schema.",
+        ],
+        payload={
+            "dataset_id": dataset_id,
+            "builtin_templates": builtin_names,
+            "fields": clean_fields,
+        },
+        response_model=HypothesisSpecResponse,
+    )
+    dry_flag = "--dry-run" if dry_run else ""
+    return exchange.write_task(env, extra_ingest_flags=dry_flag)
+
+
+def ingest_hypothesis_task(
+    storage: StorageManager,
+    kb_store: Any,
+    exchange: Any,
+    *,
+    result_path: str | Path,
+    out_wave_path: str | Path,
+    task_path: str | Path | None = None,
+    sim_mode: str | None = None,
+    cfg: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Validate AI-authored HypothesisSpecResponse against envelope & blockers, then compile sealed Wave JSON."""
+    from wqb_harness.core.task_exchange import TaskResultValidationError
+    from wqb_harness.pipelines.payout_common import compute_batch_seal
+
+    full_cfg = cfg if cfg is not None else load_settings()
+    r_path = Path(result_path)
+    t_path = Path(task_path) if task_path is not None else exchange.find_matching_task_path(r_path)
+    if t_path is None or not t_path.is_file():
+        raise TaskResultValidationError(f"Could not locate matching hyp_task_*.json for {r_path}")
+
+    envelope = exchange.load_envelope(t_path)
+    parsed = exchange.load_and_validate_result(r_path, HypothesisSpecResponse)
+    if parsed.envelope_sha256 and envelope.envelope_sha256 and parsed.envelope_sha256 != envelope.envelope_sha256:
+        raise TaskResultValidationError("envelope_sha256 mismatch between hyp_task and result JSON")
+
+    ctx = envelope.context
+    reg_u = str(ctx["region"]).upper()
+    blockers = kb_store.load_blockers(reg_u, category=str(ctx.get("category") or ctx["dataset_id"]))
+    blocked_sigs = [b.tactic_signature.strip().lower() for b in blockers if b.tactic_signature.strip()]
+    for tmpl in parsed.custom_templates:
+        low = tmpl.lower()
+        for bs in blocked_sigs:
+            if bs and bs in low:
+                raise TaskResultValidationError(
+                    f"custom_template references blacklisted tactic_signature '{bs}': {tmpl}"
+                )
+
+    custom_dict = {f"ai_{i}": {"template": t} for i, t in enumerate(parsed.custom_templates, 1)}
+    eff_templates = list(parsed.templates) + [f"custom:{k}" for k in custom_dict.keys()]
+
+    spec_dict: dict[str, Any] = {
+        "spec_name": parsed.spec_name,
+        "region": reg_u,
+        "delay": int(ctx["delay"]),
+        "universe": str(ctx["universe"]).upper(),
+        "dataset_id": str(ctx["dataset_id"]),
+        "slot_type": parsed.slot_type,
+        "economic_thesis": parsed.economic_thesis,
+        "falsification_rule": parsed.falsification_rule,
+        "pillars": parsed.pillars,
+        "crowding_field": parsed.crowding_field,
+        "templates": eff_templates,
+        "custom_templates": custom_dict,
+        "include_negative_controls": parsed.include_negative_controls,
+        "allow_cross_dataset": parsed.allow_cross_dataset,
+        "grid": parsed.grid or {"decay": [6], "neutralization": ["INDUSTRY"], "truncation": [0.03]},
+        "backfill_window": int(parsed.backfill_window),
+        "max_group_backfill": int(parsed.max_group_backfill),
+    }
+
+    compiled = compile_spec(spec_dict, storage=storage, cfg=full_cfg, sim_mode=sim_mode)
+    for b in compiled["batches"]:
+        b["producer"] = "ingest_hypothesis"
+        b["envelope_id"] = envelope.task_id
+        b["envelope_sha256"] = envelope.envelope_sha256
+        b["batch_seal"] = compute_batch_seal(b)
+
+    op = Path(out_wave_path)
+    op.parent.mkdir(parents=True, exist_ok=True)
+    op.write_text(json.dumps(compiled["batches"], indent=2, ensure_ascii=False), encoding="utf-8")
+
+    # Persist representative hypothesis lineage into seed_signals
+    seen_exprs = storage.get_existing_seed_expressions(
+        region=reg_u,
+        delay=int(ctx["delay"]),
+        universe=str(ctx["universe"]).upper(),
+        dataset_id=str(ctx["dataset_id"]),
+    )
+    persisted = 0
+    for b in compiled["batches"]:
+        for ex in b.get("expressions", []):
+            if persisted >= 20:
+                break
+            if ex.replace(" ", "") in seen_exprs:
+                continue
+            seen_exprs.add(ex.replace(" ", ""))
+            try:
+                storage.insert_seed_signal(
+                    region=reg_u,
+                    delay=int(ctx["delay"]),
+                    universe=str(ctx["universe"]).upper(),
+                    category=str(ctx.get("category") or ctx["dataset_id"]),
+                    dataset_id=str(ctx["dataset_id"]),
+                    expression=ex,
+                    hypothesis=parsed.economic_thesis,
+                    economic_mechanism=parsed.rationale,
+                    negative_control=parsed.falsification_rule,
+                    fields=sorted({f for fl in parsed.pillars.values() for f in fl}),
+                    status="EXPLORED",
+                )
+                persisted += 1
+            except Exception:
+                pass
+
+    exchange.archive_task_pair(t_path, r_path)
+    compiled["summary"]["output_path"] = str(op)
+    compiled["summary"]["envelope_id"] = envelope.task_id
+    compiled["summary"]["seed_signals_recorded"] = persisted
+    return compiled
