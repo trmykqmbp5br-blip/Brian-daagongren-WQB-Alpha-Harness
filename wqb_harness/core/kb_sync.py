@@ -201,7 +201,7 @@ class KBSyncManager:
                 continue
 
             existing_syms = [s.strip().upper() for s in str(d.get("symptom_tags") or "").split(",") if s.strip()]
-            merged_syms = list(dict.fromkeys(existing_syms + res.symptom_tags))
+            merged_syms = list(dict.fromkeys(existing_syms + res.symptom_tags + res.concept_tags))
             existing_kws = [k.strip() for k in str(d.get("keywords") or "").split(",") if k.strip()]
             merged_kws = list(dict.fromkeys(existing_kws + res.keywords))
             existing_tpls = [t.strip() for t in str(d.get("code_templates") or "").split(";") if t.strip()]
@@ -228,7 +228,7 @@ class KBSyncManager:
                     item_id=iid,
                     title=res.clean_title,
                     symptom_tags=merged_syms,
-                    qa_summary=res.clean_body[:600],
+                    qa_summary=res.clean_body[:2000],
                     code_templates=merged_tpls,
                     vote_count=int(d.get("vote_count") or 0),
                 )
@@ -348,7 +348,7 @@ class KBSyncManager:
                     batch.append((
                         iid, f"sqlite:{tbl}", title,
                         str(d.get("symptom_tags") or ""), str(d.get("keywords") or ""),
-                        body[:2000], str(d.get("code_templates") or ""),
+                        body, str(d.get("code_templates") or ""),
                         vote_count, comment_count,
                         str(d.get("post_date") or d.get("created_at") or ""),
                         str(d.get("raw_url") or d.get("url") or ""),

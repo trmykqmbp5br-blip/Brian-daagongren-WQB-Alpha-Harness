@@ -32,6 +32,19 @@ _SYMPTOM_HINT_MAP: dict[str, tuple[str, ...]] = {
     "LOW_MARGIN": ("low_margin", "margin", "bps", "万分之"),
 }
 
+# Platform fundamentals that must NOT be dropped just because a post has no
+# FastExpr code or few votes (e.g. "Osmosis Points explained" is core knowledge).
+# These tags feed KB Layer 2 retrieval alongside symptom tags.
+_CONCEPT_HINT_MAP: dict[str, tuple[str, ...]] = {
+    "OSMOSIS": ("osmosis", "osmotic", "daily os", "combined osmosis", "渗透"),
+    "VALUE_FACTOR": ("value factor", " vf ", "vf=", "vf =", "价值因子"),
+    "PYRAMID": ("pyramid", "pyramid multiplier", "金字塔", "theme multiplier", "effective pyramid"),
+    "SUBMISSION": ("submission", "submit", "submittable", "提交", "active", "unsubmitted"),
+    "COMBINED_ALPHA": ("combined alpha", "combo alpha", "superalpha", "超级因子", "组合因子"),
+    "PYRAMID_THEME": ("theme", "power pool", "iqc", "主题", "比赛"),
+    "GENIUS": ("genius", "等级", "score", "评分", "六维"),
+}
+
 _FASTEXPR_CALL_RE: re.Pattern[str] = re.compile(
     r"\b(?:ts_[a-z_]+|group_[a-z_]+|vec_[a-z_]+|winsorize|hump|trade_when|if_else|vector_neut|regression_proj|quantile|bucket|signed_power|scale|zscore|rank)\s*\([^;\n]{2,140}\)"
 )
@@ -45,6 +58,7 @@ class CleanedPostResult:
     clean_title: str
     clean_body: str
     symptom_tags: list[str] = field(default_factory=list)
+    concept_tags: list[str] = field(default_factory=list)
     keywords: list[str] = field(default_factory=list)
     code_templates: list[str] = field(default_factory=list)
     drop_reason: str = ""
@@ -137,7 +151,16 @@ def clean_forum_post_deterministic(
                 if h not in detected_keywords:
                     detected_keywords.append(h)
 
-    if len(combined) < min_body_chars and not code_matches:
+    detected_concepts: list[str] = []
+    for concept, hints in _CONCEPT_HINT_MAP.items():
+        for h in hints:
+            if h in low_blob:
+                if concept not in detected_concepts:
+                    detected_concepts.append(concept)
+                if h not in detected_keywords:
+                    detected_keywords.append(h)
+
+    if len(combined) < min_body_chars and not code_matches and not detected_concepts:
         return CleanedPostResult(
             keep=False,
             clean_title=clean_t,
@@ -145,7 +168,10 @@ def clean_forum_post_deterministic(
             drop_reason="body_too_short_or_water",
         )
 
-    if not code_matches and not detected_symptoms and int(vote_count) < min_votes_without_code:
+    # Platform fundamentals (Osmosis/VF/Pyramid...) are core knowledge even with
+    # no code and low votes — never drop a post that teaches a concept.
+    if (not code_matches and not detected_symptoms and not detected_concepts
+            and int(vote_count) < min_votes_without_code):
         return CleanedPostResult(
             keep=False,
             clean_title=clean_t,
@@ -156,8 +182,9 @@ def clean_forum_post_deterministic(
     return CleanedPostResult(
         keep=True,
         clean_title=clean_t or "Untitled WQB Note",
-        clean_body=combined[:3000],
+        clean_body=combined,
         symptom_tags=detected_symptoms,
+        concept_tags=detected_concepts,
         keywords=detected_keywords[:12],
         code_templates=code_matches[:6],
     )

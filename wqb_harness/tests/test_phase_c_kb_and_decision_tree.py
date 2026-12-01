@@ -132,3 +132,30 @@ def test_memory_graph_candidate_vs_two_parent_verified_decision_tree_promotion(t
     assert len(verified_notes) == 1
     assert "[[MASTER_DECISION_TREE]]" in verified_notes[0].read_text(encoding="utf-8")
     assert (tmp_path / "kb" / "decision_trees" / "SYMPTOM_PRESCRIPTIONS.md").is_file()
+
+def test_forum_cleaner_keeps_platform_fundamentals_without_code_or_votes() -> None:
+    # Osmosis / VF / Pyramid are core knowledge — must not be dropped just
+    # because a post has no FastExpr code and few votes.
+    osmo = clean_forum_post_deterministic(
+        title="What are Osmosis Points and how is allocation decided?",
+        body="Daily Osmosis Rank and Combined Osmosis measure how submitted alphas are allocated. "
+             "The exact mechanics are not public but the score affects VF over the rolling 3-month window.",
+        vote_count=0,
+    )
+    assert osmo.keep is True
+    assert "OSMOSIS" in osmo.concept_tags
+    assert any("osmosis" in k for k in osmo.keywords)
+
+    pyramid = clean_forum_post_deterministic(
+        title="DEU D1 MODEL pyramid multiplier explained",
+        body="The DEU D1 MODEL pyramid multiplier is 1.8x. Effective pyramid count determines the bonus.",
+        vote_count=1,
+    )
+    assert pyramid.keep is True
+    assert "PYRAMID" in pyramid.concept_tags
+
+    # True water still dropped
+    water = clean_forum_post_deterministic(
+        title="新人报到", body="大家好，今天刚注册，多多指教！", vote_count=0,
+    )
+    assert water.keep is False
