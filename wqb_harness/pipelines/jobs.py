@@ -5,6 +5,8 @@ import logging
 from pathlib import Path
 from typing import Any, Callable
 
+from wqb_harness.core.config import PACKAGE_ROOT
+
 logger = logging.getLogger(__name__)
 
 
@@ -20,10 +22,20 @@ def build_handlers(
     def _kb_sync(payload: dict[str, Any]) -> dict[str, Any]:
         from wqb_harness.core.kb_store import KBStore
         from wqb_harness.core.kb_sync import KBSyncManager
+        from wqb_harness.core.kb_drive_export import export_kb_markdown
 
         kb = KBStore(config=cfg, kb_dir=kb_dir)
         syncer = KBSyncManager(kb, config=cfg)
-        return syncer.sync(auto_clean=bool(payload.get("auto_clean", True)))
+        result = syncer.sync(auto_clean=bool(payload.get("auto_clean", True)))
+        # Export refreshed md files into a plain folder for user-managed Drive sync.
+        if bool(payload.get("export_drive", True)):
+            try:
+                result["drive_export"] = export_kb_markdown(
+                    kb_dir=kb_dir or (PACKAGE_ROOT / "kb")
+                )
+            except Exception as exc:
+                result["drive_export"] = {"error": str(exc)}
+        return result
 
     def _radar(payload: dict[str, Any]) -> dict[str, Any]:
         return {"radar": "noop"}
