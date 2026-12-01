@@ -26,3 +26,6 @@ Primary workflow: **unattended daemon** (`harness_cli daemon`, durable `job_queu
 2. **Symptom Optimization**: Strictly fill **3 convergent slots** (citing provided `prescription_id`s, avoiding all Blockers) + **1 exploration slot** (4 slots sharing one `shared_settings`).
 3. **Two-Sided Audit**: Guard against post-hoc rationalization; always provide `>= 2` concrete `counter_arguments_and_risks` before giving a verdict.
 4. **Strict Schema**: Output pure JSON conforming exactly to the task's embedded `output_schema`.
+
+## Google Drive code mirror (for Gemini web analysis)
+`.git/hooks/post-commit` and `post-merge` auto-mirror code+docs (no DBs, no `kb/`, no venv) to `G:\我的云端硬盘\wqb_harness_sync` after every commit/merge. Core logic: `scripts/gdrive_sync.py`. Hooks live in `.git/hooks` (not tracked by git) — after cloning on a new machine, reinstall with `python scripts/gdrive_sync.py --install`. Sync failures never block a commit. Manual one-off: `python scripts/gdrive_sync.py`.

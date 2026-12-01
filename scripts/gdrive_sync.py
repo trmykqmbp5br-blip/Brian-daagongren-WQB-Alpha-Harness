@@ -1,7 +1,7 @@
 """Mirror code + docs from wqb_harness into the Google Drive sync folder.
 
-Single source of truth for both the manual .bat and the git hooks.
-Used by: .git/hooks/post-commit, .git/hooks/post-merge, sync_to_gdrive.bat.
+Single source of truth for the git hooks (and manual one-off runs).
+Used by: .git/hooks/post-commit, .git/hooks/post-merge.
 
 Run manually:  python scripts/gdrive_sync.py
 Install hooks: python scripts/gdrive_sync.py --install
