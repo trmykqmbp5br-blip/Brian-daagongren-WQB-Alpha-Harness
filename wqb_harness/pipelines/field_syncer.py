@@ -1,0 +1,174 @@
+"""Pure-Python Bulk Datafield Syncer (0 simulation quota, 0 LLM).
+
+Fetches `/data-sets` and `/data-fields` from WorldQuant BRAIN and persists them
+into local `datafields_cache` in `wqb_state.db` so mining sessions never need to
+spawn parallel ad-hoc fetch scripts.
+"""
+from __future__ import annotations
+
+import logging
+from typing import Any, Sequence
+
+from wqb_harness.core.brain_api import get_datafields, get_datasets
+from wqb_harness.core.config import load_settings
+from wqb_harness.core.storage import StorageManager
+
+logger = logging.getLogger("wqb_harness.field_syncer")
+
+DEFAULT_SYNC_TARGETS: tuple[str, ...] = (
+    "DEU/1/TOP500",
+    "DEU/0/TOP500",
+    "EUR/1/TOP800",
+    "USA/1/TOP3000",
+)
+
+
+def parse_target(spec: str) -> tuple[str, int, str]:
+    """Parse 'REGION/DELAY/UNIVERSE' (e.g. 'DEU/0/TOP500') into (region, delay, universe)."""
+    parts = [p.strip() for p in str(spec).split("/") if p.strip()]
+    if len(parts) != 3:
+        raise ValueError(f"Invalid sync target {spec!r}; expected REGION/DELAY/UNIVERSE (e.g. DEU/0/TOP500)")
+    region = parts[0].upper()
+    try:
+        delay = int(parts[1])
+    except ValueError as exc:
+        raise ValueError(f"Invalid delay in target {spec!r}") from exc
+    universe = parts[2].upper()
+    return region, delay, universe
+
+
+def sync_target_fields(
+    adapter: Any,
+    storage: StorageManager,
+    *,
+    region: str,
+    delay: int,
+    universe: str,
+    category: str = "",
+    dataset_ids: Sequence[str] | None = None,
+    skip_fresh: bool = True,
+    stale_days: int = 14,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Sync all (or selected) datasets & fields for one (region, delay, universe) into SQLite."""
+    reg = region.upper()
+    dly = int(delay)
+    univ = universe.upper()
+    target_label = f"{reg}/{dly}/{univ}"
+
+    if dry_run:
+        return {
+            "target": target_label,
+            "dry_run": True,
+            "datasets_total": len(dataset_ids) if dataset_ids else 0,
+            "datasets_synced": 0,
+            "skipped_fresh": 0,
+            "fields_upserted": 0,
+            "errors": [],
+        }
+
+    adapter._ensure_session()
+    if dataset_ids:
+        ds_list = [str(d).strip() for d in dataset_ids if str(d).strip()]
+    else:
+        raw_ds = get_datasets(
+            adapter.http,
+            region=reg,
+            delay=dly,
+            universe=univ,
+            category=category,
+        )
+        ds_list = [str(d.get("id") or "").strip() for d in raw_ds if isinstance(d, dict) and d.get("id")]
+
+    datasets_synced = 0
+    skipped_fresh = 0
+    fields_upserted = 0
+    errors: list[str] = []
+
+    for ds_id in ds_list:
+        if skip_fresh:
+            cached = storage.get_cached_datafields(
+                region=reg,
+                delay=dly,
+                universe=univ,
+                dataset_id=ds_id,
+                stale_days=stale_days,
+            )
+            if cached:
+                skipped_fresh += 1
+                continue
+
+        try:
+            fields = get_datafields(
+                adapter.http,
+                region=reg,
+                delay=dly,
+                universe=univ,
+                dataset_id=ds_id,
+                data_type="ALL",
+            )
+            n = storage.upsert_datafields_cache(
+                region=reg,
+                delay=dly,
+                universe=univ,
+                dataset_id=ds_id,
+                fields=fields,
+            )
+            datasets_synced += 1
+            fields_upserted += n
+            logger.info("[sync-fields] %s %s: %d fields cached", target_label, ds_id, n)
+        except Exception as exc:
+            msg = f"{target_label} {ds_id}: {exc}"
+            errors.append(msg)
+            logger.warning("[sync-fields] FAILED %s", msg)
+
+    return {
+        "target": target_label,
+        "dry_run": False,
+        "datasets_total": len(ds_list),
+        "datasets_synced": datasets_synced,
+        "skipped_fresh": skipped_fresh,
+        "fields_upserted": fields_upserted,
+        "errors": errors,
+    }
+
+
+def sync_all_targets(
+    adapter: Any,
+    storage: StorageManager,
+    targets: Sequence[str] = DEFAULT_SYNC_TARGETS,
+    *,
+    category: str = "",
+    dataset_ids: Sequence[str] | None = None,
+    skip_fresh: bool = True,
+    stale_days: int = 14,
+    dry_run: bool = False,
+    cfg: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Sync multiple REGION/DELAY/UNIVERSE targets sequentially into datafields_cache."""
+    full_cfg = cfg if cfg is not None else load_settings()
+    eff_stale = int((full_cfg.get("datafields_cache") or {}).get("stale_days", stale_days))
+    per_target: list[dict[str, Any]] = []
+    for raw_t in targets:
+        reg, dly, univ = parse_target(raw_t)
+        res = sync_target_fields(
+            adapter,
+            storage,
+            region=reg,
+            delay=dly,
+            universe=univ,
+            category=category,
+            dataset_ids=dataset_ids,
+            skip_fresh=skip_fresh,
+            stale_days=eff_stale,
+            dry_run=dry_run,
+        )
+        per_target.append(res)
+
+    return {
+        "targets": per_target,
+        "total_datasets_synced": sum(r["datasets_synced"] for r in per_target),
+        "total_skipped_fresh": sum(r["skipped_fresh"] for r in per_target),
+        "total_fields_upserted": sum(r["fields_upserted"] for r in per_target),
+        "errors": [e for r in per_target for e in r.get("errors", [])],
+    }

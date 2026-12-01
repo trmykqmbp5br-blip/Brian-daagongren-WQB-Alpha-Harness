@@ -8,11 +8,19 @@ description: >-
 
 # WQB Alpha Mining — Zero-Exploration Runbook
 
-## Rule #0: Do NOT Explore the Repo
-- Do **NOT** list project directories, read `wqb_harness/` Python files, or read old handover docs.
+## Rule #0: Do NOT Explore the Repo or Fetch Fields via Ad-Hoc AI Scripts
+- Do **NOT** list project directories, read `wqb_harness/` Python files, read old handover docs, or write ad-hoc scripts to fetch `/data-fields` in parallel.
 - Start every mining session with **one read-only command** to get live quota, DB pool, cached datasets, and guardrails:
   ```powershell
   & "d:\Brian 打工人\.venv\Scripts\python.exe" -m wqb_harness.pipelines.harness_cli mining-brief --region DEU
+  ```
+- To inspect fields of a cached dataset locally (0 network):
+  ```powershell
+  & "d:\Brian 打工人\.venv\Scripts\python.exe" -m wqb_harness.pipelines.harness_cli mining-brief --region DEU --delay 1 --dataset <dataset_id>
+  ```
+- If a `(region, delay)` is missing from local `datafields_cache` (0 sim quota, pure Python):
+  ```powershell
+  & "d:\Brian 打工人\.venv\Scripts\python.exe" -m wqb_harness.pipelines.harness_cli sync-fields --targets DEU/0/TOP500,DEU/1/TOP500
   ```
 
 ## Hard Guardrails (Never Violate)

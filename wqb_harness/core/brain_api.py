@@ -131,13 +131,31 @@ def get_datasets(
     region: str = "USA",
     delay: int = 1,
     universe: str = "TOP3000",
+    category: str = "",
 ) -> list[dict[str, Any]]:
-    """Fetch real dataset catalogue from the platform /data-sets endpoint."""
-    params = {"instrumentType": instrument_type, "region": region.upper(),
-              "delay": int(delay), "universe": universe.upper()}
-    resp = http.request("GET", API + "/data-sets", params=params)
-    payload = resp.json() or {}
-    return list(payload.get("results") or [])
+    """Fetch full dataset catalogue from the platform /data-sets endpoint (paginated)."""
+    results: list[dict[str, Any]] = []
+    limit = 50
+    offset = 0
+    while True:
+        params: dict[str, Any] = {
+            "instrumentType": instrument_type,
+            "region": region.upper(),
+            "delay": int(delay),
+            "universe": universe.upper(),
+            "limit": limit,
+            "offset": offset,
+        }
+        if category:
+            params["category"] = category
+        payload = http.request("GET", API + "/data-sets", params=params).json() or {}
+        batch = list(payload.get("results") or [])
+        results.extend(batch)
+        total = payload.get("count")
+        offset += limit
+        if not batch or len(batch) < limit or (total is not None and len(results) >= int(total)):
+            break
+    return results
 
 
 def get_operators(http: BrainHttp) -> list[dict[str, Any]]:

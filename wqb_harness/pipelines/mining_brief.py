@@ -20,6 +20,8 @@ def build_mining_brief(
     *,
     region: str = "DEU",
     delay: int = 1,
+    dataset: str | None = None,
+    field_limit: int = 80,
     cfg: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Collect a compact read-only mining snapshot from DB and settings."""
@@ -108,8 +110,41 @@ def build_mining_brief(
             (reg, cutoff_iso),
         ).fetchone()[0]
 
+        cov_rows = conn.execute(
+            """
+            SELECT region, delay, COUNT(DISTINCT dataset_id) AS ds_cnt, COUNT(*) AS f_cnt
+            FROM datafields_cache
+            GROUP BY region, delay
+            ORDER BY f_cnt DESC
+            """
+        ).fetchall()
+
+        dataset_fields: list[dict[str, Any]] = []
+        if dataset:
+            f_rows = conn.execute(
+                """
+                SELECT field_id, field_type, coverage, description
+                FROM datafields_cache
+                WHERE region = ? AND delay = ? AND dataset_id = ?
+                ORDER BY COALESCE(coverage, 0) DESC, field_id ASC
+                LIMIT ?
+                """,
+                (reg, dly, str(dataset), int(field_limit)),
+            ).fetchall()
+            dataset_fields = [
+                {
+                    "field_id": str(r[0]),
+                    "field_type": str(r[1] or "MATRIX"),
+                    "coverage": round(float(r[2]), 3) if r[2] is not None else None,
+                    "description": str(r[3] or "")[:80],
+                }
+                for r in f_rows
+            ]
+
     py_exe = r'"d:\Brian 打工人\.venv\Scripts\python.exe"'
     commands = {
+        "sync_fields": f"& {py_exe} -m wqb_harness.pipelines.harness_cli sync-fields --targets DEU/1/TOP500,DEU/0/TOP500",
+        "inspect_dataset_fields": f"& {py_exe} -m wqb_harness.pipelines.harness_cli mining-brief --region {reg} --delay {dly} --dataset <dataset_id>",
         "compile_spec": f"& {py_exe} -m wqb_harness.pipelines.harness_cli compile-spec --spec <spec.json> --out <wave.json> --sim-mode QUICK",
         "run_wave_quick": f"& {py_exe} -m wqb_harness.pipelines.harness_cli run-wave --wave <wave.json> --slots 4 --sim-mode QUICK",
         "promote_quick": f"& {py_exe} -m wqb_harness.pipelines.harness_cli promote-quick --region {reg} --delay {dly} --out <wave_full.json>",
@@ -159,6 +194,12 @@ def build_mining_brief(
             for r in tier_b_rows
         ],
         "cached_datasets": [{"dataset_id": str(r[0]), "field_count": int(r[1])} for r in ds_rows],
+        "cache_coverage": [
+            {"region": str(r[0]), "delay": int(r[1]), "datasets": int(r[2]), "fields": int(r[3])}
+            for r in cov_rows
+        ],
+        "dataset": dataset,
+        "dataset_fields": dataset_fields,
         "guardrails": guardrails,
         "commands": commands,
     }
@@ -206,6 +247,27 @@ def format_mining_brief_md(brief: dict[str, Any]) -> str:
                 f"| `{r['alpha_id']}` | `{r['dataset_id']}` | {r['sharpe']:.2f} | "
                 f"{r['fitness']:.2f} | {r['margin_bps']:.1f} |"
             )
+        lines.append("")
+
+    if brief.get("cache_coverage"):
+        cov_str = ", ".join(
+            f"`{x['region']}/D{x['delay']}`({x['datasets']}ds/{x['fields']}f)"
+            for x in brief["cache_coverage"]
+        )
+        lines.extend(["## Local Cache Coverage (All Regions/Delays)", cov_str, ""])
+
+    if brief.get("dataset"):
+        ds_name = brief["dataset"]
+        df_list = brief.get("dataset_fields") or []
+        lines.append(f"## Local Cached Fields: `{ds_name}` ({len(df_list)} shown)")
+        if df_list:
+            lines.append("| Field ID | Type | Cov | Description |")
+            lines.append("| :--- | :---: | :---: | :--- |")
+            for f in df_list:
+                cov_s = f"{f['coverage']:.2f}" if f["coverage"] is not None else "-"
+                lines.append(f"| `{f['field_id']}` | {f['field_type']} | {cov_s} | {f['description']} |")
+        else:
+            lines.append("_No cached fields found locally; run `sync-fields` first._")
         lines.append("")
 
     if brief["cached_datasets"]:

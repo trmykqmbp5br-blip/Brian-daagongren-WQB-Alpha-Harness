@@ -403,9 +403,17 @@ def _build_parser(default_max_sims: int) -> argparse.ArgumentParser:
     p_sa.add_argument("--skip-pc-check", action="store_true", help="Allow submit without local prod_corr < 0.70")
     p_sa.add_argument("--allow-untracked", action="store_true", help="Allow submit for alpha IDs not present in local DB")
 
+    p_sf = sub.add_parser("sync-fields", parents=[common], help="Bulk-sync BRAIN datafields into SQLite (0 sim quota)")
+    p_sf.add_argument("--targets", default="DEU/1/TOP500,DEU/0/TOP500", help="Comma-separated REGION/DELAY/UNIVERSE")
+    p_sf.add_argument("--category", default="", help="Optional dataset category filter")
+    p_sf.add_argument("--datasets", default="", help="Optional comma-separated dataset IDs")
+    p_sf.add_argument("--force", action="store_true", help="Re-fetch even if cached within stale_days")
+
     p_mb = sub.add_parser("mining-brief", parents=[common], help="Read-only mining brief (quota, pool, datasets, guardrails)")
     p_mb.add_argument("--region", default="DEU")
     p_mb.add_argument("--delay", type=int, default=1)
+    p_mb.add_argument("--dataset", default=None, help="List locally cached fields for this dataset (0 network)")
+    p_mb.add_argument("--field-limit", type=int, default=80)
     p_mb.add_argument("--json", action="store_true")
 
     return parser
@@ -843,10 +851,36 @@ def main(argv: Sequence[str] | None = None) -> int:
             ok = all((not r.errors) and (bool(args.dry_run) or r.verified_active) for r in outcomes)
             return 0 if ok else 1
 
+        if args.command == "sync-fields":
+            from wqb_harness.pipelines.field_syncer import sync_all_targets
+            st = StorageManager(db_path=_resolve_db_path(args), config=cfg)
+            adapter = None if bool(args.dry_run) else WQBAdapter(config=cfg, storage=st)
+            targets = [t.strip() for t in str(args.targets).split(",") if t.strip()]
+            ds_ids = [d.strip() for d in str(args.datasets).split(",") if d.strip()] or None
+            summary = sync_all_targets(
+                adapter,
+                st,
+                targets,
+                category=str(args.category or ""),
+                dataset_ids=ds_ids,
+                skip_fresh=not bool(getattr(args, "force", False)),
+                dry_run=bool(args.dry_run),
+                cfg=cfg,
+            )
+            print(json.dumps(summary, ensure_ascii=False, indent=2))
+            return 1 if summary.get("errors") else 0
+
         if args.command == "mining-brief":
             from wqb_harness.pipelines.mining_brief import build_mining_brief, format_mining_brief_md
             st = StorageManager(db_path=_resolve_db_path(args), config=cfg)
-            brief = build_mining_brief(st, region=args.region, delay=int(args.delay), cfg=cfg)
+            brief = build_mining_brief(
+                st,
+                region=args.region,
+                delay=int(args.delay),
+                dataset=getattr(args, "dataset", None),
+                field_limit=int(getattr(args, "field_limit", 80)),
+                cfg=cfg,
+            )
             if args.json:
                 print(json.dumps(brief, ensure_ascii=False, indent=2))
             else:
