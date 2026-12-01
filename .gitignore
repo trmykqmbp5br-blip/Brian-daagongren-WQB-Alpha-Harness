@@ -22,3 +22,6 @@ wqb_harness/kb/
 
 # transient sync temp dir
 .tmp.driveupload/
+
+# NotebookLM export volumes (local-only, generated from kb/)
+notebooklm_export/
