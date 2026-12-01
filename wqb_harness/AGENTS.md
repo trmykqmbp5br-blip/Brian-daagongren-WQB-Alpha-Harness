@@ -10,6 +10,7 @@ Primary workflow: **unattended daemon** (`harness_cli daemon`, durable `job_queu
 5. **No plaintext secrets**: never commit credentials/cookies/tokens; test fixtures must scrub e-mails to `***@***`.
 6. **Online authorization required**: live quota-consuming commands need explicit user approval; mark live network tests `@pytest.mark.live` (skipped by default).
 7. **Human review only**: passing audit sets `PENDING_REVIEW`, never auto-blue; approval is done by a human on the review page.
+8. **Git versioning is the only backup**: After ANY code/config/doc modification, commit and push to the private remote (`origin/master`) in a small, single-purpose commit before finishing — version history lives in git, not in local backups. Do NOT create local backups (the daily `backup` job is intentionally disabled; the `kb/` directory is local-only and excluded by `.gitignore`). Never commit `kb/`, credentials, cookies, tokens, or plaintext secrets. If a change cannot be pushed, report the blocker explicitly.
 
 ## Standard Zero-Key Workflow (`python -m wqb_harness.pipelines.harness_cli ...` or `start_web.bat`)
 1. **Inspect & Radar**: `status [--region USA]` | `radar` | `probe-fields --region USA --universe TOP3000 --dataset <ds>`
