@@ -1,0 +1,508 @@
+"""Symptom-driven Payout Evolution Generator (0-LLM) with unified expression_gate.
+
+Implements Rules A, B, and C with:
+  - YAML weapon mapping (`config/evolve_weapons.yaml`)
+  - Per-family mother quota (`max_parents_per_family`)
+  - Zero stacked weapons (`expression_gate` enforced on every emitted child)
+  - Full lineage (`parent_alpha_ids` / `source_alpha_ids`) & real rule labels
+  - AI review summary emitted for human/AI oversight
+"""
+from __future__ import annotations
+
+import itertools
+import json
+import logging
+from pathlib import Path
+from typing import Any, Sequence
+
+import yaml
+
+from wqb_harness.core.config import PACKAGE_ROOT, load_settings
+from wqb_harness.core.expression_gate import (
+    GateConfig,
+    _count_weapon_layers,
+    check_expression,
+)
+from wqb_harness.core.storage import StorageManager, compute_alpha_md5
+from wqb_harness.pipelines.payout_common import (
+    EXACT_BATCH_SIZE,
+    make_batch,
+    record_rule_usage,
+    settings_from_dict,
+    settings_signature,
+)
+
+logger = logging.getLogger("wqb_harness.auto_evolve_payout")
+
+WEAPONS_YAML_PATH = PACKAGE_ROOT / "config" / "evolve_weapons.yaml"
+DEFAULT_CROWD_EXPR = "rank(ts_backfill(global_institutional_preference_rank, 63))"
+
+
+def load_weapons_config(path: Path | None = None, profile: str = "default") -> dict[str, Any]:
+    target = path or WEAPONS_YAML_PATH
+    raw = yaml.safe_load(target.read_text(encoding="utf-8")) or {}
+    return dict(raw.get(profile) or raw.get("default") or {})
+
+
+def _diagnose_symptoms(row: dict[str, Any]) -> list[str]:
+    """Deterministic symptom diagnosis from RA checks & metrics."""
+    symptoms: list[str] = []
+    checks_raw = row.get("checks_json")
+    if checks_raw:
+        try:
+            for chk in json.loads(checks_raw) or []:
+                if isinstance(chk, dict) and str(chk.get("result", "")).upper() in {"FAIL", "WARNING"}:
+                    name = str(chk.get("name", "")).upper()
+                    if name and name not in symptoms:
+                        symptoms.append(name)
+        except Exception:
+            pass
+    pc = row.get("prod_corr")
+    if pc is None or float(pc) >= 0.58:
+        if "SELF_CORRELATION" not in symptoms:
+            symptoms.append("SELF_CORRELATION")
+    tvr = float(row.get("turnover") or 0.0)
+    if tvr > 0.15 and "HIGH_TURNOVER" not in symptoms:
+        symptoms.append("HIGH_TURNOVER")
+    sh = float(row.get("sharpe") or 0.0)
+    if 1.40 <= sh < 1.80 and "WEAK_SHARPE_WITH_POTENTIAL" not in symptoms:
+        symptoms.append("WEAK_SHARPE_WITH_POTENTIAL")
+    return symptoms
+
+
+def _gate_ok(
+    expr: str,
+    storage: StorageManager,
+    region: str,
+    delay: int,
+    cfg: dict[str, Any],
+    wcfg: dict[str, Any],
+) -> bool:
+    gc = GateConfig(
+        max_group_backfill=int(wcfg.get("max_group_backfill", 2)),
+        max_expression_chars=int(wcfg.get("max_expression_chars", 400)),
+        forbid_stacked_weapons=True,
+        validate_ast=True,
+        validate_fields=True,
+    )
+    return check_expression(expr, storage=storage, region=region, delay=delay, cfg=cfg, gate_cfg=gc).ok
+
+
+def rule_a_reverse(
+    storage: StorageManager,
+    *,
+    region: str = "DEU",
+    delay: int = 1,
+    cfg: dict[str, Any] | None = None,
+    weapons_cfg: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    """Rule A: Flip strong negative signals (sharpe <= -0.80) via reverse(expr)."""
+    full_cfg = cfg if cfg is not None else load_settings()
+    wcfg = weapons_cfg if weapons_cfg is not None else load_weapons_config()
+    reg = region.upper()
+    with storage._connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT alpha_id, expression, dataset_id, universe, delay,
+                   neutralization, decay, truncation
+            FROM alphas_record
+            WHERE region = ? AND delay = ? AND sharpe <= -0.80
+              AND alpha_id IS NOT NULL
+              AND expression NOT LIKE 'reverse(%'
+            ORDER BY sharpe ASC
+            LIMIT 40
+            """,
+            (reg, int(delay)),
+        ).fetchall()
+
+    out: list[dict[str, Any]] = []
+    for aid, expr, ds, univ, dly, neut, decay, trunc in rows:
+        cand_expr = f"reverse({expr})"
+        if _count_weapon_layers(cand_expr) >= 2:
+            continue
+        if not _gate_ok(cand_expr, storage, reg, int(dly or delay), full_cfg, wcfg):
+            continue
+        s = settings_from_dict(
+            {
+                "region": reg,
+                "universe": str(univ or "TOP500"),
+                "delay": int(dly or delay),
+                "neutralization": str(neut or "INDUSTRY"),
+                "decay": int(decay if decay is not None else 6),
+                "truncation": float(trunc if trunc is not None else 0.03),
+            }
+        )
+        out.append(
+            {
+                "rule": "A_reverse",
+                "dataset_id": f"{ds or 'evolve'}_rev",
+                "settings": s,
+                "expressions": [cand_expr],
+                "parent_alpha_ids": [str(aid)],
+            }
+        )
+    return out
+
+
+def rule_b_ortho_pairs(
+    storage: StorageManager,
+    *,
+    region: str = "DEU",
+    delay: int = 1,
+    exclude_datasets: Sequence[str] | None = None,
+    cfg: dict[str, Any] | None = None,
+    weapons_cfg: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    """Rule B: Pair promising standalone signals from distinct datasets."""
+    full_cfg = cfg if cfg is not None else load_settings()
+    wcfg = weapons_cfg if weapons_cfg is not None else load_weapons_config()
+    reg = region.upper()
+    excl = {d.strip() for d in (exclude_datasets or []) if d.strip()}
+    with storage._connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT alpha_id, expression, dataset_id, universe
+            FROM alphas_record
+            WHERE region = ? AND delay = ? AND sharpe >= 0.65
+              AND alpha_id IS NOT NULL
+              AND LENGTH(expression) <= 140
+            ORDER BY sharpe DESC
+            LIMIT 60
+            """,
+            (reg, int(delay)),
+        ).fetchall()
+
+    by_ds: dict[str, list[tuple[str, str, str]]] = {}
+    for aid, expr, ds, univ in rows:
+        ds_name = str(ds or "unknown")
+        if ds_name in excl:
+            continue
+        if _count_weapon_layers(expr) >= 1:
+            continue
+        bucket = by_ds.setdefault(ds_name, [])
+        if all(e != expr for _, e, _ in bucket) and len(bucket) < 3:
+            bucket.append((str(aid), str(expr), str(univ or "TOP500")))
+
+    out: list[dict[str, Any]] = []
+    for d1, d2 in itertools.combinations(list(by_ds.keys()), 2):
+        for aid1, e1, univ1 in by_ds[d1][:2]:
+            for aid2, e2, _ in by_ds[d2][:2]:
+                cand_expr = f"quantile(add({e1}, {e2}), driver='gaussian')"
+                if not _gate_ok(cand_expr, storage, reg, int(delay), full_cfg, wcfg):
+                    continue
+                s = settings_from_dict(
+                    {
+                        "region": reg,
+                        "universe": univ1,
+                        "delay": int(delay),
+                        "neutralization": "INDUSTRY",
+                        "decay": 6,
+                        "truncation": 0.03,
+                    }
+                )
+                out.append(
+                    {
+                        "rule": "B_ortho_pair",
+                        "dataset_id": f"ortho_{d1}_{d2}",
+                        "settings": s,
+                        "expressions": [cand_expr],
+                        "parent_alpha_ids": [aid1, aid2],
+                    }
+                )
+    return out
+
+
+def rule_c_kb_matrix(
+    storage: StorageManager,
+    *,
+    region: str = "DEU",
+    delay: int = 1,
+    review_tasks: list[dict[str, Any]] | None = None,
+    weapons_cfg: dict[str, Any] | None = None,
+    cfg: dict[str, Any] | None = None,
+    crowd_expr: str = DEFAULT_CROWD_EXPR,
+) -> list[dict[str, Any]]:
+    """Rule C: Symptom-mapped KB payout weapons with per-family mother quota."""
+    full_cfg = cfg if cfg is not None else load_settings()
+    wcfg = weapons_cfg if weapons_cfg is not None else load_weapons_config()
+    reg = region.upper()
+    max_parents_per_family = int(wcfg.get("max_parents_per_family", 2))
+    max_children_per_parent = int(wcfg.get("max_children_per_parent", 4))
+    weapons_list: list[dict[str, Any]] = list(wcfg.get("weapons") or [])
+    fallback_ids = set(wcfg.get("fallback_weapons") or [])
+
+    with storage._connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT alpha_id, expression, dataset_id, family_id, universe, delay,
+                   neutralization, decay, truncation, sharpe, turnover, prod_corr,
+                   fail_ra_count, checks_json
+            FROM alphas_record
+            WHERE region = ? AND delay = ?
+              AND alpha_id IS NOT NULL
+              AND COALESCE(sharpe, 0) >= 1.50
+              AND (fail_ra_count > 0 OR prod_corr IS NULL OR prod_corr >= 0.58)
+            ORDER BY sharpe DESC
+            LIMIT 40
+            """,
+            (reg, int(delay)),
+        ).fetchall()
+
+    family_counts: dict[str, int] = {}
+    out: list[dict[str, Any]] = []
+
+    for row in rows:
+        (
+            aid, expr, ds, fam, univ, dly, neut, decay, trunc,
+            sh, tvr, pc, fail_cnt, checks_json,
+        ) = row
+        aid_s = str(aid)
+        fam_key = str(fam or ds or "default_family")
+        if family_counts.get(fam_key, 0) >= max_parents_per_family:
+            continue
+
+        row_dict = {
+            "checks_json": checks_json,
+            "prod_corr": pc,
+            "turnover": tvr,
+            "sharpe": sh,
+        }
+        symptoms = _diagnose_symptoms(row_dict)
+        matched_weapons = [
+            w for w in weapons_list
+            if any(s in (w.get("symptoms") or []) for s in symptoms)
+        ]
+        if not matched_weapons:
+            matched_weapons = [w for w in weapons_list if w.get("id") in fallback_ids]
+
+        parent_children: list[dict[str, Any]] = []
+        suggested_tactics: list[str] = []
+
+        for w in matched_weapons:
+            wid = str(w["id"])
+            tmpl = str(w["template"])
+            ks = list(w.get("ks") or [""])
+            decays = list(w.get("decays") or [int(decay or 6)])
+            for k in ks:
+                for d in decays:
+                    if len(parent_children) >= max_children_per_parent:
+                        break
+                    cand_expr = tmpl.format(core=expr, k=k, crowd=crowd_expr)
+                    if _count_weapon_layers(cand_expr) >= 2:
+                        continue
+                    if not _gate_ok(cand_expr, storage, reg, int(dly or delay), full_cfg, wcfg):
+                        continue
+                    s = settings_from_dict(
+                        {
+                            "region": reg,
+                            "universe": str(univ or "TOP500"),
+                            "delay": int(dly or delay),
+                            "neutralization": str(neut or "INDUSTRY"),
+                            "decay": int(d),
+                            "truncation": float(trunc if trunc is not None else 0.03),
+                        }
+                    )
+                    parent_children.append(
+                        {
+                            "rule": f"C_{wid}",
+                            "dataset_id": f"{ds or 'deu'}_kb_evolve",
+                            "settings": s,
+                            "expressions": [cand_expr],
+                            "parent_alpha_ids": [aid_s],
+                        }
+                    )
+                    sig = str(w.get("tactic_signature") or wid)
+                    if sig not in suggested_tactics:
+                        suggested_tactics.append(sig)
+                if len(parent_children) >= max_children_per_parent:
+                    break
+            if len(parent_children) >= max_children_per_parent:
+                break
+
+        if parent_children:
+            family_counts[fam_key] = family_counts.get(fam_key, 0) + 1
+            out.extend(parent_children)
+            if review_tasks is not None:
+                review_tasks.append(
+                    {
+                        "alpha_id": aid_s,
+                        "family": fam_key,
+                        "sharpe": round(float(sh or 0.0), 2),
+                        "symptoms": symptoms,
+                        "suggested_tactics": suggested_tactics,
+                        "children_count": len(parent_children),
+                    }
+                )
+    return out
+
+
+def evolve(
+    storage: StorageManager,
+    *,
+    region: str = "DEU",
+    delay: int = 1,
+    max_batches: int = 60,
+    exclude_datasets: Sequence[str] | None = None,
+    enable_rules: Sequence[str] | None = None,
+    cfg: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Run enabled evolution rules, MD5-dedup, and pack strict Exact-4 batches with lineage."""
+    full_cfg = cfg if cfg is not None else load_settings()
+    wcfg = load_weapons_config()
+    enabled = {r.strip().upper() for r in (enable_rules or ["A", "B", "C"]) if r.strip()}
+    review_tasks: list[dict[str, Any]] = []
+
+    raw_cands: list[dict[str, Any]] = []
+    if "A" in enabled:
+        raw_cands.extend(rule_a_reverse(storage, region=region, delay=delay, cfg=full_cfg, weapons_cfg=wcfg))
+    if "B" in enabled:
+        raw_cands.extend(
+            rule_b_ortho_pairs(
+                storage, region=region, delay=delay, exclude_datasets=exclude_datasets,
+                cfg=full_cfg, weapons_cfg=wcfg,
+            )
+        )
+    if "C" in enabled:
+        raw_cands.extend(
+            rule_c_kb_matrix(
+                storage, region=region, delay=delay, review_tasks=review_tasks,
+                weapons_cfg=wcfg, cfg=full_cfg,
+            )
+        )
+
+    with storage._connect() as conn:
+        existing_md5s = {str(r[0]) for r in conn.execute("SELECT md5_hash FROM alphas_record").fetchall()}
+
+    # Group by (rule, dataset_id, settings_signature) so every batch has a real rule label (no mixed_evolve)
+    buckets: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+    skipped_existing = 0
+    for c in raw_cands:
+        expr = c["expressions"][0]
+        s = c["settings"]
+        md5 = compute_alpha_md5(expr, s)
+        if md5 in existing_md5s:
+            skipped_existing += 1
+            continue
+        existing_md5s.add(md5)
+        key = (str(c["rule"]), str(c["dataset_id"]), settings_signature(s))
+        buckets.setdefault(key, []).append(c)
+
+    batches: list[dict[str, Any]] = []
+    rule_counts: dict[str, int] = {}
+
+    # Pack full Exact-4 chunks per (rule, dataset, settings) first; if a rule bucket has <4,
+    # group within the same rule + settings (keeping rule pure, never mixed_evolve).
+    leftover_by_rule_settings: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for (rule, ds, ssig), items in buckets.items():
+        n_full = (len(items) // EXACT_BATCH_SIZE) * EXACT_BATCH_SIZE
+        for i in range(0, n_full, EXACT_BATCH_SIZE):
+            if len(batches) >= int(max_batches):
+                break
+            chunk = items[i : i + EXACT_BATCH_SIZE]
+            src_ids = sorted({pid for it in chunk for pid in it.get("parent_alpha_ids", [])})
+            batches.append(
+                make_batch(
+                    [it["expressions"][0] for it in chunk],
+                    chunk[0]["settings"],
+                    ds,
+                    rule=rule,
+                    source_alpha_ids=src_ids,
+                )
+            )
+            rule_counts[rule] = rule_counts.get(rule, 0) + 1
+        rem = items[n_full:]
+        if rem:
+            leftover_by_rule_settings.setdefault((rule, ssig), []).extend(rem)
+
+    for (rule, _ssig), items in leftover_by_rule_settings.items():
+        n_full = (len(items) // EXACT_BATCH_SIZE) * EXACT_BATCH_SIZE
+        for i in range(0, n_full, EXACT_BATCH_SIZE):
+            if len(batches) >= int(max_batches):
+                break
+            chunk = items[i : i + EXACT_BATCH_SIZE]
+            src_ids = sorted({pid for it in chunk for pid in it.get("parent_alpha_ids", [])})
+            batches.append(
+                make_batch(
+                    [it["expressions"][0] for it in chunk],
+                    chunk[0]["settings"],
+                    chunk[0]["dataset_id"],
+                    rule=rule,
+                    source_alpha_ids=src_ids,
+                )
+            )
+            rule_counts[rule] = rule_counts.get(rule, 0) + 1
+
+    # If still zero full batches but >=4 items across same settings (e.g., tiny unit test DB),
+    # group by settings keeping the primary rule label (never 'mixed_evolve').
+    if not batches:
+        by_settings: dict[str, list[dict[str, Any]]] = {}
+        for items in leftover_by_rule_settings.values():
+            for it in items:
+                by_settings.setdefault(settings_signature(it["settings"]), []).append(it)
+        for _ssig, items in by_settings.items():
+            n_full = (len(items) // EXACT_BATCH_SIZE) * EXACT_BATCH_SIZE
+            for i in range(0, n_full, EXACT_BATCH_SIZE):
+                if len(batches) >= int(max_batches):
+                    break
+                chunk = items[i : i + EXACT_BATCH_SIZE]
+                src_ids = sorted({pid for it in chunk for pid in it.get("parent_alpha_ids", [])})
+                primary_rule = chunk[0]["rule"]
+                batches.append(
+                    make_batch(
+                        [it["expressions"][0] for it in chunk],
+                        chunk[0]["settings"],
+                        chunk[0]["dataset_id"],
+                        rule=primary_rule,
+                        source_alpha_ids=src_ids,
+                    )
+                )
+                rule_counts[primary_rule] = rule_counts.get(primary_rule, 0) + 1
+
+    if rule_counts:
+        try:
+            record_rule_usage(region=region, rules=rule_counts, cfg=full_cfg)
+        except Exception:
+            pass
+
+    return {
+        "batches": batches,
+        "review_tasks": review_tasks,
+        "summary": {
+            "region": region.upper(),
+            "batches": len(batches),
+            "total_sims": len(batches) * EXACT_BATCH_SIZE,
+            "skipped_existing": skipped_existing,
+            "rule_counts": rule_counts,
+            "review_tasks_count": len(review_tasks),
+        },
+    }
+
+
+def evolve_to_file(
+    storage: StorageManager,
+    *,
+    region: str = "DEU",
+    out_path: str | Path,
+    max_batches: int = 60,
+    exclude_datasets: Sequence[str] | None = None,
+    enable_rules: Sequence[str] | None = None,
+    review_out: str | Path | None = None,
+    cfg: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    result = evolve(
+        storage,
+        region=region,
+        max_batches=max_batches,
+        exclude_datasets=exclude_datasets,
+        enable_rules=enable_rules,
+        cfg=cfg,
+    )
+    op = Path(out_path)
+    op.parent.mkdir(parents=True, exist_ok=True)
+    op.write_text(json.dumps(result["batches"], indent=2, ensure_ascii=False), encoding="utf-8")
+    result["summary"]["output_path"] = str(op)
+    if review_out:
+        rp = Path(review_out)
+        rp.parent.mkdir(parents=True, exist_ok=True)
+        rp.write_text(json.dumps(result["review_tasks"], indent=2, ensure_ascii=False), encoding="utf-8")
+    return result

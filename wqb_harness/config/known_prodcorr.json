@@ -1,0 +1,24 @@
+{
+  "_note": "Verified ProdCorr values from the live DEU run (data file, not hardcoded in code). Never triggers any platform action.",
+  "values": {
+    "88GjZ9Om": 0.6309,
+    "GrQbxOQJ": 0.5907,
+    "XgNbvYzb": 0.5908,
+    "rK0OMY31": 0.5362,
+    "e71bZxdl": 0.5266,
+    "A1LNpWmw": 0.4815,
+    "78GNLMKv": 0.6709,
+    "RR5be7w0": 0.6332,
+    "78GN6aE2": 0.6984,
+    "A1LNvgZQ": 0.6984,
+    "vRYr62YA": 0.6438,
+    "E5mpL5zG": 0.6494,
+    "omPL0g9l": 0.6292,
+    "omPLJepv": 0.6529,
+    "P0P2AxEq": 0.5233,
+    "vRYrEA8b": 0.5113,
+    "XgNba8eb": 0.5796,
+    "blxbxprZ": 0.5508,
+    "xAl3lMGl": 0.596
+  }
+}

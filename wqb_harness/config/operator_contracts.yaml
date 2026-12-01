@@ -1,0 +1,46 @@
+# Operator contracts that the raw WQB /operators registry cannot express.
+# The registry writes symbolic defaults like "ts_backfill(x, lookback = d)" where
+# "d" is a PLACEHOLDER meaning "supply a window", not a real default. The AST
+# signature parser therefore treats lookback as optional. These contracts close
+# that gap plus keyword-value (enum/range) checks that signature arity cannot do.
+
+# op -> minimum total arguments (positional + keyword) that must be present.
+min_total_args:
+  ts_backfill: 2        # x + lookback(window); registry wrongly marks lookback optional
+  ts_delta: 2           # x + d
+  ts_decay_linear: 2    # x + d
+  ts_delay: 2
+  ts_mean: 2
+  ts_zscore: 2
+  ts_rank: 2
+  group_rank: 2         # x + group
+  group_neutralize: 2   # x + group
+  trade_when: 3         # x + y + z
+
+# op -> ordered positional parameter names, so values passed positionally can be
+# checked by the same enum/range rules as keyword arguments.
+positional_names:
+  ts_backfill: [x, lookback, k]
+  quantile: [x, driver, sigma]
+  winsorize: [x, std]
+  hump: [x, hump]
+  ts_delta: [x, d]
+  ts_decay_linear: [x, d, dense]
+  rank: [x, rate]
+
+# op -> {keyword: allowed literal values}. Case-insensitive.
+enum_keywords:
+  quantile:
+    # official + KB-confirmed drivers; see kb/memory/forum_insights on quantile
+    driver: [gaussian, cauchy, uniform]
+
+# op -> {keyword: [inclusive_min, inclusive_max]} for numeric literals.
+range_keywords:
+  winsorize:
+    std: [0.0001, 100]
+  hump:
+    hump: [0.0, 1.0]
+  ts_backfill:
+    lookback: [1, 2520]
+  quantile:
+    sigma: [0.0, 100]

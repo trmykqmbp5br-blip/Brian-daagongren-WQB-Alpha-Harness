@@ -1,0 +1,21 @@
+# Built-in hypothesis Spec templates (migrated out of hypothesis_compiler.py).
+# Each entry: name, description, and whether it needs crowding_field / >=2 pillars.
+# AI can add custom_templates in the Spec (with {field}/{pillar}/{crowd} placeholders);
+# Python only expands + validates via the shared expression_gate.
+builtin_templates:
+  - name: standalone_rank
+    needs_crowding: false
+    min_pillars: 1
+    description: "rank(ts_backfill(field, window)) for every pillar field"
+  - name: pair_sum_gaussian
+    needs_crowding: false
+    min_pillars: 2
+    description: "gaussian quantile of rank-sum across two pillars"
+  - name: mult_decrowd_gaussian
+    needs_crowding: true
+    min_pillars: 1
+    description: "asymmetric multiply de-crowding within one pillar"
+  - name: core_satellite_fast
+    needs_crowding: false
+    min_pillars: 2
+    description: "full KB core+satellite with winsorize/group_neutralize/group_rank"

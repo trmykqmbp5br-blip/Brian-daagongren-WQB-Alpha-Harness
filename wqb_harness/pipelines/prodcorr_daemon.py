@@ -1,0 +1,310 @@
+"""Continuous 300s-locked ProdCorr Audit Daemon with:
+  1. FailureCooldown persistence (avoids hammering transient failing IDs)
+  2. Opt-in known ProdCorr backfill from config/known_prodcorr.json
+  3. Local daily-increment SelfCorr > prune_corr_threshold (default 0.85) pre-pruning
+     so 300s official ProdCorr slots are never wasted on near-duplicate tail variants.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import sqlite3
+import time
+from pathlib import Path
+from typing import Any
+
+from wqb_harness.core.config import DEFAULT_DATA_DIR, PACKAGE_ROOT, load_settings
+from wqb_harness.core.local_corr import compute_local_self_corr_stats
+from wqb_harness.pipelines.payout_common import (
+    make_storage_and_adapter,
+    normalize_margin_bps,
+    resolve_db_path,
+)
+
+logger = logging.getLogger("wqb_harness.prodcorr_daemon")
+
+KNOWN_PRODCORR_PATH = PACKAGE_ROOT / "config" / "known_prodcorr.json"
+
+
+def load_known_prodcorr(path: Path | None = None) -> dict[str, float]:
+    """Load verified ProdCorr records from config/known_prodcorr.json."""
+    target = path or KNOWN_PRODCORR_PATH
+    if not target.is_file():
+        return {}
+    raw = json.loads(target.read_text(encoding="utf-8"))
+    if isinstance(raw, dict):
+        if "values" in raw and isinstance(raw["values"], dict):
+            raw = raw["values"]
+        elif "known_prodcorr" in raw and isinstance(raw["known_prodcorr"], dict):
+            raw = raw["known_prodcorr"]
+        return {str(k): float(v) for k, v in raw.items() if isinstance(v, (int, float))}
+    return {}
+
+
+class FailureCooldown:
+    """Persistent per-alpha cooldown store for transient ProdCorr check failures."""
+
+    def __init__(self, path: str | Path, *, cooldown_s: float = 3600.0) -> None:
+        self.path = Path(path)
+        self.cooldown_s = float(cooldown_s)
+        self._data: dict[str, float] = self._load()
+
+    def _load(self) -> dict[str, float]:
+        if not self.path.is_file():
+            return {}
+        try:
+            raw = json.loads(self.path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                return {str(k): float(v) for k, v in raw.items()}
+        except (OSError, ValueError):
+            pass
+        return {}
+
+    def _save(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path.write_text(json.dumps(self._data, indent=2), encoding="utf-8")
+
+    def mark_failed(self, alpha_id: str, *, now: float | None = None) -> None:
+        ts = time.time() if now is None else float(now)
+        self._data[str(alpha_id)] = ts
+        self._save()
+
+    def is_cooling(self, alpha_id: str, *, now: float | None = None) -> bool:
+        ts = self._data.get(str(alpha_id))
+        if ts is None:
+            return False
+        cur = time.time() if now is None else float(now)
+        return (cur - ts) < self.cooldown_s
+
+
+def _parse_pnl(raw: str | None) -> dict[str, float]:
+    if not raw:
+        return {}
+    try:
+        data = json.loads(raw)
+        if isinstance(data, dict):
+            return {str(k): float(v) for k, v in data.items() if v is not None}
+    except Exception:
+        return {}
+    return {}
+
+
+def _load_checked_reference_pnls(
+    db_path: Path, region: str
+) -> tuple[dict[str, dict[str, float]], dict[str, tuple[float, dict[str, float]]]]:
+    failed_pnls: dict[str, dict[str, float]] = {}
+    passed_info: dict[str, tuple[float, dict[str, float]]] = {}
+    con = sqlite3.connect(str(db_path))
+    try:
+        rows = con.execute(
+            """
+            SELECT alpha_id, sharpe, prod_corr, pnl_json
+            FROM alphas_record
+            WHERE region = ?
+              AND fail_ra_count = 0
+              AND prod_corr IS NOT NULL
+              AND alpha_id IS NOT NULL
+              AND pnl_json IS NOT NULL
+            """,
+            (region.upper(),),
+        ).fetchall()
+    finally:
+        con.close()
+
+    for aid, sh, pc, pnl_raw in rows:
+        pnl = _parse_pnl(pnl_raw)
+        if not pnl:
+            continue
+        if float(pc) >= 0.70:
+            failed_pnls[str(aid)] = pnl
+        else:
+            passed_info[str(aid)] = (float(sh or 0.0), pnl)
+    return failed_pnls, passed_info
+
+
+def should_prune_candidate(
+    cand: dict[str, Any],
+    failed_pnls: dict[str, dict[str, float]],
+    passed_info: dict[str, tuple[float, dict[str, float]]],
+    *,
+    prune_corr_threshold: float = 0.85,
+) -> tuple[bool, str]:
+    """Prune candidate if local daily-increment SelfCorr > threshold vs known PC-FAIL or superior PC-PASS."""
+    cand_pnl = cand.get("pnl") or {}
+    if not cand_pnl:
+        return False, ""
+
+    if failed_pnls:
+        f_stats = compute_local_self_corr_stats(cand_pnl, failed_pnls, pnl_is_cumulative=True)
+        if float(f_stats["max_corr"]) > prune_corr_threshold:
+            return (
+                True,
+                f"SelfCorr={f_stats['max_corr']:.3f} > {prune_corr_threshold:.2f} vs PC-FAIL {f_stats['max_alpha_id']}",
+            )
+
+    cand_sh = float(cand.get("sharpe", 0.0))
+    superior_passed = {
+        aid: pnl for aid, (sh, pnl) in passed_info.items() if sh >= cand_sh - 0.02
+    }
+    if superior_passed:
+        p_stats = compute_local_self_corr_stats(cand_pnl, superior_passed, pnl_is_cumulative=True)
+        if float(p_stats["max_corr"]) > prune_corr_threshold:
+            return (
+                True,
+                f"SelfCorr={p_stats['max_corr']:.3f} > {prune_corr_threshold:.2f} vs superior PC-PASS {p_stats['max_alpha_id']}",
+            )
+
+    return False, ""
+
+
+def _backfill_known(db_path: Path) -> int:
+    known = load_known_prodcorr()
+    if not known:
+        return 0
+    con = sqlite3.connect(str(db_path))
+    updated = 0
+    try:
+        for aid, pc in known.items():
+            cur = con.execute(
+                "UPDATE alphas_record SET prod_corr = ? WHERE alpha_id = ? AND prod_corr IS NULL",
+                (float(pc), aid),
+            )
+            updated += cur.rowcount
+        con.commit()
+    finally:
+        con.close()
+    return updated
+
+
+def run_daemon(
+    *,
+    region: str = "DEU",
+    min_sharpe: float = 1.50,
+    min_fitness: float = 1.15,
+    max_checks: int = 40,
+    poll_interval: float = 60.0,
+    prune_corr_threshold: float = 0.85,
+    dry_run: bool = False,
+    db_path: str | Path | None = None,
+    backfill: bool = False,
+    config_path: str | Path | None = None,
+    once: bool = False,
+) -> dict[str, Any]:
+    """Run the 300s-locked ProdCorr audit daemon with SelfCorr pre-pruning."""
+    cfg = load_settings(config_path)
+    resolved_db = resolve_db_path(dry_run=dry_run, db_path=db_path)
+    storage, adapter = make_storage_and_adapter(cfg, dry_run=dry_run, db_path=resolved_db)
+
+    backfilled = _backfill_known(resolved_db) if backfill else 0
+    cooldown = FailureCooldown(resolved_db.parent / "prodcorr_cooldown.json", cooldown_s=3600.0)
+
+    checked = 0
+    passed_70 = 0
+    passed_55 = 0
+    failed_70 = 0
+    pruned = 0
+    errors = 0
+    skipped_ids: set[str] = set()
+    results: list[dict[str, Any]] = []
+
+    while checked < int(max_checks):
+        failed_pnls, passed_info = _load_checked_reference_pnls(resolved_db, region)
+        con = sqlite3.connect(str(resolved_db))
+        try:
+            rows = con.execute(
+                """
+                SELECT alpha_id, dataset_id, sharpe, fitness, turnover, margin, pnl_json
+                FROM alphas_record
+                WHERE region = ?
+                  AND fail_ra_count = 0
+                  AND prod_corr IS NULL
+                  AND alpha_id IS NOT NULL
+                  AND COALESCE(sharpe, 0) >= ?
+                  AND COALESCE(fitness, 0) >= ?
+                ORDER BY (
+                    COALESCE(sharpe, 0) * 0.45
+                    + COALESCE(fitness, 0) * 0.40
+                    + MIN(CASE WHEN ABS(COALESCE(margin, 0)) < 1.0 THEN COALESCE(margin, 0) * 10000.0 ELSE COALESCE(margin, 0) END, 45.0) * 0.015
+                ) DESC
+                LIMIT 50
+                """,
+                (region.upper(), float(min_sharpe), float(min_fitness)),
+            ).fetchall()
+        finally:
+            con.close()
+
+        chosen: dict[str, Any] | None = None
+        for aid, ds, sh, fit, tvr, mgn, pnl_raw in rows:
+            s_aid = str(aid)
+            if s_aid in skipped_ids or cooldown.is_cooling(s_aid):
+                continue
+            cand = {
+                "alpha_id": s_aid,
+                "dataset_id": str(ds or ""),
+                "sharpe": float(sh or 0.0),
+                "fitness": float(fit or 0.0),
+                "turnover": float(tvr or 0.0),
+                "margin_bps": normalize_margin_bps(mgn),
+                "pnl": _parse_pnl(pnl_raw),
+            }
+            do_prune, reason = should_prune_candidate(
+                cand, failed_pnls, passed_info, prune_corr_threshold=prune_corr_threshold
+            )
+            if do_prune:
+                pruned += 1
+                skipped_ids.add(s_aid)
+                logger.info("[PRODCORR] PRUNED %s (%s): %s", s_aid, cand["dataset_id"], reason)
+                continue
+            chosen = cand
+            break
+
+        if chosen is None:
+            if once or dry_run:
+                break
+            time.sleep(float(poll_interval))
+            continue
+
+        aid = chosen["alpha_id"]
+        try:
+            pc = float(adapter.check_prod_correlation(aid))
+            con = sqlite3.connect(str(resolved_db))
+            try:
+                con.execute("UPDATE alphas_record SET prod_corr = ? WHERE alpha_id = ?", (pc, aid))
+                con.commit()
+            finally:
+                con.close()
+            checked += 1
+            if pc < 0.70:
+                passed_70 += 1
+                if pc < 0.55:
+                    passed_55 += 1
+            else:
+                failed_70 += 1
+            results.append(
+                {
+                    "alpha_id": aid,
+                    "dataset_id": chosen["dataset_id"],
+                    "sharpe": chosen["sharpe"],
+                    "prod_corr": round(pc, 4),
+                }
+            )
+        except Exception as exc:
+            errors += 1
+            cooldown.mark_failed(aid)
+            skipped_ids.add(aid)
+            logger.error("[PRODCORR] Error on %s: %s", aid, exc)
+            if once or dry_run:
+                break
+            time.sleep(15.0)
+
+    return {
+        "region": region.upper(),
+        "backfilled": backfilled,
+        "checked": checked,
+        "passed_lt_70": passed_70,
+        "passed_lt_55": passed_55,
+        "failed_ge_70": failed_70,
+        "pruned_by_self_corr": pruned,
+        "errors": errors,
+        "results": results,
+    }

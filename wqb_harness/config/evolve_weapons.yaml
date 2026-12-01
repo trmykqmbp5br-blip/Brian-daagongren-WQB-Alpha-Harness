@@ -1,0 +1,48 @@
+# Rule C symptom -> weapon mapping for payout evolution.
+# Python diagnoses symptoms via diagnose_alpha_symptoms and applies ONLY the
+# mapped weapons (no blind full cross-product). AI reviews/edits the summary.
+# Reference: docs/流程改造审查报告.md F1. Region-agnostic default profile.
+
+default:
+  # hard limits
+  max_parents_per_family: 2        # at most N mothers per family per wave
+  max_children_per_parent: 4       # at most N weapon variants per mother (3 convergent + 1 exploration)
+  max_expression_chars: 400
+  max_group_backfill: 2
+  weapons:
+    - id: decrowd_gaussian
+      tactic_signature: "quantile(multiply(CORE,1-k*rank(ts_backfill(crowd,63))),gaussian)"
+      symptoms: [SELF_CORRELATION, CONCENTRATED_WEIGHT, LOW_SUB_UNIVERSE_SHARPE, LOW_ROBUST_UNIVERSE_SHARPE]
+      template: "quantile(multiply({core}, subtract(1.0, multiply({k}, {crowd}))), driver='gaussian')"
+      ks: ["0.7", "0.85", "1.0"]
+      decays: [6]
+      exploration: false
+    - id: gaussian_pc
+      tactic_signature: "quantile(CORE,driver=gaussian)"
+      symptoms: [SELF_CORRELATION, LOW_SUB_UNIVERSE_SHARPE, LOW_ROBUST_UNIVERSE_SHARPE]
+      template: "quantile({core}, driver='gaussian')"
+      ks: [""]
+      decays: [6]
+      exploration: false
+    - id: sparse_gate
+      tactic_signature: "trade_when(rank(crowd)<0.8,CORE,nan)"
+      symptoms: [SELF_CORRELATION, CONCENTRATED_WEIGHT]
+      template: "trade_when(less({crowd}, 0.80), {core}, nan)"
+      ks: [""]
+      decays: [6]
+      exploration: false
+    - id: hump_margin
+      tactic_signature: "hump(CORE,0.01)"
+      symptoms: [LOW_MARGIN, HIGH_TURNOVER, LOW_FITNESS]
+      template: "hump({core}, hump=0.01)"
+      ks: [""]
+      decays: [3, 6, 10]
+      exploration: false
+    - id: weak_sharpe_decay
+      tactic_signature: "decay(CORE,3)"
+      symptoms: [WEAK_SHARPE_WITH_POTENTIAL, LOW_2Y_SHARPE]
+      template: "{core}"
+      ks: [""]
+      decays: [3, 10]
+      exploration: true
+  fallback_weapons: [gaussian_pc, sparse_gate, hump_margin]

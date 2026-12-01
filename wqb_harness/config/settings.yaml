@@ -68,6 +68,36 @@ regions:
     max_trade: "ON"                    # 中东市场强制开启 maxTrade 限制换手
     allowed_neutralizations: ["INDUSTRY", "SUBINDUSTRY", "COUNTRY", "MARKET"]
 
+expression_gate:                       # 统一表达式守门员（所有生成路径执行前最后一道防线）
+  max_group_backfill: 2                # 单表达式 group_backfill 上限，杜绝 20~30 分钟慢批次
+  max_expression_chars: 400            # 表达式长度上限，防止武器嵌套膨胀
+  forbid_stacked_weapons: true         # 禁止在已加武器的母本外再套一层武器
+  validate_ast: true                   # AST/算子白名单校验
+  validate_fields: true                # 字段存在 + 90 天禁用校验
+  max_global_sim_slots: 4              # 跨进程全局并发信号量（wave worker 与 5 个后台进程共享）
+
+run_wave:                              # P0: run-wave 接入配额账本与硬预算
+  enforce_max_sims: true               # require --max-sims, positive multiple of 4
+  default_max_sims: 16
+
+prodcorr_daemon:                       # A4: PC 失败冷却 + 家族去重
+  failure_cooldown_s: 3600             # 查询失败的 alpha 冷却 1 小时，避免反复烧 300s 锁
+  failure_side_table: "data/prodcorr_failures.json"
+  backfill_default: false              # backfill 默认关闭，防止启动即写现网 DB
+  family_representative_only: true     # 同家族先查代表因子
+
+family_strategy:                       # 长期组合策略（只看收益相关指标；家族仅作提示，不作硬限制）
+  # 家族/多样性是参考信号，不设硬性"每家族最多N个"；最终以收入影响为准。
+  # 来源：kb/playbooks/deu_model_payout_playbook.md + forum_41792224625559(VF)
+  self_corr_hard_max: 0.55             # 两两日增量 SelfCorr 准入上限（默认档）
+  self_corr_strict_max: 0.50           # 严格档（仅提示，不强制）
+  pc_ideal_max: 0.55                   # 低 PC 理想档（打分奖励最高）
+  pc_acceptable_max: 0.60              # 可接受上限，超过需高 Margin/低 corr 补偿
+  pc_hard_max: 0.70                    # 平台硬门槛，超过跌出 Tier A
+  replacement_triggers:               # 战术补充因子的替换触发器（收益导向）
+    pc_drift_above: 0.68               # PC 漂移到 0.68+ 时启动替换检查
+    vf_decline_consecutive_periods: 2  # VF 连续两期下滑时启动替换检查
+
 correlation:
   self_corr_max: 0.60                  # 本地 SelfCorr 准入上限（低于此值才放行查 ProdCorr）
   self_corr_strict_seen_field: 0.40    # [内部更严：seen 字段自相关上限] 历史已提交字段严控在 0.40
@@ -202,6 +232,7 @@ knowledge_base:
   layer2_random_explore: 2             # Layer 2 随机探索抽样数（防 RAG 信息茧房）
   max_total_prescriptions_in_task: 5   # 注入单次优化任务包的处方总数硬上限（防上下文膨胀）
   optional_embedding_enabled: false    # 默认关闭重型向量依赖，纯 SQLite FTS5 + 权重打分零延迟启动
+  rule_usage_side_table: "kb/memory/rule_usage.json"  # P2: 规则/武器使用遥测（喂 KB/分配器）
 
 allocator:                             # T18 自适应额度分配
   window_days: 14
