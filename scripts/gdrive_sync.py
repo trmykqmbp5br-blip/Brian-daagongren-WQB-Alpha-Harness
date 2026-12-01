@@ -39,16 +39,19 @@ def mirror() -> int:
     DST.mkdir(parents=True, exist_ok=True)
     cmd = ["robocopy", str(SRC), str(DST), "/MIR", "/NFL", "/NDL", "/NJH", "/NP"]
     cmd += ["/XD"] + EXCLUDED_DIRS + ["/XF"] + EXCLUDED_FILES
-    env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
+    env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
     r = subprocess.run(cmd, capture_output=True, env=env, timeout=300)
     ok = r.returncode < 8  # robocopy 0-7 = success
     tail = [line.strip() for line in r.stdout.decode("utf-8", "replace").splitlines() if line.strip()]
     summary = " | ".join(tail[-4:])
-    print(f"[gdrive-sync] {"OK" if ok else "FAIL"} (rc={r.returncode}) -> {DST}")
+    status = "OK" if ok else "FAIL"
+    # Force ASCII output: hook runs under git/msys where stdout can be GBK.
+    safe = lambda s: s.encode("ascii", "replace").decode("ascii")
+    print(safe(f"[gdrive-sync] {status} (rc={r.returncode}) -> {DST}"))
     if summary:
-        print(f"[gdrive-sync] {summary}")
+        print(safe(f"[gdrive-sync] {summary}"))
     if not ok:
-        print(r.stderr.decode("utf-8", "replace")[:500], file=sys.stderr)
+        print(safe(r.stderr.decode("utf-8", "replace")[:500]), file=sys.stderr)
     return 0
 
 
