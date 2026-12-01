@@ -264,6 +264,9 @@ daemon:                                # T08 守护进程
   min_pending_seeds: 40
   stale_after_s: 900
   sim_concurrency: 1
+  kb_sync_weekly_enabled: true          # 每周自动同步一次官方社区知识库（kb-sync --auto-clean）
+  kb_sync_weekday: 0                   # Python weekday：0=周一 … 6=周日，按北京时间（Asia/Shanghai）
+  kb_sync_hour: 2                      # 北京时间几点（0~23）
   default_targets:
     - "USA/1/TOP3000/fundamental6"
 

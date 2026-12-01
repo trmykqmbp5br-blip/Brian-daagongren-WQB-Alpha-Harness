@@ -55,9 +55,37 @@ class Planner:
         if self._recent("last_sync_os", "os_sync_interval_h", 24):
             if self.scheduler.enqueue("sync_os", {"region": "ALL"}, pool="misc", priority=100, dedup_key="sync_os") is not None:
                 self._set_daemon_state("last_sync_os", datetime.now(timezone.utc).isoformat())
-        if self._recent("last_backup", "backup_interval_h", 24):
-            if self.scheduler.enqueue("backup", {}, pool="misc", priority=90, dedup_key="backup:" + datetime.now().strftime("%Y-%m-%d")) is not None:
-                self._set_daemon_state("last_backup", datetime.now(timezone.utc).isoformat())
+        # Weekly community KB sync (default: Monday 02:00 Asia/Shanghai).
+        # Automatic daily backup has been removed; manual backup remains available.
+        daemon_cfg = self.cfg.get("daemon", {})
+        if bool(daemon_cfg.get("kb_sync_weekly_enabled", True)):
+            weekday = int(daemon_cfg.get("kb_sync_weekday", 0))  # Python weekday: 0=Mon
+            hour = int(daemon_cfg.get("kb_sync_hour", 2))
+            now_utc = datetime.now(timezone.utc)
+            now_bj = now_utc.astimezone(timezone(timedelta(hours=8)))
+            target_bj = (now_bj - timedelta(days=(now_bj.weekday() - weekday) % 7)).replace(
+                hour=hour, minute=0, second=0, microsecond=0
+            )
+            # If today is the target weekday but the hour has not arrived yet,
+            # the most recent scheduled slot is last week's.
+            if target_bj > now_bj:
+                target_bj -= timedelta(days=7)
+            target_utc = target_bj.astimezone(timezone.utc)
+            if now_utc >= target_utc:
+                due = True
+                last_raw = self._daemon_state("last_kb_sync")
+                if last_raw:
+                    try:
+                        last = datetime.fromisoformat(last_raw)
+                        if last.tzinfo is None:
+                            last = last.replace(tzinfo=timezone.utc)
+                        due = last < target_utc
+                    except (ValueError, TypeError):
+                        due = True
+                if due and self.scheduler.enqueue(
+                    "kb_sync", {"auto_clean": True}, pool="misc", priority=30, dedup_key="kb-sync"
+                ) is not None:
+                    self._set_daemon_state("last_kb_sync", now_utc.isoformat())
         if self._recent("last_distill", "distill_interval_h", 24):
             if self.scheduler.enqueue("distill", {"region": "USA"}, pool="llm", priority=20, dedup_key="distill:" + datetime.now().strftime("%Y-%m-%d")) is not None:
                 self._set_daemon_state("last_distill", datetime.now(timezone.utc).isoformat())

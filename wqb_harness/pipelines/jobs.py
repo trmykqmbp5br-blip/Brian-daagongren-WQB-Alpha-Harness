@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 from typing import Any, Callable
 
 logger = logging.getLogger(__name__)
@@ -12,14 +13,17 @@ def build_handlers(
     adapter_factory: Callable[[], Any],
     llm_factory: Callable[[], Any],
     cfg: dict[str, Any],
+    kb_dir: Path | None = None,
 ) -> dict[str, Callable[[dict[str, Any]], dict[str, Any]]]:
     """Return mapping job_type -> handler(payload) -> result dict."""
 
-    def _backup(payload: dict[str, Any]) -> dict[str, Any]:
-        from wqb_harness.core.backup import backup_sqlite
-        from wqb_harness.core.config import DEFAULT_DATA_DIR
-        path = backup_sqlite(DEFAULT_DATA_DIR / "wqb_state.db", DEFAULT_DATA_DIR / "backups")
-        return {"backup": str(path) if path else None}
+    def _kb_sync(payload: dict[str, Any]) -> dict[str, Any]:
+        from wqb_harness.core.kb_store import KBStore
+        from wqb_harness.core.kb_sync import KBSyncManager
+
+        kb = KBStore(config=cfg, kb_dir=kb_dir)
+        syncer = KBSyncManager(kb, config=cfg)
+        return syncer.sync(auto_clean=bool(payload.get("auto_clean", True)))
 
     def _radar(payload: dict[str, Any]) -> dict[str, Any]:
         return {"radar": "noop"}
@@ -42,7 +46,7 @@ def build_handlers(
         return {"distill": payload.get("region", "USA")}
 
     return {
-        "backup": _backup,
+        "kb_sync": _kb_sync,
         "radar": _radar,
         "sync_os": _sync_os,
         "seed_gen": _seed_gen,

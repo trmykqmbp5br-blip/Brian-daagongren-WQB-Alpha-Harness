@@ -347,6 +347,45 @@ def _build_parser(default_max_sims: int) -> argparse.ArgumentParser:
     p_prb.add_argument("--limit-fields", type=int, default=2)
     p_prb.add_argument("--max-sims", type=int, default=8)
 
+    # 9. Payout workflow modules (process reengineering handover)
+    p_rw = sub.add_parser("run-wave", parents=[common], help="Run Exact-4 wave JSON with multi-slot workers")
+    p_rw.add_argument("--wave", action="append", required=True, help="Wave JSON path (repeatable)")
+    p_rw.add_argument("--slots", type=int, default=4)
+    p_rw.add_argument("--max-sims", type=int, default=None, help="Hard budget, positive multiple of 4")
+    p_rw.add_argument("--global-slots", type=int, default=None, help="Cross-process sim slot cap")
+    p_rw.add_argument("--carry-path", default=None, help="Carry-forward file for <4 leftovers")
+
+    p_pcd = sub.add_parser("prodcorr-daemon", parents=[common], help="300s-locked ProdCorr audit daemon")
+    p_pcd.add_argument("--region", default="DEU")
+    p_pcd.add_argument("--min-sharpe", type=float, default=1.50)
+    p_pcd.add_argument("--min-fitness", type=float, default=1.15)
+    p_pcd.add_argument("--max-checks", type=int, default=40)
+    p_pcd.add_argument("--poll-interval", type=float, default=60.0)
+    p_pcd.add_argument("--prune-corr", type=float, default=0.85, help="Local daily SelfCorr pre-pruning threshold")
+    p_pcd.add_argument("--backfill", action="store_true", help="Opt-in one-time PC backfill (default off)")
+
+    p_cs = sub.add_parser("compile-spec", parents=[common], help="Compile a lightweight hypothesis Spec into Exact-4 waves")
+    p_cs.add_argument("--spec", required=True)
+    p_cs.add_argument("--out", required=True)
+
+    p_ep = sub.add_parser("evolve-payout", parents=[common], help="Generate next-gen Exact-4 evolution wave from DB")
+    p_ep.add_argument("--region", default="DEU")
+    p_ep.add_argument("--out", required=True)
+    p_ep.add_argument("--max-batches", type=int, default=60)
+    p_ep.add_argument("--exclude-datasets", default="")
+    p_ep.add_argument("--rules", default="A,B,C")
+    p_ep.add_argument("--review-out", default=None, help="AI review summary JSON path")
+
+    p_rp = sub.add_parser("rank-payout", parents=[common], help="Rank VF/PC/OS payout & select orthogonal portfolio")
+    p_rp.add_argument("--region", default="DEU")
+    p_rp.add_argument("--max-pair-corr", type=float, default=0.55)
+    p_rp.add_argument("--top-n", type=int, default=8)
+    p_rp.add_argument("--write-report", default=None)
+
+    p_va = sub.add_parser("verify-active", parents=[common], help="Verify submitted alphas reached ACTIVE (read-only GET)")
+    p_va.add_argument("--alpha-ids", nargs="+", required=True)
+    p_va.add_argument("--write-back", action="store_true", help="Mirror ACTIVE status to local DB")
+
     return parser
 
 
@@ -443,8 +482,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                 st, cfg, adapter_factory=lambda: WQBAdapter(config=cfg, data_dir=db.parent),
                 llm_factory=lambda: None, stop_file=stop_file,
             )
+            kb_root = Path(args.kb_dir) if args.kb_dir else PACKAGE_ROOT / "kb"
             for jt, handler in build_handlers(
-                adapter_factory=lambda: None, llm_factory=lambda: None, cfg=cfg
+                adapter_factory=lambda: None,
+                llm_factory=lambda: None,
+                cfg=cfg,
+                kb_dir=kb_root,
             ).items():
                 sched.register(jt, handler)
             planner = Planner(sched, cfg)
@@ -631,6 +674,95 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             print(psummary.model_dump_json(indent=2))
             return 0
+
+        # Payout workflow subcommands (process reengineering handover)
+        if args.command == "run-wave":
+            from wqb_harness.pipelines.wave_executor import run_waves_parallel
+            try:
+                summary = run_waves_parallel(
+                    args.wave, slots=int(args.slots), dry_run=bool(args.dry_run),
+                    db_path=args.db_path, config=args.config,
+                    max_sims=getattr(args, "max_sims", None),
+                    global_slots=getattr(args, "global_slots", None),
+                    carry_path=getattr(args, "carry_path", None),
+                )
+            except ValueError as exc:
+                logger.error("run-wave argument error: %s", exc)
+                return 2
+            print(json.dumps(summary, ensure_ascii=False, indent=2))
+            return 1 if summary.get("errors") else 0
+
+        if args.command == "prodcorr-daemon":
+            from wqb_harness.pipelines.prodcorr_daemon import run_daemon
+            summary = run_daemon(
+                region=args.region, min_sharpe=args.min_sharpe,
+                min_fitness=args.min_fitness, max_checks=args.max_checks,
+                poll_interval=args.poll_interval,
+                prune_corr_threshold=float(getattr(args, "prune_corr", 0.85)),
+                dry_run=bool(args.dry_run),
+                db_path=args.db_path, backfill=bool(getattr(args, "backfill", False)),
+                config_path=args.config,
+            )
+            print(json.dumps(summary, ensure_ascii=False, indent=2))
+            return 0
+
+        if args.command == "compile-spec":
+            from wqb_harness.pipelines.hypothesis_compiler import (
+                SpecValidationError, compile_spec_file,
+            )
+            try:
+                result = compile_spec_file(
+                    args.spec, args.out, db_path=args.db_path,
+                    dry_run=bool(args.dry_run), config_path=args.config,
+                )
+            except SpecValidationError as exc:
+                logger.error("Spec validation failed: %s", exc)
+                return 3
+            print(json.dumps(result["summary"], ensure_ascii=False, indent=2))
+            return 0
+
+        if args.command == "evolve-payout":
+            from wqb_harness.pipelines.auto_evolve_payout import evolve_to_file
+            st = StorageManager(db_path=_resolve_db_path(args), config=cfg)
+            excl = [x.strip() for x in str(args.exclude_datasets).split(",") if x.strip()]
+            rules = [x.strip() for x in str(args.rules).split(",") if x.strip()]
+            result = evolve_to_file(
+                st, region=args.region, out_path=args.out,
+                max_batches=int(args.max_batches), exclude_datasets=excl, enable_rules=rules,
+                review_out=getattr(args, "review_out", None), cfg=cfg,
+            )
+            print(json.dumps(result["summary"], ensure_ascii=False, indent=2))
+            return 0
+
+        if args.command == "rank-payout":
+            from wqb_harness.pipelines.payout_ranker import rank_payout_to_file
+            st = StorageManager(db_path=_resolve_db_path(args), config=cfg)
+            rank_payout_to_file(
+                st, region=args.region, cfg=cfg,
+                max_pair_corr=float(args.max_pair_corr), top_n=int(args.top_n),
+                write_report=args.write_report,
+            )
+            return 0
+
+        if args.command == "verify-active":
+            from dataclasses import asdict
+            from wqb_harness.pipelines.verify_active import verify_and_sync
+            st = StorageManager(db_path=_resolve_db_path(args), config=cfg)
+            if getattr(args, "dry_run", False):
+                print(json.dumps(
+                    [{"alpha_id": a, "platform_status": "DRY_RUN", "verified": False,
+                      "notes": ["dry-run: no platform GET"]} for a in args.alpha_ids],
+                    ensure_ascii=False, indent=2,
+                ))
+                return 0
+            adapter = WQBAdapter(config=cfg, storage=st)
+            results = verify_and_sync(
+                adapter, st, args.alpha_ids, write_back=bool(getattr(args, "write_back", False)),
+            )
+            print(json.dumps(
+                [asdict(r) | {"verified": r.verified} for r in results], ensure_ascii=False, indent=2,
+            ))
+            return 0 if all(r.verified for r in results) else 1
 
     except TaskResultValidationError as exc:
         logger.error("Task validation failed:\n%s", exc)
