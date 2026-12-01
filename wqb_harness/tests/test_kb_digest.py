@@ -1,3 +1,4 @@
+import time
 from pathlib import Path
 from wqb_harness.core.kb_digest import build_volumes, count_chars
 
@@ -38,14 +39,31 @@ def test_forum_packs_at_document_boundaries(tmp_path: Path) -> None:
         assert "forum_insights/f" in (out / v["file"]).read_text(encoding="utf-8")
 
 
-def test_no_raw_md_left_in_export(tmp_path: Path) -> None:
+def test_stale_digest_files_pruned(tmp_path: Path) -> None:
     kb = _mk_kb(tmp_path)
     out = tmp_path / "export"
-    (out / "memory").mkdir(parents=True)
-    (out / "memory" / "old_raw.md").write_text("old", encoding="utf-8")
     build_volumes(kb_dir=kb, export_dir=out, max_chars=1000)
-    assert (out / "memory" / "old_raw.md").exists() is False
-    assert all(p.name.endswith(".md") for p in out.glob("*.md"))
+    (out / "forum_insights_99.md").write_text("stale", encoding="utf-8")
+    build_volumes(kb_dir=kb, export_dir=out, max_chars=1000)
+    assert not (out / "forum_insights_99.md").exists()
+
+
+def test_incremental_writes_only_changed_volume(tmp_path: Path) -> None:
+    kb = _mk_kb(tmp_path)
+    out = tmp_path / "export"
+    build_volumes(kb_dir=kb, export_dir=out, max_chars=50)
+    before = {p.name: p.stat().st_mtime_ns for p in out.glob("*.md")}
+    time.sleep(0.05)
+    # unchanged rebuild must not touch any file
+    build_volumes(kb_dir=kb, export_dir=out, max_chars=50)
+    after = {p.name: p.stat().st_mtime_ns for p in out.glob("*.md")}
+    assert before == after
+    # add one new forum doc; only ONE volume should change
+    (kb / "memory/forum_insights" / "f3.md").write_text("C" * 30, encoding="utf-8")
+    build_volumes(kb_dir=kb, export_dir=out, max_chars=50)
+    final = {p.name: p.stat().st_mtime_ns for p in out.glob("*.md")}
+    changed = [n for n in set(before) | set(final) if before.get(n) != final.get(n)]
+    assert len(changed) == 1
 
 
 def test_count_chars_counts_every_character() -> None:

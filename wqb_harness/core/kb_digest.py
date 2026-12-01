@@ -101,22 +101,25 @@ def build_volumes(*, kb_dir: Path | None = None, export_dir: Path | None = None,
         groups.append((f"forum_insights_{idx:02d}", part))
 
     target.mkdir(parents=True, exist_ok=True)
+    # Remove stale digest files that are no longer produced (e.g. corpus shrank).
+    expected = {name + ".md" for name, _ in groups}
     for old in target.glob("*.md"):
-        old.unlink()
-    for old_dir in list(target.iterdir()):
-        if old_dir.is_dir():
-            try:
-                shutil.rmtree(old_dir)
-            except OSError as exc:
-                logger.warning("[kb_digest] cannot remove old dir %s: %s", old_dir, exc)
+        if old.name not in expected:
+            old.unlink()
 
     results = []
+    written = 0
     for name, items in groups:
         text = _render("WQB KB - " + name, items)
-        (target / (name + ".md")).write_text(text, encoding="utf-8")
+        path = target / (name + ".md")
+        # INCREMENTAL: only write when content actually changed, so Drive sync
+        # and NotebookLM re-index only the affected volume, not the whole KB.
+        if not path.exists() or path.read_text(encoding="utf-8") != text:
+            path.write_text(text, encoding="utf-8")
+            written += 1
         results.append({"file": name + ".md", "documents": len(items),
                         "chars": count_chars(text)})
-    logger.info("[kb_digest] %d volumes -> %s", len(results), target)
+    logger.info("[kb_digest] %d volumes (%d rewritten) -> %s", len(results), written, target)
     return results
 
 
