@@ -22,19 +22,20 @@ def build_handlers(
     def _kb_sync(payload: dict[str, Any]) -> dict[str, Any]:
         from wqb_harness.core.kb_store import KBStore
         from wqb_harness.core.kb_sync import KBSyncManager
-        from wqb_harness.core.kb_drive_export import export_kb_markdown
+        from wqb_harness.core.kb_digest import build_volumes
 
         kb = KBStore(config=cfg, kb_dir=kb_dir)
         syncer = KBSyncManager(kb, config=cfg)
         result = syncer.sync(auto_clean=bool(payload.get("auto_clean", True)))
-        # Export refreshed md files into a plain folder for user-managed Drive sync.
-        if bool(payload.get("export_drive", True)):
+        # Rebuild the merged digest volumes in the Drive-sync folder after each
+        # weekly KB refresh. Only summaries live there, never raw note files.
+        if bool(payload.get("build_digest", True)):
             try:
-                result["drive_export"] = export_kb_markdown(
-                    kb_dir=kb_dir or (PACKAGE_ROOT / "kb")
-                )
+                result["digest"] = {
+                    "volumes": build_volumes(kb_dir=kb_dir or (PACKAGE_ROOT / "kb"))
+                }
             except Exception as exc:
-                result["drive_export"] = {"error": str(exc)}
+                result["digest"] = {"error": str(exc)}
         return result
 
     def _radar(payload: dict[str, Any]) -> dict[str, Any]:

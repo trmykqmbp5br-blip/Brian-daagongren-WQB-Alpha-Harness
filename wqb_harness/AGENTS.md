@@ -19,7 +19,7 @@ Primary workflow: **unattended daemon** (`harness_cli daemon`, durable `job_queu
 4. **Symptom Optimize**: `prepare-optimize --region USA --dataset <ds> [--slots 4|8]` -> write `opt_result_*.json` -> `ingest-optimize --result <path> --max-sims 4`
 5. **Distill Breakthroughs**: `prepare-distill --region USA` -> write `distill_result_*.json` -> `ingest-distill --result <path>`
 6. **Final Audit**: `prepare-audit --region USA --dataset <ds> --max-sims 8` -> write `audit_result_*.json` -> `ingest-audit --result <path>`
-7. **KB & Decision Tree**: `kb-sync --auto-clean`, `kb-auto-clean`, `kb-query`, `kb/decision_trees/`
+7. **KB & Decision Tree**: `kb-sync --auto-clean`, `kb-auto-clean`, `kb-query`, `kb/decision_trees/`. The weekly `kb_sync` job also rebuilds NotebookLM-sized digest volumes into `kb_drive_export/` (user adds that folder to Google Drive sync); raw notes are never placed there. Manual rebuild: `python -m wqb_harness.pipelines.kb_digest`.
 
 ## Four Thinking Disciplines
 1. **Bare Signals**: Keep expressions simple and pure (1-2 fields + basic ops, no bloated nesting); use only provided fields and basic operators.
