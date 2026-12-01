@@ -18,6 +18,7 @@ http:                                  # T02 健壮 HTTP 层
 
 simulation:
   exact_batch_size: 4                  # 强制 exact-4 multi-simulation，严禁降级单跑
+  default_mode: "QUICK"                # 默认使用 QUICK 模式（不限日额度）；可通过 --sim-mode QUICK|FULL 切换
   poll_max_wait_seconds: 1800          # T02 长轮询总超时（秒）；超过抛 WQBPollTimeoutError
   max_concurrent_batches: 2            # T09 最大并发回测批数 🔴 用户可提供
   default_language: "FASTEXPR"
@@ -26,6 +27,17 @@ simulation:
   default_unit_handling: "VERIFY"
   default_decay_grid: [0, 6, 12, 21, 63]
   default_truncation_grid: [0.05, 0.08, 0.15]
+
+quick_mode:                            # Quick Mode（无限额度初筛 -> promote-quick -> Full 正式验证）
+  candidate_min_sharpe: 1.25           # QUICK_CANDIDATE 标记门槛（宽松，兼容后续 RA 或 PPA 晋级）
+  candidate_min_fitness: 0.70
+  promote_ra_min_sharpe: 1.50          # promote-quick 默认 RA 严格档
+  promote_ra_min_fitness: 1.00
+  promote_ppa_min_sharpe: 1.25         # promote-quick --allow-ppa 宽松档（不卡 Quick RA FAIL）
+  promote_ppa_min_fitness: 0.70
+  dedup_vs_existing_corr: 0.80         # 与已有 FULL/OS 因子日增量 SelfCorr 超过此值则跳过晋级
+  cluster_corr_threshold: 0.85         # 候选池内部按日增量相关性聚类，每簇取代表
+  max_per_cluster: 2
 
 regions:
   USA:

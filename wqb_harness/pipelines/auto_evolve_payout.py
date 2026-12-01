@@ -89,6 +89,11 @@ def _gate_ok(
     return check_expression(expr, storage=storage, region=region, delay=delay, cfg=cfg, gate_cfg=gc).ok
 
 
+def _resolve_sim_mode(cfg: dict[str, Any], sim_mode: str | None = None) -> str:
+    mode = str(sim_mode or (cfg.get("simulation") or {}).get("default_mode", "QUICK")).strip().upper()
+    return mode if mode in {"QUICK", "FULL"} else "QUICK"
+
+
 def rule_a_reverse(
     storage: StorageManager,
     *,
@@ -96,10 +101,12 @@ def rule_a_reverse(
     delay: int = 1,
     cfg: dict[str, Any] | None = None,
     weapons_cfg: dict[str, Any] | None = None,
+    sim_mode: str | None = None,
 ) -> list[dict[str, Any]]:
     """Rule A: Flip strong negative signals (sharpe <= -0.80) via reverse(expr)."""
     full_cfg = cfg if cfg is not None else load_settings()
     wcfg = weapons_cfg if weapons_cfg is not None else load_weapons_config()
+    mode = _resolve_sim_mode(full_cfg, sim_mode)
     reg = region.upper()
     with storage._connect() as conn:
         rows = conn.execute(
@@ -131,6 +138,7 @@ def rule_a_reverse(
                 "neutralization": str(neut or "INDUSTRY"),
                 "decay": int(decay if decay is not None else 6),
                 "truncation": float(trunc if trunc is not None else 0.03),
+                "simulation_mode": mode,
             }
         )
         out.append(
@@ -166,10 +174,12 @@ def rule_b_ortho_pairs(
     cfg: dict[str, Any] | None = None,
     weapons_cfg: dict[str, Any] | None = None,
     max_pair_corr: float = 0.55,
+    sim_mode: str | None = None,
 ) -> list[dict[str, Any]]:
     """Rule B: Pair promising standalone signals from distinct datasets with PnL ortho filter."""
     full_cfg = cfg if cfg is not None else load_settings()
     wcfg = weapons_cfg if weapons_cfg is not None else load_weapons_config()
+    mode = _resolve_sim_mode(full_cfg, sim_mode)
     reg = region.upper()
     excl = {d.strip() for d in (exclude_datasets or []) if d.strip()}
     with storage._connect() as conn:
@@ -217,6 +227,7 @@ def rule_b_ortho_pairs(
                         "neutralization": "INDUSTRY",
                         "decay": 6,
                         "truncation": 0.03,
+                        "simulation_mode": mode,
                     }
                 )
                 pair_score = (1.0 - min(abs(corr), 1.0)) * (sh1 + sh2)
@@ -245,10 +256,12 @@ def rule_c_kb_matrix(
     weapons_cfg: dict[str, Any] | None = None,
     cfg: dict[str, Any] | None = None,
     crowd_expr: str = DEFAULT_CROWD_EXPR,
+    sim_mode: str | None = None,
 ) -> list[dict[str, Any]]:
     """Rule C: Symptom-mapped KB payout weapons with per-family mother quota."""
     full_cfg = cfg if cfg is not None else load_settings()
     wcfg = weapons_cfg if weapons_cfg is not None else load_weapons_config()
+    mode = _resolve_sim_mode(full_cfg, sim_mode)
     reg = region.upper()
     max_parents_per_family = int(wcfg.get("max_parents_per_family", 2))
     max_children_per_parent = int(wcfg.get("max_children_per_parent", 4))
@@ -324,6 +337,7 @@ def rule_c_kb_matrix(
                             "neutralization": str(neut or "INDUSTRY"),
                             "decay": int(d),
                             "truncation": float(trunc if trunc is not None else 0.03),
+                            "simulation_mode": mode,
                         }
                     )
                     parent_children.append(
@@ -369,33 +383,43 @@ def evolve(
     exclude_datasets: Sequence[str] | None = None,
     enable_rules: Sequence[str] | None = None,
     cfg: dict[str, Any] | None = None,
+    sim_mode: str | None = None,
 ) -> dict[str, Any]:
     """Run enabled evolution rules, MD5-dedup, and pack strict Exact-4 batches with lineage."""
     full_cfg = cfg if cfg is not None else load_settings()
     wcfg = load_weapons_config()
+    mode = _resolve_sim_mode(full_cfg, sim_mode)
     enabled = {r.strip().upper() for r in (enable_rules or ["A", "B", "C"]) if r.strip()}
     review_tasks: list[dict[str, Any]] = []
 
     raw_cands: list[dict[str, Any]] = []
     if "A" in enabled:
-        raw_cands.extend(rule_a_reverse(storage, region=region, delay=delay, cfg=full_cfg, weapons_cfg=wcfg))
+        raw_cands.extend(rule_a_reverse(storage, region=region, delay=delay, cfg=full_cfg, weapons_cfg=wcfg, sim_mode=mode))
     if "B" in enabled:
         raw_cands.extend(
             rule_b_ortho_pairs(
                 storage, region=region, delay=delay, exclude_datasets=exclude_datasets,
-                cfg=full_cfg, weapons_cfg=wcfg,
+                cfg=full_cfg, weapons_cfg=wcfg, sim_mode=mode,
             )
         )
     if "C" in enabled:
         raw_cands.extend(
             rule_c_kb_matrix(
                 storage, region=region, delay=delay, review_tasks=review_tasks,
-                weapons_cfg=wcfg, cfg=full_cfg,
+                weapons_cfg=wcfg, cfg=full_cfg, sim_mode=mode,
             )
         )
 
     with storage._connect() as conn:
-        existing_md5s = {str(r[0]) for r in conn.execute("SELECT md5_hash FROM alphas_record").fetchall()}
+        if mode == "FULL":
+            existing_md5s = {
+                str(r[0])
+                for r in conn.execute(
+                    "SELECT md5_hash FROM alphas_record WHERE status NOT IN ('QUICK_SIMULATED', 'QUICK_CANDIDATE')"
+                ).fetchall()
+            }
+        else:
+            existing_md5s = {str(r[0]) for r in conn.execute("SELECT md5_hash FROM alphas_record").fetchall()}
 
     # Group by (rule, dataset_id, settings_signature) so every batch has a real rule label (no mixed_evolve)
     buckets: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
@@ -521,6 +545,7 @@ def evolve_to_file(
     enable_rules: Sequence[str] | None = None,
     review_out: str | Path | None = None,
     cfg: dict[str, Any] | None = None,
+    sim_mode: str | None = None,
 ) -> dict[str, Any]:
     result = evolve(
         storage,
@@ -529,6 +554,7 @@ def evolve_to_file(
         exclude_datasets=exclude_datasets,
         enable_rules=enable_rules,
         cfg=cfg,
+        sim_mode=sim_mode,
     )
     op = Path(out_path)
     op.parent.mkdir(parents=True, exist_ok=True)

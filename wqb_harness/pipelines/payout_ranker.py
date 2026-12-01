@@ -249,6 +249,7 @@ def rank_payout(
             FROM alphas_record
             WHERE region = ?
               AND fail_ra_count = 0
+              AND status NOT IN ('QUICK_SIMULATED', 'QUICK_CANDIDATE')
               AND alpha_id IS NOT NULL
               AND (
                   (prod_corr IS NOT NULL AND prod_corr < 0.70)

@@ -48,11 +48,19 @@ Write a spec JSON (e.g. `spec.json`) and let `compile-spec` validate fields, 90-
 ```
 Placeholders in `custom_templates`: `{field}` (iterates `fields`), `{field:exact_id}`, `{crowd}`.
 
-## 5-Step Mining Workflow
+## Simulation Modes (User-Selectable: QUICK vs FULL)
+- **`QUICK` (default for screening)**: Unlimited daily quota, ~2x throughput, `visualization=false`. Stores results as `QUICK_CANDIDATE` / `QUICK_SIMULATED` (never `PENDING_REVIEW`, never consumes ProdCorr).
+- **`FULL` (for submission verification)**: Consumes `QuotaGuard` daily budget, runs Theme/Competition/Cluster checks, upgrades `QUICK_*` rows in-place to `PENDING_REVIEW`.
+- Switch modes anytime via `--sim-mode QUICK` or `--sim-mode FULL` as instructed by the user.
+
+## 6-Step Mining Workflow (Quick Screening -> Full Verification)
 1. **Brief**: `& "d:\Brian 打工人\.venv\Scripts\python.exe" -m wqb_harness.pipelines.harness_cli mining-brief --region DEU`
-2. **Compile**: `& "d:\Brian 打工人\.venv\Scripts\python.exe" -m wqb_harness.pipelines.harness_cli compile-spec --spec <spec.json> --out <wave.json>`
-3. **Simulate (ask user before live)**: `& "d:\Brian 打工人\.venv\Scripts\python.exe" -m wqb_harness.pipelines.harness_cli run-wave --wave <wave.json> --slots 4 --max-sims 16`
-4. **Evolve / ProdCorr**:
-   - `& "d:\Brian 打工人\.venv\Scripts\python.exe" -m wqb_harness.pipelines.harness_cli evolve-payout --region DEU --out <wave_next.json> --max-batches 40`
+2. **Compile (QUICK default)**: `& "d:\Brian 打工人\.venv\Scripts\python.exe" -m wqb_harness.pipelines.harness_cli compile-spec --spec <spec.json> --out <wave.json> [--sim-mode QUICK|FULL]`
+3. **Simulate QUICK (unlimited quota, ask user before live)**: `& "d:\Brian 打工人\.venv\Scripts\python.exe" -m wqb_harness.pipelines.harness_cli run-wave --wave <wave.json> --slots 4 --sim-mode QUICK`
+4. **Promote & Verify FULL (0-quota local SelfCorr dedup -> FULL)**:
+   - `& "d:\Brian 打工人\.venv\Scripts\python.exe" -m wqb_harness.pipelines.harness_cli promote-quick --region DEU --out <wave_full.json> [--allow-ppa]`
+   - `& "d:\Brian 打工人\.venv\Scripts\python.exe" -m wqb_harness.pipelines.harness_cli run-wave --wave <wave_full.json> --slots 4 --sim-mode FULL --max-sims 16`
+5. **Evolve / ProdCorr**:
+   - `& "d:\Brian 打工人\.venv\Scripts\python.exe" -m wqb_harness.pipelines.harness_cli evolve-payout --region DEU --out <wave_next.json> --max-batches 40 [--sim-mode QUICK|FULL]`
    - `& "d:\Brian 打工人\.venv\Scripts\python.exe" -m wqb_harness.pipelines.harness_cli prodcorr-daemon --region DEU --max-checks 40`
-5. **Rank**: `& "d:\Brian 打工人\.venv\Scripts\python.exe" -m wqb_harness.pipelines.harness_cli rank-payout --region DEU --top-n 8`
+6. **Rank**: `& "d:\Brian 打工人\.venv\Scripts\python.exe" -m wqb_harness.pipelines.harness_cli rank-payout --region DEU --top-n 8`

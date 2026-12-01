@@ -42,7 +42,7 @@ _SETTINGS_KEYS: tuple[str, ...] = (
     "region", "universe", "delay", "neutralization", "decay",
     "truncation", "max_trade", "pasteurization", "nan_handling",
     "unit_handling", "language", "instrument_type", "test_period",
-    "visualization",
+    "visualization", "simulation_mode",
 )
 
 
@@ -51,9 +51,11 @@ def settings_from_dict(raw: dict[str, Any]) -> SimSettings:
     kwargs = {k: raw[k] for k in _SETTINGS_KEYS if k in raw}
     for key in ("region", "universe", "neutralization", "max_trade",
                 "pasteurization", "nan_handling", "unit_handling", "language",
-                "instrument_type", "test_period"):
+                "instrument_type", "test_period", "simulation_mode"):
         if key in kwargs and isinstance(kwargs[key], str):
             kwargs[key] = kwargs[key].strip().upper()
+    if str(kwargs.get("simulation_mode", "FULL")).upper() == "QUICK":
+        kwargs["visualization"] = False
     return SimSettings(**kwargs)
 
 
@@ -67,6 +69,7 @@ def settings_signature(settings: SimSettings) -> str:
         "decay": int(settings.decay),
         "truncation": round(float(settings.truncation), 4),
         "max_trade": settings.max_trade,
+        "simulation_mode": getattr(settings, "simulation_mode", "FULL"),
     }
     encoded = json.dumps(payload, sort_keys=True, ensure_ascii=False)
     return hashlib.md5(encoded.encode("utf-8")).hexdigest()
@@ -74,6 +77,8 @@ def settings_signature(settings: SimSettings) -> str:
 
 def settings_to_dict(settings: SimSettings) -> dict[str, Any]:
     """Serialize SimSettings into the compact wave-JSON settings shape."""
+    sim_mode = getattr(settings, "simulation_mode", "FULL")
+    vis = False if sim_mode == "QUICK" else settings.visualization
     return {
         "region": settings.region,
         "universe": settings.universe,
@@ -88,6 +93,8 @@ def settings_to_dict(settings: SimSettings) -> dict[str, Any]:
         "language": settings.language,
         "instrument_type": settings.instrument_type,
         "test_period": settings.test_period,
+        "visualization": vis,
+        "simulation_mode": sim_mode,
     }
 
 
@@ -319,11 +326,17 @@ def record_results(
 ) -> dict[str, int]:
     """Persist simulation results under strict RA gating.
 
-    ``fail_ra_count == 0`` -> status ``PENDING_REVIEW`` (never auto-blue,
-    never submit). All others -> ``SIMULATED``. Returns counters.
+    - ``FULL`` mode: ``fail_ra_count == 0`` -> ``PENDING_REVIEW`` (never auto-blue,
+      never submit); all others -> ``SIMULATED``.
+    - ``QUICK`` mode: never sets ``PENDING_REVIEW``; marks ``QUICK_CANDIDATE`` when
+      metrics clear ``quick_mode.candidate_min_sharpe`` & ``candidate_min_fitness``,
+      else ``QUICK_SIMULATED``.
     """
-    counters = {"recorded": 0, "zero_fail": 0, "errors": 0, "high_sharpe": 0}
+    counters = {"recorded": 0, "zero_fail": 0, "errors": 0, "high_sharpe": 0, "quick_candidates": 0}
     strict_names = None
+    quick_cfg = (cfg or {}).get("quick_mode") or {}
+    cand_sh = float(quick_cfg.get("candidate_min_sharpe", 1.25))
+    cand_fit = float(quick_cfg.get("candidate_min_fitness", 0.70))
     if cfg is not None:
         strict_names = set(cfg.get("ra_strict_check_names", [])) or None
     for res in results:
@@ -332,19 +345,31 @@ def record_results(
             logger.warning("  ERR: %s | %s", res.raw_error, res.expression[:70])
             continue
         fail_cnt, _failed, _diag = evaluate_ra_checks(res.checks or [], strict_names)
-        status = "PENDING_REVIEW" if fail_cnt == 0 else "SIMULATED"
+        sh = float(getattr(res, "sharpe", None) or 0.0)
+        fit = float(getattr(res, "fitness", None) or 0.0)
+        is_quick = str(getattr(res.settings, "simulation_mode", "FULL")).upper() == "QUICK"
+        if is_quick:
+            if sh >= cand_sh and fit >= cand_fit:
+                status = "QUICK_CANDIDATE"
+                tier = 1
+                counters["quick_candidates"] += 1
+            else:
+                status = "QUICK_SIMULATED"
+                tier = 0
+        else:
+            status = "PENDING_REVIEW" if fail_cnt == 0 else "SIMULATED"
+            tier = 2 if fail_cnt == 0 else 1
         storage.record_sim_result(
             res,
             dataset_id=dataset_id,
             parent_alpha_id=parent_alpha_id,
             fail_ra_count=fail_cnt,
             status=status,
-            tier=2 if fail_cnt == 0 else 1,
+            tier=tier,
         )
         counters["recorded"] += 1
-        if fail_cnt == 0:
+        if not is_quick and fail_cnt == 0:
             counters["zero_fail"] += 1
-        sh = float(getattr(res, "sharpe", None) or 0.0)
         if sh >= 1.50:
             counters["high_sharpe"] += 1
     return counters

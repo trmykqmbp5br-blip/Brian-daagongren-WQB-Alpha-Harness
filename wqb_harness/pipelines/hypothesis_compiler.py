@@ -196,9 +196,13 @@ def compile_spec(
     *,
     storage: StorageManager,
     cfg: dict[str, Any] | None = None,
+    sim_mode: str | None = None,
 ) -> dict[str, Any]:
     """Compile a Spec dict into Exact-4 batches with field/ban/gate validation and MD5 dedup."""
     full_cfg = cfg if cfg is not None else load_settings()
+    resolved_mode = str(
+        sim_mode or spec.get("simulation_mode") or (full_cfg.get("simulation") or {}).get("default_mode", "QUICK")
+    ).strip().upper()
     field_types = validate_fields(spec, storage)
     max_gb = int(spec.get("max_group_backfill", 2))
     region = str(spec.get("region") or "DEU").upper()
@@ -232,7 +236,15 @@ def compile_spec(
             unique_exprs.append(expr)
 
     with storage._connect() as conn:
-        existing_md5s = {str(r[0]) for r in conn.execute("SELECT md5_hash FROM alphas_record").fetchall()}
+        if resolved_mode == "FULL":
+            existing_md5s = {
+                str(r[0])
+                for r in conn.execute(
+                    "SELECT md5_hash FROM alphas_record WHERE status NOT IN ('QUICK_SIMULATED', 'QUICK_CANDIDATE')"
+                ).fetchall()
+            }
+        else:
+            existing_md5s = {str(r[0]) for r in conn.execute("SELECT md5_hash FROM alphas_record").fetchall()}
 
     grid = spec.get("grid") or {}
     decays = [int(d) for d in (grid.get("decay") or [6])]
@@ -255,6 +267,8 @@ def compile_spec(
                         "decay": decay,
                         "truncation": trunc,
                         "max_trade": "OFF",
+                        "simulation_mode": resolved_mode,
+                        "visualization": False if resolved_mode == "QUICK" else True,
                     }
                 )
                 pending: list[str] = []
@@ -302,6 +316,7 @@ def compile_spec_file(
     db_path: str | Path | None = None,
     dry_run: bool = False,
     config_path: str | Path | None = None,
+    sim_mode: str | None = None,
 ) -> dict[str, Any]:
     """Load a Spec JSON/YAML file, compile to Exact-4 batches, and write wave JSON."""
     cfg = load_settings(config_path)
@@ -311,7 +326,7 @@ def compile_spec_file(
     sp = Path(spec_path)
     raw = sp.read_text(encoding="utf-8")
     spec = yaml.safe_load(raw) if sp.suffix.lower() in {".yaml", ".yml"} else json.loads(raw)
-    result = compile_spec(spec, storage=storage, cfg=cfg)
+    result = compile_spec(spec, storage=storage, cfg=cfg, sim_mode=sim_mode)
 
     op = Path(out_path)
     op.parent.mkdir(parents=True, exist_ok=True)

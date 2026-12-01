@@ -59,6 +59,7 @@ def run_wave_batches(
     max_sims: int | None = None,
     global_slots: int | None = None,
     carry_path: str | Path | None = None,
+    sim_mode: str | None = None,
 ) -> dict[str, Any]:
     """Execute Exact-4 batches sequentially in one worker slot."""
     _validate_max_sims(max_sims)
@@ -85,6 +86,15 @@ def run_wave_batches(
             continue
 
         settings = settings_from_dict(batch.get("settings") or {})
+        if sim_mode is not None:
+            mode_u = str(sim_mode).strip().upper()
+            settings = settings.model_copy(
+                update={
+                    "simulation_mode": mode_u,
+                    "visualization": False if mode_u == "QUICK" else settings.visualization,
+                }
+            )
+        is_quick = str(getattr(settings, "simulation_mode", "FULL")).upper() == "QUICK"
         dataset_id = str(batch.get("dataset_id") or "deu_model_wave")
 
         # Unified expression_gate last line of defense before submission
@@ -107,15 +117,24 @@ def run_wave_batches(
 
         md5s = batch_md5s(batch, settings=settings)
         with storage._connect() as conn:
-            existing = conn.execute(
-                f"SELECT COUNT(*) FROM alphas_record WHERE md5_hash IN ({','.join('?' * 4)})",
-                md5s,
-            ).fetchone()[0]
+            if is_quick:
+                existing = conn.execute(
+                    f"SELECT COUNT(*) FROM alphas_record WHERE md5_hash IN ({','.join('?' * 4)})",
+                    md5s,
+                ).fetchone()[0]
+            else:
+                # FULL mode allows re-running QUICK_* records so they upgrade in-place
+                existing = conn.execute(
+                    f"SELECT COUNT(*) FROM alphas_record WHERE md5_hash IN ({','.join('?' * 4)}) "
+                    "AND status NOT IN ('QUICK_SIMULATED', 'QUICK_CANDIDATE')",
+                    md5s,
+                ).fetchone()[0]
         if existing == EXACT_BATCH_SIZE:
             skipped_dups += EXACT_BATCH_SIZE
             continue
 
-        if quota is not None and not quota.try_reserve(EXACT_BATCH_SIZE, kind="wave"):
+        use_quota = (quota is not None) and (not is_quick)
+        if use_quota and not quota.try_reserve(EXACT_BATCH_SIZE, kind="wave"):
             errors.append("daily quota exhausted")
             logger.warning("[%s] Daily quota exhausted; stopping wave execution", slot_name)
             break
@@ -129,7 +148,7 @@ def run_wave_batches(
                 fetch_yearly_stats=True,
             )
         except Exception as exc:
-            if quota is not None:
+            if use_quota:
                 quota.release(EXACT_BATCH_SIZE)
             errors.append(f"batch #{idx} ({dataset_id}): {exc}")
             logger.error("[%s] Batch %d FAILED: %s", slot_name, idx, exc)
@@ -138,7 +157,7 @@ def run_wave_batches(
             if sem is not None and token is not None:
                 sem.release(token)
 
-        if quota is not None:
+        if use_quota:
             quota.commit(EXACT_BATCH_SIZE)
 
         src_ids = batch.get("source_alpha_ids") or []
@@ -173,6 +192,7 @@ def run_waves_parallel(
     max_sims: int | None = None,
     global_slots: int | None = None,
     carry_path: str | Path | None = None,
+    sim_mode: str | None = None,
 ) -> dict[str, Any]:
     """Load wave JSON file(s) and execute across 1..N worker slots."""
     _validate_max_sims(max_sims)
@@ -201,6 +221,7 @@ def run_waves_parallel(
                 slot_name=slot_id,
                 global_slots=global_slots,
                 carry_path=carry_path,
+                sim_mode=sim_mode,
             )
             per_slot[slot_id] = res
             all_errors.extend(res["errors"])
@@ -225,7 +246,8 @@ def run_waves_parallel(
                         "batches = load_wave_batches([sys.argv[1]]); "
                         "res = run_wave_batches(batches, dry_run=False, db_path=sys.argv[2] or None, "
                         "config=sys.argv[6] or None, "
-                        "slot_name=sys.argv[3], global_slots=int(sys.argv[4]) if sys.argv[4] else None); "
+                        "slot_name=sys.argv[3], global_slots=int(sys.argv[4]) if sys.argv[4] else None, "
+                        "sim_mode=sys.argv[7] or None); "
                         "open(sys.argv[5], 'w', encoding='utf-8').write(json.dumps(res, ensure_ascii=False))"
                     ),
                     str(shard_file),
@@ -234,6 +256,7 @@ def run_waves_parallel(
                     str(global_slots or ""),
                     str(out_file),
                     str(config) if isinstance(config, (str, Path)) else "",
+                    str(sim_mode or ""),
                 ]
                 procs.append((slot_id, subprocess.Popen(cmd), out_file))
 

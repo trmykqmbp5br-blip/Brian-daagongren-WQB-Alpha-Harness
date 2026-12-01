@@ -351,9 +351,10 @@ def _build_parser(default_max_sims: int) -> argparse.ArgumentParser:
     p_rw = sub.add_parser("run-wave", parents=[common], help="Run Exact-4 wave JSON with multi-slot workers")
     p_rw.add_argument("--wave", action="append", required=True, help="Wave JSON path (repeatable)")
     p_rw.add_argument("--slots", type=int, default=4)
-    p_rw.add_argument("--max-sims", type=int, default=None, help="Hard budget, positive multiple of 4")
+    p_rw.add_argument("--max-sims", type=int, default=None, help="Hard budget, positive multiple of 4 (optional in QUICK mode)")
     p_rw.add_argument("--global-slots", type=int, default=None, help="Cross-process sim slot cap")
     p_rw.add_argument("--carry-path", default=None, help="Carry-forward file for <4 leftovers")
+    p_rw.add_argument("--sim-mode", choices=["QUICK", "FULL"], default=None, help="Override simulationMode (QUICK|FULL)")
 
     p_pcd = sub.add_parser("prodcorr-daemon", parents=[common], help="300s-locked ProdCorr audit daemon")
     p_pcd.add_argument("--region", default="DEU")
@@ -367,6 +368,7 @@ def _build_parser(default_max_sims: int) -> argparse.ArgumentParser:
     p_cs = sub.add_parser("compile-spec", parents=[common], help="Compile a lightweight hypothesis Spec into Exact-4 waves")
     p_cs.add_argument("--spec", required=True)
     p_cs.add_argument("--out", required=True)
+    p_cs.add_argument("--sim-mode", choices=["QUICK", "FULL"], default=None, help="Override simulationMode (default from settings.yaml)")
 
     p_ep = sub.add_parser("evolve-payout", parents=[common], help="Generate next-gen Exact-4 evolution wave from DB")
     p_ep.add_argument("--region", default="DEU")
@@ -375,6 +377,14 @@ def _build_parser(default_max_sims: int) -> argparse.ArgumentParser:
     p_ep.add_argument("--exclude-datasets", default="")
     p_ep.add_argument("--rules", default="A,B,C")
     p_ep.add_argument("--review-out", default=None, help="AI review summary JSON path")
+    p_ep.add_argument("--sim-mode", choices=["QUICK", "FULL"], default=None, help="Override simulationMode (default from settings.yaml)")
+
+    p_pq = sub.add_parser("promote-quick", parents=[common], help="Promote QUICK_CANDIDATE alphas into FULL Exact-4 verification wave")
+    p_pq.add_argument("--region", default="DEU")
+    p_pq.add_argument("--delay", type=int, default=1)
+    p_pq.add_argument("--out", required=True)
+    p_pq.add_argument("--max-batches", type=int, default=20)
+    p_pq.add_argument("--allow-ppa", action="store_true", help="Relaxed Sharpe>=1.25 / Fitness>=0.70 (ignores Quick RA FAIL for PowerPool)")
 
     p_rp = sub.add_parser("rank-payout", parents=[common], help="Rank VF/PC/OS payout & select orthogonal portfolio")
     p_rp.add_argument("--region", default="DEU")
@@ -682,11 +692,24 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         # Payout workflow subcommands (process reengineering handover)
         if args.command == "run-wave":
+            from wqb_harness.pipelines.payout_common import load_wave_batches
             from wqb_harness.pipelines.wave_executor import run_waves_parallel
+            sim_mode_override = getattr(args, "sim_mode", None)
+            is_all_quick = (str(sim_mode_override).upper() == "QUICK")
+            if sim_mode_override is None:
+                try:
+                    loaded = load_wave_batches(args.wave)
+                    is_all_quick = bool(loaded) and all(
+                        str((b.get("settings") or {}).get("simulation_mode", "FULL")).upper() == "QUICK"
+                        for b in loaded
+                    )
+                except Exception:
+                    is_all_quick = False
             max_sims = getattr(args, "max_sims", None)
             if (
                 max_sims is None
                 and not bool(args.dry_run)
+                and not is_all_quick
                 and bool((cfg.get("run_wave") or {}).get("enforce_max_sims", True))
             ):
                 max_sims = int((cfg.get("run_wave") or {}).get("default_max_sims", 16))
@@ -697,6 +720,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     max_sims=max_sims,
                     global_slots=getattr(args, "global_slots", None),
                     carry_path=getattr(args, "carry_path", None),
+                    sim_mode=sim_mode_override,
                 )
             except ValueError as exc:
                 logger.error("run-wave argument error: %s", exc)
@@ -726,6 +750,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 result = compile_spec_file(
                     args.spec, args.out, db_path=args.db_path,
                     dry_run=bool(args.dry_run), config_path=args.config,
+                    sim_mode=getattr(args, "sim_mode", None),
                 )
             except SpecValidationError as exc:
                 logger.error("Spec validation failed: %s", exc)
@@ -742,6 +767,18 @@ def main(argv: Sequence[str] | None = None) -> int:
                 st, region=args.region, out_path=args.out,
                 max_batches=int(args.max_batches), exclude_datasets=excl, enable_rules=rules,
                 review_out=getattr(args, "review_out", None), cfg=cfg,
+                sim_mode=getattr(args, "sim_mode", None),
+            )
+            print(json.dumps(result["summary"], ensure_ascii=False, indent=2))
+            return 0
+
+        if args.command == "promote-quick":
+            from wqb_harness.pipelines.quick_promoter import promote_quick_to_file
+            st = StorageManager(db_path=_resolve_db_path(args), config=cfg)
+            result = promote_quick_to_file(
+                st, region=args.region, delay=int(args.delay), out_path=args.out,
+                allow_ppa=bool(getattr(args, "allow_ppa", False)),
+                max_batches=int(args.max_batches), cfg=cfg,
             )
             print(json.dumps(result["summary"], ensure_ascii=False, indent=2))
             return 0

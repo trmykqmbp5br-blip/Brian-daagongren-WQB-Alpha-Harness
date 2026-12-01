@@ -23,14 +23,24 @@ class SimSettings(BaseModel):
     instrument_type: str = "EQUITY"
     test_period: str = "P0Y0M"
     visualization: bool = True
+    simulation_mode: str = "FULL"
 
-    @field_validator("region", "universe", "neutralization", "max_trade", "pasteurization", "nan_handling", "unit_handling", "language", "instrument_type")
+    @field_validator("region", "universe", "neutralization", "max_trade", "pasteurization", "nan_handling", "unit_handling", "language", "instrument_type", "simulation_mode")
     @classmethod
     def _normalize_upper(cls, value: str) -> str:
         return value.strip().upper()
 
+    @field_validator("simulation_mode")
+    @classmethod
+    def _validate_simulation_mode(cls, value: str) -> str:
+        norm = value.strip().upper()
+        if norm not in {"QUICK", "FULL"}:
+            raise ValueError(f"simulation_mode must be 'QUICK' or 'FULL', got {value!r}")
+        return norm
+
     def to_wqb_payload(self) -> dict[str, Any]:
         """Serialize settings to WQB REST API `/simulations` settings payload."""
+        vis = False if self.simulation_mode == "QUICK" else self.visualization
         return {
             "instrumentType": self.instrument_type,
             "region": self.region,
@@ -43,7 +53,8 @@ class SimSettings(BaseModel):
             "unitHandling": self.unit_handling,
             "nanHandling": self.nan_handling,
             "language": self.language,
-            "visualization": self.visualization,
+            "visualization": vis,
+            "simulationMode": self.simulation_mode,
             "testPeriod": self.test_period,
             "maxTrade": self.max_trade,
         }

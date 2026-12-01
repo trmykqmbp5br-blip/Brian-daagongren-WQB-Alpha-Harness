@@ -46,13 +46,15 @@ def build_mining_brief(
     cutoff_iso = (datetime.now(timezone.utc) - timedelta(days=ban_days)).isoformat()
 
     with storage._connect() as conn:
-        total_sims, zero_fail_cnt, tier_a_cnt, tier_b_cnt = conn.execute(
+        total_sims, zero_fail_cnt, tier_a_cnt, tier_b_cnt, quick_cand_cnt, quick_sim_cnt = conn.execute(
             """
             SELECT
                 COUNT(*),
-                SUM(CASE WHEN fail_ra_count = 0 THEN 1 ELSE 0 END),
-                SUM(CASE WHEN fail_ra_count = 0 AND prod_corr IS NOT NULL AND prod_corr < 0.70 THEN 1 ELSE 0 END),
-                SUM(CASE WHEN fail_ra_count = 0 AND prod_corr IS NULL AND COALESCE(sharpe, 0) >= 1.60 THEN 1 ELSE 0 END)
+                SUM(CASE WHEN fail_ra_count = 0 AND status NOT IN ('QUICK_SIMULATED', 'QUICK_CANDIDATE') THEN 1 ELSE 0 END),
+                SUM(CASE WHEN fail_ra_count = 0 AND status NOT IN ('QUICK_SIMULATED', 'QUICK_CANDIDATE') AND prod_corr IS NOT NULL AND prod_corr < 0.70 THEN 1 ELSE 0 END),
+                SUM(CASE WHEN fail_ra_count = 0 AND status NOT IN ('QUICK_SIMULATED', 'QUICK_CANDIDATE') AND prod_corr IS NULL AND COALESCE(sharpe, 0) >= 1.60 THEN 1 ELSE 0 END),
+                SUM(CASE WHEN status = 'QUICK_CANDIDATE' THEN 1 ELSE 0 END),
+                SUM(CASE WHEN status = 'QUICK_SIMULATED' THEN 1 ELSE 0 END)
             FROM alphas_record
             WHERE region = ? AND delay = ?
             """,
@@ -64,6 +66,7 @@ def build_mining_brief(
             SELECT alpha_id, dataset_id, sharpe, fitness, margin, prod_corr
             FROM alphas_record
             WHERE region = ? AND delay = ? AND fail_ra_count = 0
+              AND status NOT IN ('QUICK_SIMULATED', 'QUICK_CANDIDATE')
               AND alpha_id IS NOT NULL AND prod_corr IS NOT NULL AND prod_corr < 0.70
             ORDER BY sharpe DESC
             LIMIT 5
@@ -76,6 +79,7 @@ def build_mining_brief(
             SELECT alpha_id, dataset_id, sharpe, fitness, margin
             FROM alphas_record
             WHERE region = ? AND delay = ? AND fail_ra_count = 0
+              AND status NOT IN ('QUICK_SIMULATED', 'QUICK_CANDIDATE')
               AND alpha_id IS NOT NULL AND prod_corr IS NULL AND COALESCE(sharpe, 0) >= 1.60
             ORDER BY sharpe DESC
             LIMIT 5
@@ -106,16 +110,19 @@ def build_mining_brief(
 
     py_exe = r'"d:\Brian 打工人\.venv\Scripts\python.exe"'
     commands = {
-        "compile_spec": f"& {py_exe} -m wqb_harness.pipelines.harness_cli compile-spec --spec <spec.json> --out <wave.json>",
-        "run_wave": f"& {py_exe} -m wqb_harness.pipelines.harness_cli run-wave --wave <wave.json> --slots 4 --max-sims 16",
+        "compile_spec": f"& {py_exe} -m wqb_harness.pipelines.harness_cli compile-spec --spec <spec.json> --out <wave.json> --sim-mode QUICK",
+        "run_wave_quick": f"& {py_exe} -m wqb_harness.pipelines.harness_cli run-wave --wave <wave.json> --slots 4 --sim-mode QUICK",
+        "promote_quick": f"& {py_exe} -m wqb_harness.pipelines.harness_cli promote-quick --region {reg} --delay {dly} --out <wave_full.json>",
+        "run_wave_full": f"& {py_exe} -m wqb_harness.pipelines.harness_cli run-wave --wave <wave_full.json> --slots 4 --sim-mode FULL --max-sims 16",
         "prodcorr_daemon": f"& {py_exe} -m wqb_harness.pipelines.harness_cli prodcorr-daemon --region {reg} --max-checks 40",
-        "evolve_payout": f"& {py_exe} -m wqb_harness.pipelines.harness_cli evolve-payout --region {reg} --out <wave_next.json> --max-batches 40",
+        "evolve_payout": f"& {py_exe} -m wqb_harness.pipelines.harness_cli evolve-payout --region {reg} --out <wave_next.json> --max-batches 40 --sim-mode QUICK",
         "rank_payout": f"& {py_exe} -m wqb_harness.pipelines.harness_cli rank-payout --region {reg} --top-n 8",
     }
 
     return {
         "region": reg,
         "delay": dly,
+        "default_sim_mode": str((full_cfg.get("simulation") or {}).get("default_mode", "QUICK")),
         "quota": {
             "daily_sim_limit": quota.limit,
             "remaining_today": remaining_quota,
@@ -125,6 +132,8 @@ def build_mining_brief(
             "zero_fail": int(zero_fail_cnt or 0),
             "tier_a": int(tier_a_cnt or 0),
             "tier_b_pending_pc": int(tier_b_cnt or 0),
+            "quick_candidates": int(quick_cand_cnt or 0),
+            "quick_simulated": int(quick_sim_cnt or 0),
             "banned_fields_90d": int(banned_cnt or 0),
         },
         "top_tier_a": [
@@ -162,9 +171,10 @@ def format_mining_brief_md(brief: dict[str, Any]) -> str:
     lines = [
         f"# WQB Mining Brief ({brief['region']} / D{brief['delay']})",
         "",
-        f"- **Quota**: `{q['remaining_today']}` / `{q['daily_sim_limit']}` remaining today",
-        f"- **DB Pool**: `{c['total_sims']}` sims | `{c['zero_fail']}` ZERO-FAIL | "
+        f"- **Quota (FULL mode)**: `{q['remaining_today']}` / `{q['daily_sim_limit']}` remaining today | **Default Mode**: `{brief.get('default_sim_mode', 'QUICK')}` (QUICK = unlimited daily quota)",
+        f"- **DB Pool**: `{c['total_sims']}` sims | `{c['zero_fail']}` FULL ZERO-FAIL | "
         f"`{c['tier_a']}` Tier A (PC<0.70) | `{c['tier_b_pending_pc']}` Tier B (pending PC) | "
+        f"`{c['quick_candidates']}` Quick Candidates (`{c['quick_simulated']}` Quick Sim) | "
         f"`{c['banned_fields_90d']}` banned fields (90d)",
         "",
         "## Hard Guardrails (Enforced by expression_gate)",
