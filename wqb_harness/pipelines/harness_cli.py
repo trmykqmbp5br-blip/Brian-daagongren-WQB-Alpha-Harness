@@ -396,6 +396,13 @@ def _build_parser(default_max_sims: int) -> argparse.ArgumentParser:
     p_va.add_argument("--alpha-ids", nargs="+", required=True)
     p_va.add_argument("--write-back", action="store_true", help="Mirror ACTIVE status to local DB")
 
+    p_sa = sub.add_parser("submit-alpha", parents=[common], help="Submit alpha(s) ONLY with explicit --i-authorize-submit")
+    p_sa.add_argument("--alpha-ids", nargs="+", required=True)
+    p_sa.add_argument("--i-authorize-submit", action="store_true", help="Required explicit user authorization to submit live alphas")
+    p_sa.add_argument("--skip-local-checks", action="store_true", help="Allow submit even if local fail_ra_count > 0 (e.g. PowerPool)")
+    p_sa.add_argument("--skip-pc-check", action="store_true", help="Allow submit without local prod_corr < 0.70")
+    p_sa.add_argument("--allow-untracked", action="store_true", help="Allow submit for alpha IDs not present in local DB")
+
     p_mb = sub.add_parser("mining-brief", parents=[common], help="Read-only mining brief (quota, pool, datasets, guardrails)")
     p_mb.add_argument("--region", default="DEU")
     p_mb.add_argument("--delay", type=int, default=1)
@@ -812,6 +819,29 @@ def main(argv: Sequence[str] | None = None) -> int:
                 [asdict(r) | {"verified": r.verified} for r in results], ensure_ascii=False, indent=2,
             ))
             return 0 if all(r.verified for r in results) else 1
+
+        if args.command == "submit-alpha":
+            from dataclasses import asdict
+            from wqb_harness.pipelines.alpha_submitter import submit_authorized_alphas
+            if not bool(args.dry_run) and not bool(getattr(args, "i_authorize_submit", False)):
+                logger.error("Refusing to submit without --i-authorize-submit")
+                return 2
+            st = StorageManager(db_path=_resolve_db_path(args), config=cfg)
+            adapter = None if bool(args.dry_run) else WQBAdapter(config=cfg, storage=st)
+            outcomes = submit_authorized_alphas(
+                adapter,
+                st,
+                args.alpha_ids,
+                authorized=bool(getattr(args, "i_authorize_submit", False)),
+                dry_run=bool(args.dry_run),
+                skip_local_checks=bool(getattr(args, "skip_local_checks", False)),
+                skip_pc_check=bool(getattr(args, "skip_pc_check", False)),
+                allow_untracked=bool(getattr(args, "allow_untracked", False)),
+                cfg=cfg,
+            )
+            print(json.dumps([asdict(r) for r in outcomes], ensure_ascii=False, indent=2))
+            ok = all((not r.errors) and (bool(args.dry_run) or r.verified_active) for r in outcomes)
+            return 0 if ok else 1
 
         if args.command == "mining-brief":
             from wqb_harness.pipelines.mining_brief import build_mining_brief, format_mining_brief_md

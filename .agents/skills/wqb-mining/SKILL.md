@@ -19,7 +19,7 @@ description: >-
 1. **Operator ceilings**: Total operators `<= 20` per expression (`count_total_operators`), distinct operators `<= 12`.
 2. **Complexity & speed**: `group_backfill <= 2` (prefer `ts_backfill(x, 63)`), `len(expr) <= 400`, no stacked weapons (`winsorize(quantile(...))` is rejected), no bare `VECTOR` fields (must wrap `vec_avg(...)`).
 3. **Exact-4 & 90-day ban**: Every simulation batch must have exactly 4 expressions sharing one `SimSettings`; 90-day submitted fields are hard-blocked.
-4. **Safety redlines**: NEVER call `submit_alpha` or `mark_alpha_blue` (all zero-fail alphas stay `PENDING_REVIEW`). Ask the user before running live quota-spending commands (`run-wave` without `--dry-run`, `prodcorr-daemon`).
+4. **Safety redlines**: Default status is `PENDING_REVIEW` (never auto-submit or auto-blue). Ask the user before running live quota-spending commands (`run-wave --sim-mode FULL`, `prodcorr-daemon`). **Only when the user explicitly authorizes submitting specific alpha ID(s)**, run `harness_cli submit-alpha --alpha-ids <ID> --i-authorize-submit` (after verifying `--dry-run` preflight passes `<=20` ops, FULL mode, and `PC < 0.70`).
 
 ## Lightweight Hypothesis Spec Template (<= 30 lines)
 Write a spec JSON (e.g. `spec.json`) and let `compile-spec` validate fields, 90-day bans, `VECTOR` wrapping, operator limits, and Exact-4 packing:

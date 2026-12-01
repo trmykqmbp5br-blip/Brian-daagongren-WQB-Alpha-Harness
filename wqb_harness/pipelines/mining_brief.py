@@ -117,6 +117,7 @@ def build_mining_brief(
         "prodcorr_daemon": f"& {py_exe} -m wqb_harness.pipelines.harness_cli prodcorr-daemon --region {reg} --max-checks 40",
         "evolve_payout": f"& {py_exe} -m wqb_harness.pipelines.harness_cli evolve-payout --region {reg} --out <wave_next.json> --max-batches 40 --sim-mode QUICK",
         "rank_payout": f"& {py_exe} -m wqb_harness.pipelines.harness_cli rank-payout --region {reg} --top-n 8",
+        "submit_alpha_authorized": f"& {py_exe} -m wqb_harness.pipelines.harness_cli submit-alpha --alpha-ids <ID> --i-authorize-submit",
     }
 
     return {

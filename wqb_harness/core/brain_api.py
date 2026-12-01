@@ -149,8 +149,32 @@ def get_operators(http: BrainHttp) -> list[dict[str, Any]]:
     return []
 
 
+def submit_alpha_request(http: BrainHttp, alpha_id: str, *, max_wait_s: float = 300.0) -> dict[str, Any]:
+    """POST /alphas/{id}/submit and poll until completion (only for explicitly authorized submits)."""
+    url = API + "/alphas/" + alpha_id + "/submit"
+    resp = http.request("POST", url)
+    status_code = int(getattr(resp, "status_code", 0) or 0)
+    if status_code == 201 or (resp.headers.get("Retry-After") and float(resp.headers.get("Retry-After") or 0) > 0):
+        resp = http.poll(
+            url,
+            max_wait_s=max_wait_s,
+            done=lambda r: (
+                int(getattr(r, "status_code", 0) or 0) >= 400
+                or not r.headers.get("Retry-After")
+                or float(r.headers.get("Retry-After") or 0) <= 0
+            ),
+        )
+        status_code = int(getattr(resp, "status_code", 0) or 0)
+    try:
+        payload = resp.json() if (getattr(resp, "text", "") or "").strip() else {}
+    except Exception:
+        payload = {}
+    return {"alpha_id": alpha_id, "http_status": status_code, "payload": payload}
+
+
 __all__ = [
     "start_simulation", "multisimulation_progress", "get_simulation_result_json",
     "get_alpha_pnl", "get_alpha_yearly_stats", "get_prod_corr",
     "set_alpha_properties", "get_datafields", "get_operators", "get_datasets",
+    "submit_alpha_request",
 ]
