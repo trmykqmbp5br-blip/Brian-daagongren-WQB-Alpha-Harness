@@ -16,3 +16,9 @@ wqb_harness/logs/
 wqb_harness/reports/*.log
 wqb_harness/tests/fixtures/live/**/raw_unscrubbed/
 .env
+
+# Knowledge base is local-only; never upload to git.
+wqb_harness/kb/
+
+# transient sync temp dir
+.tmp.driveupload/
