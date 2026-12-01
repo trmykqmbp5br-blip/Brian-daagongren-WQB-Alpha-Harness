@@ -23,8 +23,5 @@ wqb_harness/kb/
 # transient sync temp dir
 .tmp.driveupload/
 
-# NotebookLM export volumes (local-only, generated from kb/)
-notebooklm_export/
-
 # local KB export folder for Google Drive desktop sync
 kb_drive_export/
