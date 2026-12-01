@@ -375,20 +375,11 @@ def handle_ingest_audit(
                     alpha_id=aid, status="REJECTED", review_json=review_json_str
                 )
             else:
-                can_blue = (not args.dry_run) and (
-                    item.prod_corr is None or float(item.prod_corr) <= prod_corr_blue_flag
+                # T12 / Redline #7: never auto-mark blue; human approves via review page.
+                item.status = "PENDING_REVIEW"
+                storage.update_alpha_audit_result(
+                    alpha_id=aid, status="PENDING_REVIEW", review_json=review_json_str
                 )
-                if can_blue:
-                    adapter.mark_alpha_blue(aid, review.platform_description)
-                    item.marked_blue = True
-                    item.status = "BLUE"
-                    marked_blue_count += 1
-                    storage.update_alpha_audit_result(
-                        alpha_id=aid, status="BLUE", review_json=review_json_str
-                    )
-                else:
-                    item.status = "PROMISING"
-                    storage.update_alpha_audit_result(alpha_id=aid, review_json=review_json_str)
         all_items.append(item)
 
     report = AuditReport(

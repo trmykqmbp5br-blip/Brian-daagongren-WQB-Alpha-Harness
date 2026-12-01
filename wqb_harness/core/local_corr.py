@@ -179,6 +179,100 @@ def compute_portfolio_marginal_sharpe(
     }
 
 
+def compute_portfolio_mean_pairwise_corr(
+    pnls_by_id: dict[str, dict[str, float]],
+    rolling_years: int = 4,
+    *,
+    pnl_is_cumulative: bool = True,
+) -> dict[str, Any]:
+    """Compute signed mean pairwise daily-return correlation (ZX39697 ρ̄).
+
+    ZX39697 Post #1/#3 formula:
+      Sharpe_portfolio ≈ S_bar / sqrt(1/N + (N-1)/N * rho_bar)
+    Notice `rho_bar` keeps signs (negative pairs help reduce denominator).
+    """
+    empty: dict[str, Any] = {
+        "count": 0,
+        "pair_count": 0,
+        "mean_pairwise_corr": 0.0,
+        "max_pair_corr": 0.0,
+        "min_pair_corr": 0.0,
+    }
+    if not pnls_by_id or len(pnls_by_id) < 2:
+        return {**empty, "count": len(pnls_by_id or {})}
+
+    series_map: dict[str, pd.Series] = {}
+    for aid, pdict in pnls_by_id.items():
+        s = _dict_to_series(pdict, is_cumulative=pnl_is_cumulative)
+        if not s.empty and len(s) >= 2:
+            series_map[str(aid)] = s
+    if len(series_map) < 2:
+        return {**empty, "count": len(series_map)}
+
+    df = pd.DataFrame(series_map).sort_index()
+    end_date = df.index.max()
+    start_date = end_date - pd.DateOffset(years=int(rolling_years))
+    win = df.loc[df.index >= start_date]
+    if win.empty or len(win) < 2:
+        return {**empty, "count": len(series_map)}
+
+    corr_mat = win.corr(method="pearson").replace([np.inf, -np.inf], np.nan)
+    vals: list[float] = []
+    cols = list(corr_mat.columns)
+    for i in range(len(cols)):
+        for j in range(i + 1, len(cols)):
+            v = corr_mat.iloc[i, j]
+            if pd.notna(v):
+                vals.append(float(v))
+    if not vals:
+        return {**empty, "count": len(cols)}
+
+    return {
+        "count": len(cols),
+        "pair_count": len(vals),
+        "mean_pairwise_corr": round(float(np.mean(vals)), 4),
+        "max_pair_corr": round(float(np.max(vals)), 4),
+        "min_pair_corr": round(float(np.min(vals)), 4),
+    }
+
+
+def evaluate_portfolio_candidate_impact(
+    candidate_pnl: dict[str, float],
+    existing_pnls: dict[str, dict[str, float]],
+    *,
+    candidate_id: str = "__candidate__",
+    rolling_years: int = 4,
+    pnl_is_cumulative: bool = True,
+) -> dict[str, Any]:
+    """Measure how adding one candidate alters ρ̄ and equal-risk portfolio Sharpe."""
+    sc_stats = compute_local_self_corr_stats(
+        candidate_pnl, existing_pnls, rolling_years=rolling_years, pnl_is_cumulative=pnl_is_cumulative
+    )
+    marg = compute_portfolio_marginal_sharpe(
+        candidate_pnl, existing_pnls, rolling_years=rolling_years, pnl_is_cumulative=pnl_is_cumulative
+    )
+    before_rho = compute_portfolio_mean_pairwise_corr(
+        existing_pnls, rolling_years=rolling_years, pnl_is_cumulative=pnl_is_cumulative
+    )
+    merged = dict(existing_pnls)
+    if candidate_pnl:
+        merged[candidate_id] = candidate_pnl
+    after_rho = compute_portfolio_mean_pairwise_corr(
+        merged, rolling_years=rolling_years, pnl_is_cumulative=pnl_is_cumulative
+    )
+    return {
+        "max_corr": sc_stats["max_corr"],
+        "max_corr_alpha_id": sc_stats["max_alpha_id"],
+        "min_corr": sc_stats["min_corr"],
+        "mean_corr_before": before_rho["mean_pairwise_corr"],
+        "mean_corr_after": after_rho["mean_pairwise_corr"],
+        "delta_mean_corr": round(after_rho["mean_pairwise_corr"] - before_rho["mean_pairwise_corr"], 4),
+        "base_portfolio_sharpe": marg["base_portfolio_sharpe"],
+        "combined_portfolio_sharpe": marg["combined_portfolio_sharpe"],
+        "delta_portfolio_sharpe": marg["delta_portfolio_sharpe"],
+    }
+
+
 def build_pnl_matrix(
     candidates: list[SimResult],
     *,

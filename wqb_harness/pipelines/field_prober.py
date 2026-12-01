@@ -46,6 +46,7 @@ class FieldProbeItem(BaseModel):
     quarterly_change_ratio: float = 0.0
     update_frequency: str = "UNKNOWN"
     bounds_gt1_ratio: float | None = None
+    negative_ratio: float | None = None
     recommended_ops: list[str] = Field(default_factory=list)
 
 
@@ -70,7 +71,7 @@ def infer_universe_size(universe: str) -> int:
 
 
 def build_field_probe_batch(field_id: str, *, is_vector: bool = False, vec_op: str = "vec_avg") -> list[str]:
-    """Build the core 4-probe Exact-4 batch for one datafield:
+    """Build the core 4-probe Exact-4 batch (Steps 1-4) for one datafield:
       1. Basic coverage: `f`
       2. Non-zero coverage: `f != 0 ? 1 : 0`
       3. Weekly update test (`N=5`): `ts_std_dev(f, 5) != 0 ? 1 : 0`
@@ -82,6 +83,22 @@ def build_field_probe_batch(field_id: str, *, is_vector: bool = False, vec_op: s
         f"{f} != 0 ? 1 : 0",
         f"ts_std_dev({f}, 5) != 0 ? 1 : 0",
         f"ts_std_dev({f}, 66) != 0 ? 1 : 0",
+    ]
+
+
+def build_field_probe_extended_batch(field_id: str, *, is_vector: bool = False, vec_op: str = "vec_avg") -> list[str]:
+    """Build Steps 5-6 Exact-4 batch for bounds, sign distribution, and monthly change:
+      1. Bounds |f| > 1: `abs(f) > 1 ? 1 : 0`
+      2. Negative share: `f < 0 ? 1 : 0`
+      3. Monthly update test (`N=22`): `ts_delta(f, 22) != 0 ? 1 : 0`
+      4. Cross-sectional rank dispersion: `rank(f)`
+    """
+    f = f"{vec_op}({field_id})" if is_vector else field_id
+    return [
+        f"abs({f}) > 1 ? 1 : 0",
+        f"{f} < 0 ? 1 : 0",
+        f"ts_delta({f}, 22) != 0 ? 1 : 0",
+        f"rank({f})",
     ]
 
 
@@ -152,6 +169,7 @@ class FieldProberPipeline:
         field_ids: list[str] | None = None,
         budget: SimBudgetTracker,
         limit_fields: int = 4,
+        include_extended: bool = False,
     ) -> FieldProbeSummary:
         reg = region.upper()
         univ = universe.upper()
@@ -212,6 +230,23 @@ class FieldProberPipeline:
                 std5_ls_count=_ls(res4[2]),
                 std66_ls_count=_ls(res4[3]),
             )
+
+            # Optional Steps 5-6: value bounds (|f|>1), negative ratio, monthly update
+            if include_extended and budget.can_spend(4):
+                ext_exprs = build_field_probe_extended_batch(fid, is_vector=(ftype == "VECTOR"))
+                budget.spend(4)
+                ext4 = self.adapter.submit_multi_simulation(
+                    ext_exprs, probe_settings, fetch_pnl=False, fetch_yearly_stats=False
+                )
+                summary.sims_spent += 4
+                base_ls = max(1, _ls(res4[0]))
+                gt1_cnt = int(ext4[0].long_count or _ls(ext4[0]))
+                neg_cnt = int(ext4[1].long_count or _ls(ext4[1]))
+                profile.bounds_gt1_ratio = round(min(1.0, gt1_cnt / float(base_ls)), 4)
+                profile.negative_ratio = round(min(1.0, neg_cnt / float(base_ls)), 4)
+                if profile.bounds_gt1_ratio > 0.25 and "winsorize" not in profile.recommended_ops:
+                    profile.recommended_ops.append("winsorize")
+
             self.storage.upsert_field_probe_profile(
                 region=reg,
                 delay=int(delay),

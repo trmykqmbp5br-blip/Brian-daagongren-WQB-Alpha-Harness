@@ -388,9 +388,36 @@ def _build_parser(default_max_sims: int) -> argparse.ArgumentParser:
 
     p_rp = sub.add_parser("rank-payout", parents=[common], help="Rank VF/PC/OS payout & select orthogonal portfolio")
     p_rp.add_argument("--region", default="DEU")
-    p_rp.add_argument("--max-pair-corr", type=float, default=0.55)
+    p_rp.add_argument("--max-pair-corr", type=float, default=0.50)
     p_rp.add_argument("--top-n", type=int, default=8)
     p_rp.add_argument("--write-report", default=None)
+
+    p_sl = sub.add_parser("select-library", parents=[common], help="Rank cached datasets by richness, crowding & health (0 sim)")
+    p_sl.add_argument("--region", default="DEU")
+    p_sl.add_argument("--delay", type=int, default=1)
+    p_sl.add_argument("--universe", default=None)
+    p_sl.add_argument("--top-n", type=int, default=15)
+    p_sl.add_argument("--json", action="store_true")
+
+    p_ce = sub.add_parser("compress-expr", parents=[common], help="ZX39697 lossless OP compression & PPA routing check")
+    p_ce.add_argument("--expr", action="append", required=True, help="Expression to analyze/compress (repeatable)")
+    p_ce.add_argument("--delay", type=int, default=1)
+    p_ce.add_argument("--no-preserve-ppa", action="store_true", help="Allow add->double-subtract even if PPA calls > 8")
+    p_ce.add_argument("--json", action="store_true")
+
+    p_sw = sub.add_parser("settings-sweep", parents=[common], help="ZX39697 Stage-1 PnL dedup & single-axis Exact-4 sweep")
+    p_sw.add_argument("--region", default="DEU")
+    p_sw.add_argument("--delay", type=int, default=1)
+    p_sw.add_argument("--dataset", default=None)
+    p_sw.add_argument("--axis", choices=["universe", "neutralization", "decay"], default="decay")
+    p_sw.add_argument("--out", required=True)
+    p_sw.add_argument("--sim-mode", choices=["QUICK", "FULL"], default="QUICK")
+
+    p_ph = sub.add_parser("portfolio-health", parents=[common], help="Report ZX39697 rho_bar, Combined Sharpe & VF diversity")
+    p_ph.add_argument("--region", default="DEU")
+    p_ph.add_argument("--max-pair-corr", type=float, default=0.50)
+    p_ph.add_argument("--top-n", type=int, default=8)
+    p_ph.add_argument("--json", action="store_true")
 
     p_va = sub.add_parser("verify-active", parents=[common], help="Verify submitted alphas reached ACTIVE (read-only GET)")
     p_va.add_argument("--alpha-ids", nargs="+", required=True)
@@ -508,16 +535,34 @@ def main(argv: Sequence[str] | None = None) -> int:
             if not args.dry_run and int(cfg.get("quota", {}).get("daily_sim_limit", 0)) <= 0:
                 logger.error("quota.daily_sim_limit must be > 0 for live daemon")
                 return 2
+            def _make_daemon_adapter() -> Any:
+                if args.dry_run:
+                    ad = DryRunWQBAdapter(data_dir=db.parent, config=cfg)
+                    ad.attach_storage(st)
+                    return ad
+                return WQBAdapter(config=cfg, storage=st)
+
+            def _make_daemon_llm() -> Any:
+                if args.dry_run:
+                    return None
+                try:
+                    from wqb_harness.core.llm_client import create_llm_client
+                    return create_llm_client(cfg)
+                except Exception:
+                    return None
+
             sched = Scheduler(
-                st, cfg, adapter_factory=lambda: WQBAdapter(config=cfg, data_dir=db.parent),
-                llm_factory=lambda: None, stop_file=stop_file,
+                st, cfg, adapter_factory=_make_daemon_adapter,
+                llm_factory=_make_daemon_llm, stop_file=stop_file,
             )
             kb_root = Path(args.kb_dir) if args.kb_dir else PACKAGE_ROOT / "kb"
             for jt, handler in build_handlers(
-                adapter_factory=lambda: None,
-                llm_factory=lambda: None,
+                adapter_factory=_make_daemon_adapter,
+                llm_factory=_make_daemon_llm,
                 cfg=cfg,
                 kb_dir=kb_root,
+                storage=st,
+                dry_run=bool(args.dry_run),
             ).items():
                 sched.register(jt, handler)
             planner = Planner(sched, cfg)
@@ -806,6 +851,83 @@ def main(argv: Sequence[str] | None = None) -> int:
                 max_pair_corr=float(args.max_pair_corr), top_n=int(args.top_n),
                 write_report=args.write_report,
             )
+            return 0
+
+        if args.command == "select-library":
+            from wqb_harness.pipelines.library_selector import format_library_ranking_md, score_datasets
+            st = StorageManager(db_path=_resolve_db_path(args), config=cfg)
+            rows = score_datasets(
+                st,
+                region=args.region,
+                delay=int(args.delay),
+                universe=getattr(args, "universe", None),
+                cfg=cfg,
+            )
+            if args.json:
+                print(json.dumps(rows[: int(args.top_n)], ensure_ascii=False, indent=2))
+            else:
+                print(format_library_ranking_md(rows, region=args.region, delay=int(args.delay), top_n=int(args.top_n)))
+            return 0
+
+        if args.command == "compress-expr":
+            from dataclasses import asdict
+            from wqb_harness.core.op_compressor import compress_expression
+            items = [
+                compress_expression(
+                    e,
+                    delay=int(args.delay),
+                    preserve_ppa_cap=not bool(getattr(args, "no_preserve_ppa", False)),
+                )
+                for e in args.expr
+            ]
+            if args.json:
+                print(json.dumps([asdict(it) for it in items], ensure_ascii=False, indent=2))
+            else:
+                for it in items:
+                    b, a = it.before, it.after
+                    print(
+                        f"ORIGINAL  : {it.original}\n"
+                        f"COMPRESSED: {it.compressed}\n"
+                        f"RULES     : {it.applied_rules or ['none']}\n"
+                        f"COMPLEXITY: distinct_ops {b.genius_distinct_ops}->{a.genius_distinct_ops}, "
+                        f"ppa_calls {b.ppa_calls}->{a.ppa_calls}, fields={a.field_count}, "
+                        f"ppa_forced_route={a.ppa_forced_route}\n"
+                    )
+            return 0
+
+        if args.command == "settings-sweep":
+            from wqb_harness.pipelines.settings_sweep import build_sweep_wave_to_file
+            st = StorageManager(db_path=_resolve_db_path(args), config=cfg)
+            res = build_sweep_wave_to_file(
+                st,
+                out_path=args.out,
+                region=args.region,
+                delay=int(args.delay),
+                dataset_id=getattr(args, "dataset", None),
+                axis=args.axis,
+                sim_mode=args.sim_mode,
+                cfg=cfg,
+            )
+            print(json.dumps(res["summary"], ensure_ascii=False, indent=2))
+            return 0
+
+        if args.command == "portfolio-health":
+            from wqb_harness.pipelines.payout_ranker import rank_payout
+            st = StorageManager(db_path=_resolve_db_path(args), config=cfg)
+            res = rank_payout(
+                st,
+                region=args.region,
+                cfg=cfg,
+                top_n=int(args.top_n),
+                max_pair_corr=float(args.max_pair_corr),
+            )
+            payload = {
+                "region": res["region"],
+                "tier_a_count": res["tier_a_count"],
+                "tier_b_count": res["tier_b_count"],
+                "portfolio_health": res["portfolio_health"],
+            }
+            print(json.dumps(payload, ensure_ascii=False, indent=2))
             return 0
 
         if args.command == "verify-active":

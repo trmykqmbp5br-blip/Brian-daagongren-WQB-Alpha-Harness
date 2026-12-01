@@ -366,3 +366,122 @@ def evaluate_complexity_and_recent_decay(
         "blocking_issues": blocking_issues,
         "warnings": warnings,
     }
+
+
+def compute_value_factor_diversity(
+    alphas: Iterable[dict[str, Any]],
+    *,
+    total_pyramid_categories: int = 1,
+) -> dict[str, Any]:
+    """Compute brain-alpha-judge Value Factor diversity metrics: S_A * S_P * S_H.
+
+    - N: total OS/selected regular alphas
+    - A: single-dataset ATOM count (`is_atom=True`)
+    - P: distinct covered `(region, delay, category/dataset)` pyramid buckets
+    - S_A = A / N, S_P = P / P_max, S_H = normalized Shannon entropy across buckets
+    """
+    import math
+
+    items = list(alphas)
+    n = len(items)
+    if n == 0:
+        return {
+            "N": 0, "A": 0, "P": 0, "P_max": max(1, int(total_pyramid_categories)),
+            "S_A": 0.0, "S_P": 0.0, "S_H": 0.0, "diversity_score": 0.0,
+        }
+
+    atom_cnt = sum(1 for a in items if bool(a.get("is_atom", False)))
+    buckets: dict[str, int] = {}
+    for a in items:
+        reg = str(a.get("region") or "UNK").upper()
+        dly = str(a.get("delay") if a.get("delay") is not None else 1)
+        cat = str(a.get("pyramid_category") or a.get("category") or a.get("dataset_id") or "general")
+        key = f"{reg}/D{dly}/{cat}"
+        buckets[key] = buckets.get(key, 0) + 1
+
+    p = len(buckets)
+    p_max = max(p, int(total_pyramid_categories))
+    s_a = atom_cnt / float(n)
+    s_p = p / float(p_max)
+    if p <= 1:
+        s_h = 0.0 if p == 0 else 1.0
+    else:
+        entropy = 0.0
+        for cnt in buckets.values():
+            prob = cnt / float(n)
+            if prob > 0:
+                entropy -= prob * math.log(prob)
+        s_h = min(1.0, entropy / math.log(p))
+    return {
+        "N": n,
+        "A": atom_cnt,
+        "P": p,
+        "P_max": p_max,
+        "S_A": round(s_a, 4),
+        "S_P": round(s_p, 4),
+        "S_H": round(s_h, 4),
+        "diversity_score": round(s_a * s_p * s_h, 4),
+    }
+
+
+def evaluate_evidence_completeness(
+    *,
+    checks: list[dict[str, Any]] | None,
+    yearly_stats: list[dict[str, Any]] | None,
+    self_corr: float | None,
+    prod_corr: float | None,
+) -> dict[str, Any]:
+    """Deterministic `brain-alpha-judge` evidence completeness gate.
+
+    Numeric 0.0 is valid evidence; None, empty yearly PnL rows, or PENDING
+    submission checks keep `complete=False` (`NEEDS_EVIDENCE`).
+    """
+    missing: list[str] = []
+    pending_checks: list[str] = []
+
+    if not checks:
+        missing.append("platform_checks")
+    else:
+        for c in checks:
+            if isinstance(c, dict) and str(c.get("result") or "").upper() == "PENDING":
+                pending_checks.append(str(c.get("name") or "UNKNOWN"))
+        if pending_checks:
+            missing.append("pending_checks:" + ",".join(pending_checks))
+
+    if not yearly_stats:
+        missing.append("yearly_stats")
+    else:
+        bad_rows = sum(
+            1 for r in yearly_stats
+            if not isinstance(r, dict) or r.get("pnl") is None
+        )
+        if bad_rows > 0:
+            missing.append(f"yearly_stats_incomplete_pnl({bad_rows})")
+
+    if self_corr is None:
+        missing.append("self_correlation")
+    if prod_corr is None:
+        missing.append("prod_correlation")
+
+    # Inspect investability constrained check if platform returned it
+    investability_sharpe: float | None = None
+    investability_result: str | None = None
+    for c in checks or []:
+        if not isinstance(c, dict):
+            continue
+        cname = str(c.get("name") or "").upper()
+        if "INVESTABILITY" in cname:
+            investability_result = str(c.get("result") or "").upper()
+            if c.get("value") is not None:
+                try:
+                    investability_sharpe = float(c["value"])
+                except (TypeError, ValueError):
+                    pass
+
+    return {
+        "complete": len(missing) == 0,
+        "status": "COMPLETE" if not missing else "NEEDS_EVIDENCE",
+        "missing": missing,
+        "investability_result": investability_result,
+        "investability_sharpe": investability_sharpe,
+    }

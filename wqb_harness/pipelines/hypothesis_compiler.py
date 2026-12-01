@@ -22,6 +22,7 @@ from wqb_harness.core.expression_gate import (
     count_group_backfill,
     gate_config_from_cfg,
 )
+from wqb_harness.core.op_compressor import compress_expression, measure_expression_complexity
 from wqb_harness.core.storage import StorageManager, compute_alpha_md5
 from wqb_harness.pipelines.payout_common import (
     make_batch,
@@ -66,8 +67,14 @@ def _wrap_field(fid: str, ftype: str, backfill_window: int) -> str:
     return f"ts_backfill({base}, {backfill_window})" if backfill_window > 0 else base
 
 
-def validate_fields(spec: dict[str, Any], storage: StorageManager) -> dict[str, str]:
-    """Validate all pillar & crowding fields exist in datafields_cache and are not 90-day banned."""
+def validate_fields(
+    spec: dict[str, Any],
+    storage: StorageManager,
+    *,
+    cfg: dict[str, Any] | None = None,
+) -> dict[str, str]:
+    """Validate all pillar & crowding fields exist in datafields_cache, obey ATOM lock, and pass 90d ban."""
+    full_cfg = cfg if cfg is not None else load_settings()
     region = str(spec.get("region") or "DEU").upper()
     delay = int(spec.get("delay", 1))
     pillars = spec.get("pillars") or {}
@@ -89,16 +96,29 @@ def validate_fields(spec: dict[str, Any], storage: StorageManager) -> dict[str, 
 
     with storage._connect() as conn:
         rows = conn.execute(
-            "SELECT field_id, field_type FROM datafields_cache WHERE region = ? AND delay = ?",
+            "SELECT field_id, field_type, dataset_id FROM datafields_cache WHERE region = ? AND delay = ?",
             (region, delay),
         ).fetchall()
     catalog = {str(r[0]): str(r[1] or "MATRIX").upper() for r in rows}
+    ds_map = {str(r[0]): str(r[2] or "") for r in rows if r[2]}
 
     missing = [f for f in all_fields if f not in catalog]
     if missing:
         raise SpecValidationError(
             f"Field(s) not found in datafields_cache (region={region}, delay={delay}): {missing}"
         )
+
+    # Enforce ATOM single-dataset lock unless spec explicitly unlocks cross-dataset fusion
+    atom_lock = bool((full_cfg.get("anti_overfit_and_dedup") or {}).get("atom_single_dataset_lock", True))
+    allow_cross = bool(spec.get("allow_cross_dataset", False))
+    if atom_lock and not allow_cross:
+        used_datasets = {ds_map[f] for f in all_fields if ds_map.get(f)}
+        if len(used_datasets) > 1:
+            raise SpecValidationError(
+                f"ATOM single-dataset lock active: spec mixes multiple datasets {sorted(used_datasets)}. "
+                "Keep single dataset or set allow_cross_dataset=true explicitly."
+            )
+
     return {f: catalog[f] for f in all_fields}
 
 
@@ -203,13 +223,14 @@ def compile_spec(
     resolved_mode = str(
         sim_mode or spec.get("simulation_mode") or (full_cfg.get("simulation") or {}).get("default_mode", "QUICK")
     ).strip().upper()
-    field_types = validate_fields(spec, storage)
+    field_types = validate_fields(spec, storage, cfg=full_cfg)
     max_gb = int(spec.get("max_group_backfill", 2))
     region = str(spec.get("region") or "DEU").upper()
     universe = str(spec.get("universe") or "TOP500").upper()
     delay = int(spec.get("delay", 1))
     dataset_id = str(spec.get("dataset_id") or spec.get("spec_name") or "spec_wave")
     templates = list(spec.get("templates") or ["standalone_rank", "pair_sum_gaussian"])
+    do_compress = bool(spec.get("op_compress", True))
 
     raw_exprs: list[str] = []
     for tname in templates:
@@ -217,14 +238,18 @@ def compile_spec(
     for extra in spec.get("extra_expressions") or []:
         raw_exprs.append(str(extra))
 
-    # Enforce group_backfill cap & unified expression_gate (including max_total_operators<=20)
+    # Enforce group_backfill cap, optional lossless OP compression, & unified expression_gate
     gate_cfg = gate_config_from_cfg(full_cfg)
     gate_cfg.max_group_backfill = max_gb
     gate_cfg.validate_ast = True
     gate_cfg.validate_fields = True
     unique_exprs: list[str] = []
     seen: set[str] = set()
-    for expr in raw_exprs:
+    ppa_forced_cnt = 0
+    max_distinct_ops = 0
+    max_ppa_calls = 0
+    for raw_expr in raw_exprs:
+        expr = compress_expression(raw_expr, delay=delay).compressed if do_compress else raw_expr
         enforce_group_backfill_limit(expr, max_gb)
         gr = check_expression(
             expr, storage=storage, region=region, delay=delay, cfg=full_cfg, gate_cfg=gate_cfg
@@ -234,6 +259,11 @@ def compile_spec(
         if expr not in seen:
             seen.add(expr)
             unique_exprs.append(expr)
+            cm = measure_expression_complexity(expr, delay=delay)
+            max_distinct_ops = max(max_distinct_ops, cm.genius_distinct_ops)
+            max_ppa_calls = max(max_ppa_calls, cm.ppa_calls)
+            if cm.ppa_forced_route:
+                ppa_forced_cnt += 1
 
     with storage._connect() as conn:
         if resolved_mode == "FULL":
@@ -304,6 +334,12 @@ def compile_spec(
             "total_batches": len(batches),
             "total_sims": len(batches) * 4,
             "total_remainder": total_remainder,
+            "complexity": {
+                "unique_expressions": len(unique_exprs),
+                "max_distinct_ops": max_distinct_ops,
+                "max_ppa_calls": max_ppa_calls,
+                "ppa_forced_route_expressions": ppa_forced_cnt,
+            },
             "per_grid": per_grid,
         },
     }

@@ -15,7 +15,13 @@ import numpy as np
 import pandas as pd
 
 from wqb_harness.core.config import load_settings
-from wqb_harness.core.local_corr import _dict_to_series, compute_local_self_corr_stats
+from wqb_harness.core.gates import compute_value_factor_diversity, evaluate_evidence_completeness
+from wqb_harness.core.local_corr import (
+    _dict_to_series,
+    compute_local_self_corr_stats,
+    compute_portfolio_mean_pairwise_corr,
+)
+from wqb_harness.core.op_compressor import measure_expression_complexity
 from wqb_harness.core.storage import StorageManager
 from wqb_harness.pipelines.payout_common import (
     extract_fields,
@@ -136,7 +142,7 @@ def greedy_orthogonal_select(
     corr_df: pd.DataFrame,
     *,
     top_n: int = 8,
-    max_pair_corr: float = 0.55,
+    max_pair_corr: float = 0.50,
 ) -> list[dict[str, Any]]:
     """Greedily pick Top-N highest payout_score alphas with pairwise SelfCorr <= max_pair_corr."""
     ordered = sorted(scored, key=lambda r: float(r.get("payout_score", 0.0)), reverse=True)
@@ -163,6 +169,55 @@ def greedy_orthogonal_select(
     return selected
 
 
+def _compute_selected_portfolio_health(
+    selected: Sequence[dict[str, Any]],
+    os_pnls: dict[str, dict[str, float]],
+    region: str,
+    *,
+    rolling_years: int = 4,
+) -> dict[str, Any]:
+    """Compute ZX39697 portfolio metrics (ρ̄, equal-risk combined Sharpe) & brain-alpha-judge VF diversity."""
+    sel_pnls: dict[str, dict[str, float]] = {}
+    for r in selected:
+        p = _parse_pnl(r.get("pnl_json"))
+        if p:
+            sel_pnls[str(r["alpha_id"])] = p
+
+    sel_rho = compute_portfolio_mean_pairwise_corr(sel_pnls, rolling_years=rolling_years, pnl_is_cumulative=True)
+    os_rho = compute_portfolio_mean_pairwise_corr(os_pnls, rolling_years=rolling_years, pnl_is_cumulative=True)
+
+    # Combined equal-risk daily-return Sharpe of selected candidates
+    combined_sharpe: float | None = None
+    if sel_pnls:
+        norm_cols: dict[str, pd.Series] = {}
+        for aid, p in sel_pnls.items():
+            s = _dict_to_series(p, is_cumulative=True)
+            if len(s) >= 2:
+                st = float(s.std(ddof=1))
+                if st > 1e-12:
+                    norm_cols[aid] = s / st
+        if norm_cols:
+            comb = pd.DataFrame(norm_cols).sort_index().mean(axis=1).dropna()
+            st = float(comb.std(ddof=1)) if len(comb) > 1 else 0.0
+            if st > 1e-12:
+                combined_sharpe = round(float(np.sqrt(252.0) * comb.mean() / st), 3)
+
+    vf_div = compute_value_factor_diversity(
+        [{"region": region, "delay": r.get("delay", 1), "dataset_id": r.get("dataset_id", ""), "is_atom": r.get("is_atom", False)} for r in selected],
+        total_pyramid_categories=max(1, len({str(r.get("dataset_id") or "") for r in selected})),
+    )
+    avg_sh = round(float(np.mean([float(r["sharpe"]) for r in selected])), 3) if selected else 0.0
+    return {
+        "selected_count": len(selected),
+        "avg_single_sharpe": avg_sh,
+        "selected_mean_pairwise_corr": sel_rho["mean_pairwise_corr"],
+        "combined_equal_risk_sharpe": combined_sharpe,
+        "os_count": len(os_pnls),
+        "os_mean_pairwise_corr": os_rho["mean_pairwise_corr"],
+        "value_factor_diversity": vf_div,
+    }
+
+
 def _build_report(
     region: str,
     tier_a_count: int,
@@ -171,6 +226,7 @@ def _build_report(
     selected: Sequence[dict[str, Any]],
     corr_df: pd.DataFrame,
     tier_b_pending: Sequence[dict[str, Any]],
+    portfolio_health: dict[str, Any] | None = None,
 ) -> str:
     lines: list[str] = [
         f"# {region} Model Payout Ranking & Orthogonal Portfolio",
@@ -179,16 +235,35 @@ def _build_report(
         f"- **Tier B (ZERO-FAIL, ProdCorr Pending)**: `{tier_b_count}`",
         f"- **Orthogonal Portfolio Rule**: Tier A only, pairwise daily-increment `SelfCorr <= {max_pair_corr:.2f}`",
         "- **Safety**: All candidates remain `PENDING_REVIEW` (never auto-submitted or auto-blued).",
-        "",
-        "## 1. Selected Orthogonal Submission Portfolio (Tier A Only)",
-        "",
-        "| # | Alpha ID | Dataset | Neut | Decay | Sharpe | Fitness | Tvr% | Margin(bps) | ProdCorr | OS Corr | Payout Score |",
-        "| :---: | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
     ]
+    if portfolio_health:
+        vf = portfolio_health.get("value_factor_diversity") or {}
+        lines.extend(
+            [
+                f"- **Portfolio Health (ZX39697)**: Selected `{portfolio_health['selected_count']}` | "
+                f"Avg Sharpe `S̄={portfolio_health['avg_single_sharpe']:.2f}` | "
+                f"Mean Pairwise Corr `ρ̄={portfolio_health['selected_mean_pairwise_corr']:.4f}` | "
+                f"Combined Sharpe=`{portfolio_health['combined_equal_risk_sharpe']}` | "
+                f"OS Pool `ρ̄={portfolio_health['os_mean_pairwise_corr']:.4f}` (`N={portfolio_health['os_count']}`)",
+                f"- **VF Diversity (`S_A * S_P * S_H`)**: `S_A={vf.get('S_A', 0):.2f}` | "
+                f"`S_P={vf.get('S_P', 0):.2f}` | `S_H={vf.get('S_H', 0):.2f}` | "
+                f"`score={vf.get('diversity_score', 0):.4f}`",
+            ]
+        )
+    lines.extend(
+        [
+            "",
+            "## 1. Selected Orthogonal Submission Portfolio (Tier A Only)",
+            "",
+            "| # | Alpha ID | Dataset | Neut | Decay | OP(d/ppa) | Sharpe | Fitness | Tvr% | Margin(bps) | ProdCorr | OS Corr | Payout Score |",
+            "| :---: | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
+        ]
+    )
     for idx, r in enumerate(selected, 1):
+        op_str = f"{r.get('distinct_ops', '?')}/{r.get('ppa_calls', '?')}"
         lines.append(
             f"| {idx} | `{r['alpha_id']}` | `{r['dataset_id']}` | {r['neutralization']} | {r['decay']} "
-            f"| {r['sharpe']:.2f} | {r['fitness']:.2f} | {r['turnover_pct']:.1f}% | {r['margin_bps']:.1f} "
+            f"| {op_str} | {r['sharpe']:.2f} | {r['fitness']:.2f} | {r['turnover_pct']:.1f}% | {r['margin_bps']:.1f} "
             f"| **{r['prod_corr']:.4f}** | {r['max_os_corr']:.3f} | **{r['payout_score']:.4f}** |"
         )
 
@@ -228,7 +303,7 @@ def rank_payout(
     region: str = "DEU",
     cfg: dict[str, Any] | None = None,
     top_n: int = 8,
-    max_pair_corr: float = 0.55,
+    max_pair_corr: float = 0.50,
 ) -> dict[str, Any]:
     """Score Tier A & Tier B candidates; select orthogonal portfolio strictly from Tier A."""
     full_cfg = cfg if cfg is not None else load_settings()
@@ -245,7 +320,8 @@ def rank_payout(
             """
             SELECT alpha_id, dataset_id, delay, decay, neutralization,
                    sharpe, fitness, turnover, margin, prod_corr,
-                   portfolio_delta_sharpe, pnl_json, expression
+                   portfolio_delta_sharpe, pnl_json, expression,
+                   checks_json, yearly_stats_json, self_corr
             FROM alphas_record
             WHERE region = ?
               AND fail_ra_count = 0
@@ -277,6 +353,7 @@ def rank_payout(
             aid, ds, delay, decay, neut,
             sh, fit, tvr, mgn, pc,
             p_dsh, pnl_raw, expr,
+            checks_raw, yearly_raw, stored_sc,
         ) = row
         s_aid = str(aid)
         ds_str = str(ds or "")
@@ -286,8 +363,28 @@ def rank_payout(
         if pnl and os_pnls:
             os_corr = float(compute_local_self_corr_stats(pnl, os_pnls, pnl_is_cumulative=True)["max_corr"])
 
-        is_atom = _is_single_dataset_atom(str(expr or ""), ds_str, field_dataset_map)
         dly_int = int(delay if delay is not None else 1)
+        expr_s = str(expr or "")
+        is_atom = _is_single_dataset_atom(expr_s, ds_str, field_dataset_map)
+        try:
+            cm = measure_expression_complexity(expr_s, delay=dly_int) if expr_s else None
+        except Exception:
+            cm = None
+        try:
+            checks_list = json.loads(checks_raw) if checks_raw else []
+        except Exception:
+            checks_list = []
+        try:
+            yearly_list = json.loads(yearly_raw) if yearly_raw else []
+        except Exception:
+            yearly_list = []
+        ev = evaluate_evidence_completeness(
+            checks=checks_list,
+            yearly_stats=yearly_list,
+            self_corr=stored_sc if stored_sc is not None else (os_corr if os_pnls else None),
+            prod_corr=pc,
+        )
+
         pyr = pyramid_multiplier_for(reg, full_cfg, delay=dly_int)
         score = compute_payout_score(
             sharpe=float(sh or 0.0),
@@ -302,7 +399,7 @@ def rank_payout(
         rec = {
             "alpha_id": s_aid,
             "dataset_id": ds_str,
-            "delay": int(delay if delay is not None else 1),
+            "delay": dly_int,
             "decay": int(decay or 0),
             "neutralization": str(neut or "INDUSTRY"),
             "sharpe": round(float(sh or 0.0), 3),
@@ -313,9 +410,15 @@ def rank_payout(
             "portfolio_delta_sharpe": round(float(p_dsh or 0.0), 4),
             "max_os_corr": round(os_corr, 4),
             "is_atom": is_atom,
+            "distinct_ops": cm.genius_distinct_ops if cm else None,
+            "ppa_calls": cm.ppa_calls if cm else None,
+            "ppa_eligible": cm.ppa_eligible if cm else False,
+            "evidence_status": ev["status"],
+            "investability_result": ev["investability_result"],
+            "investability_sharpe": ev["investability_sharpe"],
             "payout_score": score,
             "pnl_json": pnl_raw,
-            "expression": str(expr or ""),
+            "expression": expr_s,
             "tier": "A" if pc is not None else "B",
         }
         if pc is not None:
@@ -330,8 +433,11 @@ def rank_payout(
     corr_a = pairwise_self_corr(tier_a, rolling_years=4)
     # Strictly Tier A only for submission recommendations!
     selected = greedy_orthogonal_select(tier_a, corr_a, top_n=top_n, max_pair_corr=max_pair_corr)
+    health = _compute_selected_portfolio_health(selected, os_pnls, reg, rolling_years=4)
 
-    report = _build_report(reg, len(tier_a), len(tier_b), max_pair_corr, selected, corr_a, tier_b)
+    report = _build_report(
+        reg, len(tier_a), len(tier_b), max_pair_corr, selected, corr_a, tier_b, portfolio_health=health
+    )
     return {
         "region": reg,
         "tier_a_count": len(tier_a),
@@ -340,6 +446,7 @@ def rank_payout(
         "selected": selected,
         "tier_b_pending_pc": tier_b,
         "pairwise_corr": corr_a,
+        "portfolio_health": health,
         "report": report,
     }
 
@@ -349,7 +456,7 @@ def rank_payout_to_file(
     *,
     region: str = "DEU",
     cfg: dict[str, Any] | None = None,
-    max_pair_corr: float = 0.55,
+    max_pair_corr: float = 0.50,
     top_n: int = 8,
     write_report: str | Path | None = None,
 ) -> dict[str, Any]:

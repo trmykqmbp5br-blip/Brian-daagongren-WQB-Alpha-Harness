@@ -101,11 +101,9 @@ prodcorr_daemon:                       # A4: PC 失败冷却 + 家族去重
   backfill_default: false              # backfill 默认关闭，防止启动即写现网 DB
   family_representative_only: true     # 同家族先查代表因子
 
-family_strategy:                       # 长期组合策略（只看收益相关指标；家族仅作提示，不作硬限制）
-  # 家族/多样性是参考信号，不设硬性"每家族最多N个"；最终以收入影响为准。
-  # 来源：kb/playbooks/deu_model_payout_playbook.md + forum_41792224625559(VF)
-  self_corr_hard_max: 0.55             # 两两日增量 SelfCorr 准入上限（默认档）
-  self_corr_strict_max: 0.50           # 严格档（仅提示，不强制）
+family_strategy:                       # 长期组合策略（ZX39697: 控制全组合平均两两相关 ρ̄，0.50 以上视为明显重合）
+  self_corr_hard_max: 0.50             # 两两日增量 SelfCorr 准入上限（ZX39697: 0.50 已属明显重合）
+  self_corr_strict_max: 0.45           # 严格档（提示，不强制）
   pc_ideal_max: 0.55                   # 低 PC 理想档（打分奖励最高）
   pc_acceptable_max: 0.60              # 可接受上限，超过需高 Margin/低 corr 补偿
   pc_hard_max: 0.70                    # 平台硬门槛，超过跌出 Tier A
