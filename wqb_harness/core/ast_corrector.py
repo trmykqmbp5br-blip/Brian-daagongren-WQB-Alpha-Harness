@@ -727,6 +727,30 @@ def estimate_operator_count(expr: str) -> int:
     return len(ops)
 
 
+def count_total_operators(expr: str) -> int:
+    """Count total operator occurrences in a FastExpr expression (not deduplicated).
+
+    Used to enforce the hard WQB platform/submission ceiling (<= 20 total operators).
+    """
+    tree, _ = _parse_fastexpr(expr)
+    total = 0
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            total += 1
+        elif isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Sub, ast.Mult, ast.Div)):
+            total += 1
+        elif isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
+            if not isinstance(node.operand, ast.Constant):
+                total += 1
+        elif isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+            total += 1
+        elif isinstance(node, ast.BoolOp):
+            total += max(1, len(node.values) - 1)
+        elif isinstance(node, ast.Compare):
+            total += len(node.ops)
+    return total
+
+
 def extract_temporal_windows(
     expr: str,
     *,

@@ -176,6 +176,22 @@ def _backfill_known(db_path: Path) -> int:
     return updated
 
 
+def _load_checked_families(db_path: Path, region: str) -> set[str]:
+    con = sqlite3.connect(str(db_path))
+    try:
+        rows = con.execute(
+            """
+            SELECT DISTINCT COALESCE(NULLIF(family_id, ''), NULLIF(dataset_id, ''), 'default_family')
+            FROM alphas_record
+            WHERE region = ? AND prod_corr IS NOT NULL
+            """,
+            (region.upper(),),
+        ).fetchall()
+    finally:
+        con.close()
+    return {str(r[0]) for r in rows if r[0]}
+
+
 def run_daemon(
     *,
     region: str = "DEU",
@@ -186,17 +202,31 @@ def run_daemon(
     prune_corr_threshold: float = 0.85,
     dry_run: bool = False,
     db_path: str | Path | None = None,
-    backfill: bool = False,
+    backfill: bool | None = None,
     config_path: str | Path | None = None,
     once: bool = False,
 ) -> dict[str, Any]:
     """Run the 300s-locked ProdCorr audit daemon with SelfCorr pre-pruning."""
     cfg = load_settings(config_path)
+    pc_cfg = cfg.get("prodcorr_daemon") or {}
     resolved_db = resolve_db_path(dry_run=dry_run, db_path=db_path)
     storage, adapter = make_storage_and_adapter(cfg, dry_run=dry_run, db_path=resolved_db)
 
-    backfilled = _backfill_known(resolved_db) if backfill else 0
-    cooldown = FailureCooldown(resolved_db.parent / "prodcorr_cooldown.json", cooldown_s=3600.0)
+    do_backfill = bool(pc_cfg.get("backfill_default", False)) if backfill is None else bool(backfill)
+    backfilled = _backfill_known(resolved_db) if do_backfill else 0
+
+    cooldown_s = float(pc_cfg.get("failure_cooldown_s", 3600.0))
+    if db_path is not None:
+        cooldown_path = resolved_db.parent / "prodcorr_cooldown.json"
+    else:
+        raw_side = pc_cfg.get("failure_side_table")
+        if raw_side:
+            p = Path(str(raw_side))
+            cooldown_path = p if p.is_absolute() else (PACKAGE_ROOT / p)
+        else:
+            cooldown_path = resolved_db.parent / "prodcorr_cooldown.json"
+    cooldown = FailureCooldown(cooldown_path, cooldown_s=cooldown_s)
+    family_rep_only = bool(pc_cfg.get("family_representative_only", True))
 
     checked = 0
     passed_70 = 0
@@ -209,11 +239,12 @@ def run_daemon(
 
     while checked < int(max_checks):
         failed_pnls, passed_info = _load_checked_reference_pnls(resolved_db, region)
+        checked_families = _load_checked_families(resolved_db, region) if family_rep_only else set()
         con = sqlite3.connect(str(resolved_db))
         try:
             rows = con.execute(
                 """
-                SELECT alpha_id, dataset_id, sharpe, fitness, turnover, margin, pnl_json
+                SELECT alpha_id, dataset_id, family_id, sharpe, fitness, turnover, margin, pnl_json
                 FROM alphas_record
                 WHERE region = ?
                   AND fail_ra_count = 0
@@ -233,14 +264,16 @@ def run_daemon(
         finally:
             con.close()
 
-        chosen: dict[str, Any] | None = None
-        for aid, ds, sh, fit, tvr, mgn, pnl_raw in rows:
+        eligible: list[dict[str, Any]] = []
+        for aid, ds, fam, sh, fit, tvr, mgn, pnl_raw in rows:
             s_aid = str(aid)
             if s_aid in skipped_ids or cooldown.is_cooling(s_aid):
                 continue
+            fam_key = str(fam or ds or "default_family")
             cand = {
                 "alpha_id": s_aid,
                 "dataset_id": str(ds or ""),
+                "family_key": fam_key,
                 "sharpe": float(sh or 0.0),
                 "fitness": float(fit or 0.0),
                 "turnover": float(tvr or 0.0),
@@ -255,8 +288,15 @@ def run_daemon(
                 skipped_ids.add(s_aid)
                 logger.info("[PRODCORR] PRUNED %s (%s): %s", s_aid, cand["dataset_id"], reason)
                 continue
-            chosen = cand
-            break
+            eligible.append(cand)
+
+        chosen: dict[str, Any] | None = None
+        if eligible:
+            if family_rep_only:
+                unchecked = [c for c in eligible if c["family_key"] not in checked_families]
+                chosen = unchecked[0] if unchecked else eligible[0]
+            else:
+                chosen = eligible[0]
 
         if chosen is None:
             if once or dry_run:

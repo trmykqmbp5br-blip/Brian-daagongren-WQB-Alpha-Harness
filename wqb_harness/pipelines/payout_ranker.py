@@ -18,6 +18,7 @@ from wqb_harness.core.config import load_settings
 from wqb_harness.core.local_corr import _dict_to_series, compute_local_self_corr_stats
 from wqb_harness.core.storage import StorageManager
 from wqb_harness.pipelines.payout_common import (
+    extract_fields,
     normalize_margin_bps,
     pyramid_multiplier_for,
 )
@@ -52,6 +53,19 @@ def _parse_pnl(raw: str | None) -> dict[str, float]:
     return {}
 
 
+def _is_single_dataset_atom(
+    expr: str,
+    ds_str: str,
+    field_dataset_map: dict[str, str],
+) -> bool:
+    """Determine ATOM single-dataset status via datafields_cache lookup with legacy fallback."""
+    fields = extract_fields(expr) if expr else set()
+    matched_datasets = {field_dataset_map[f] for f in fields if f in field_dataset_map}
+    if matched_datasets:
+        return len(matched_datasets) == 1
+    return ds_str in SINGLE_DATASET_ATOM_IDS
+
+
 def compute_payout_score(
     *,
     sharpe: float,
@@ -61,7 +75,15 @@ def compute_payout_score(
     portfolio_delta_sharpe: float,
     is_atom: bool,
     pyramid_mult: float,
+    weights: dict[str, float] | None = None,
 ) -> float:
+    w = weights or {}
+    w_sh = float(w.get("sharpe", 0.25))
+    w_fit = float(w.get("fitness", 0.20))
+    w_mgn = float(w.get("margin", 0.15))
+    w_pc = float(w.get("prod_corr", 0.25))
+    w_atom = float(w.get("atom", 0.10))
+    w_os = float(w.get("os_delta", 0.05))
     sh_term = min(max(sharpe, 0.0), 3.0) / 3.0
     fit_term = min(max(fitness, 0.0), 3.0) / 3.0
     mgn_term = min(max(margin_bps, 0.0), 45.0) / 45.0
@@ -70,12 +92,12 @@ def compute_payout_score(
     atom_term = 1.0 if is_atom else 0.6
     os_term = min(max(portfolio_delta_sharpe, 0.0), 0.20) / 0.20
     raw = (
-        0.25 * sh_term
-        + 0.20 * fit_term
-        + 0.15 * mgn_term
-        + 0.25 * pc_term
-        + 0.10 * atom_term
-        + 0.05 * os_term
+        w_sh * sh_term
+        + w_fit * fit_term
+        + w_mgn * mgn_term
+        + w_pc * pc_term
+        + w_atom * atom_term
+        + w_os * os_term
     )
     return round(raw * float(pyramid_mult), 4)
 
@@ -211,10 +233,14 @@ def rank_payout(
     """Score Tier A & Tier B candidates; select orthogonal portfolio strictly from Tier A."""
     full_cfg = cfg if cfg is not None else load_settings()
     reg = region.upper()
-    pyr = pyramid_multiplier_for(reg, full_cfg)
+    weights = (full_cfg.get("payout_ranker") or {}).get("weights")
 
     with storage._connect() as conn:
         os_rows = conn.execute("SELECT alpha_id, pnl_json FROM os_alphas_pnl").fetchall()
+        df_rows = conn.execute(
+            "SELECT field_id, dataset_id FROM datafields_cache WHERE region = ?",
+            (reg,),
+        ).fetchall()
         rows = conn.execute(
             """
             SELECT alpha_id, dataset_id, delay, decay, neutralization,
@@ -231,6 +257,10 @@ def rank_payout(
             """,
             (reg,),
         ).fetchall()
+
+    field_dataset_map: dict[str, str] = {
+        str(fid): str(ds_id) for fid, ds_id in df_rows if fid and ds_id
+    }
 
     os_pnls: dict[str, dict[str, float]] = {}
     for aid, pnl_raw in os_rows:
@@ -255,7 +285,9 @@ def rank_payout(
         if pnl and os_pnls:
             os_corr = float(compute_local_self_corr_stats(pnl, os_pnls, pnl_is_cumulative=True)["max_corr"])
 
-        is_atom = ds_str in SINGLE_DATASET_ATOM_IDS
+        is_atom = _is_single_dataset_atom(str(expr or ""), ds_str, field_dataset_map)
+        dly_int = int(delay if delay is not None else 1)
+        pyr = pyramid_multiplier_for(reg, full_cfg, delay=dly_int)
         score = compute_payout_score(
             sharpe=float(sh or 0.0),
             fitness=float(fit or 0.0),
@@ -264,6 +296,7 @@ def rank_payout(
             portfolio_delta_sharpe=float(p_dsh or 0.0),
             is_atom=is_atom,
             pyramid_mult=pyr,
+            weights=weights,
         )
         rec = {
             "alpha_id": s_aid,

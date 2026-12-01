@@ -16,6 +16,7 @@ No platform submission capability lives here.
 """
 from __future__ import annotations
 
+import ast
 import logging
 import re
 from dataclasses import dataclass, field
@@ -36,7 +37,10 @@ _WEAPON_OPS = ("winsorize", "quantile", "trade_when", "hump", "reverse")
 class GateConfig:
     max_group_backfill: int = 2
     max_expression_chars: int = 400
+    max_total_operators: int = 20
+    max_distinct_operators: int = 12
     forbid_stacked_weapons: bool = True
+    forbid_bare_vector: bool = True
     validate_ast: bool = True
     validate_fields: bool = True
     operators_registry_path: Path = DEFAULT_DATA_DIR / "operators_registry.json"
@@ -57,7 +61,10 @@ def gate_config_from_cfg(cfg: dict[str, Any] | None = None) -> GateConfig:
     return GateConfig(
         max_group_backfill=int(raw.get("max_group_backfill", 2)),
         max_expression_chars=int(raw.get("max_expression_chars", 400)),
+        max_total_operators=int(raw.get("max_total_operators", 20)),
+        max_distinct_operators=int(raw.get("max_distinct_operators", 12)),
         forbid_stacked_weapons=bool(raw.get("forbid_stacked_weapons", True)),
+        forbid_bare_vector=bool(raw.get("forbid_bare_vector", True)),
         validate_ast=bool(raw.get("validate_ast", True)),
         validate_fields=bool(raw.get("validate_fields", True)),
     )
@@ -111,34 +118,71 @@ def check_expression(
     if gc.forbid_stacked_weapons and _count_weapon_layers(expr) >= 2:
         errors.append("stacked weapon layer detected (second weapon wrapped over core)")
 
+    repaired_for_fields = expr
     if gc.validate_ast:
         try:
             from wqb_harness.core.ast_corrector import (
+                _parse_fastexpr,
+                count_total_operators,
+                estimate_operator_count,
                 extract_identifiers,
+                load_operator_signatures,
                 load_operator_whitelist,
                 repair_expression,
+                validate_ast_against_signatures,
             )
             from wqb_harness.core.operator_contracts import validate_operator_contracts
             repaired, _repairs = repair_expression(expr)
+            repaired_for_fields = repaired
             used_operators, used_fields = extract_identifiers(repaired)
             whitelist = load_operator_whitelist(gc.operators_registry_path)
             if whitelist:
                 unknown = sorted(used_operators - whitelist)
                 if unknown:
                     errors.append("disallowed/hallucinated operators: " + ", ".join(unknown))
+            tree, _ = _parse_fastexpr(repaired)
+            sigs = load_operator_signatures(gc.operators_registry_path)
+            if sigs:
+                errors.extend(validate_ast_against_signatures(tree, sigs))
             # Beyond signature arity: placeholder-window + keyword enum/range contracts.
             errors.extend(validate_operator_contracts(repaired))
+            total_ops = count_total_operators(repaired)
+            if gc.max_total_operators > 0 and total_ops > gc.max_total_operators:
+                errors.append("total operator count %d > %d" % (total_ops, gc.max_total_operators))
+            distinct_ops = estimate_operator_count(repaired)
+            if gc.max_distinct_operators > 0 and distinct_ops > gc.max_distinct_operators:
+                errors.append("distinct operator count %d > %d" % (distinct_ops, gc.max_distinct_operators))
         except SyntaxError as exc:
             errors.append("AST SyntaxError: " + str(exc.msg))
         except Exception as exc:  # pragma: no cover - defensive
             errors.append("AST validation error: " + str(exc))
+    elif gc.max_total_operators > 0 or gc.max_distinct_operators > 0:
+        try:
+            from wqb_harness.core.ast_corrector import (
+                count_total_operators,
+                estimate_operator_count,
+            )
+            total_ops = count_total_operators(expr)
+            if gc.max_total_operators > 0 and total_ops > gc.max_total_operators:
+                errors.append("total operator count %d > %d" % (total_ops, gc.max_total_operators))
+            distinct_ops = estimate_operator_count(expr)
+            if gc.max_distinct_operators > 0 and distinct_ops > gc.max_distinct_operators:
+                errors.append("distinct operator count %d > %d" % (distinct_ops, gc.max_distinct_operators))
+        except SyntaxError:
+            pass
 
     if gc.validate_fields and storage is not None and used_fields:
         try:
-            cache_fields = _cached_field_ids(storage, region, delay, used_fields)
-            missing = sorted(used_fields - cache_fields)
+            field_types = _cached_field_types(storage, region, delay, used_fields)
+            missing = sorted(used_fields - set(field_types.keys()))
             if missing:
                 errors.append("fields not in datafields_cache: " + ", ".join(missing))
+            if gc.forbid_bare_vector:
+                vector_fields = {f for f, ft in field_types.items() if ft.upper() == "VECTOR"}
+                if vector_fields:
+                    bare = _find_bare_vector_fields(repaired_for_fields, vector_fields)
+                    if bare:
+                        errors.append("bare VECTOR field(s) must be wrapped in vec_*(): " + ", ".join(sorted(bare)))
             allowed = storage.check_fields_allowed(used_fields, region=region)
             if not allowed.get("allowed", True):
                 errors.append("; ".join(allowed.get("reasons") or ["90-day field ban"]))
@@ -148,17 +192,52 @@ def check_expression(
     return GateResult(not errors, expr, errors, used_fields, used_operators)
 
 
-def _cached_field_ids(
+def _cached_field_types(
     storage: StorageManager, region: str, delay: int, candidates: Iterable[str]
-) -> set[str]:
+) -> dict[str, str]:
     wanted = sorted(set(candidates))
     if not wanted:
-        return set()
+        return {}
     placeholders = ",".join("?" for _ in wanted)
-    sql = "SELECT field_id FROM datafields_cache WHERE region=? AND delay=? AND field_id IN (" + placeholders + ")"
+    sql = (
+        "SELECT field_id, field_type FROM datafields_cache "
+        "WHERE region=? AND delay=? AND field_id IN (" + placeholders + ")"
+    )
     with storage._connect() as conn:
         rows = conn.execute(sql, [region.upper(), int(delay)] + wanted).fetchall()
-    return {str(r["field_id"]) for r in rows}
+    return {str(r["field_id"]): str(r["field_type"] or "MATRIX").upper() for r in rows}
+
+
+def _find_bare_vector_fields(expr: str, vector_fields: set[str]) -> set[str]:
+    """Return vector field IDs that appear outside a direct/enclosing ``vec_*`` call."""
+    if not vector_fields:
+        return set()
+    try:
+        from wqb_harness.core.ast_corrector import _parse_fastexpr
+        tree, _ = _parse_fastexpr(expr)
+    except SyntaxError:
+        return set()
+
+    bare: set[str] = set()
+
+    def _walk(node: ast.AST, in_vec: bool) -> None:
+        if isinstance(node, ast.Call):
+            fn = node.func.id if isinstance(node.func, ast.Name) else ""
+            child_in_vec = in_vec or fn.startswith("vec_")
+            for arg in node.args:
+                _walk(arg, child_in_vec)
+            for kw in node.keywords:
+                _walk(kw.value, child_in_vec)
+            return
+        if isinstance(node, ast.Name) and node.id in vector_fields:
+            if not in_vec:
+                bare.add(node.id)
+            return
+        for child in ast.iter_child_nodes(node):
+            _walk(child, in_vec)
+
+    _walk(tree, False)
+    return bare
 
 
 def enforce_expression_gate(

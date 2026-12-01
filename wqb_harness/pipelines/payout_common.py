@@ -22,7 +22,7 @@ import time
 from pathlib import Path
 from typing import Any, Iterable, Sequence
 
-from wqb_harness.core.config import DEFAULT_DATA_DIR, load_settings
+from wqb_harness.core.config import DEFAULT_DATA_DIR, PACKAGE_ROOT, load_settings
 from wqb_harness.core.gates import evaluate_ra_checks
 from wqb_harness.core.models import SimResult, SimSettings
 from wqb_harness.core.storage import StorageManager, compute_alpha_md5
@@ -182,8 +182,13 @@ def extract_fields(expr: str) -> set[str]:
         return set(_basic_extract_fields(expr))
 
 
-def pyramid_multiplier_for(region: str, cfg: dict[str, Any] | None = None) -> float:
-    """Return a conservative default pyramid multiplier for a region.
+def pyramid_multiplier_for(
+    region: str,
+    cfg: dict[str, Any] | None = None,
+    *,
+    delay: int | None = None,
+) -> float:
+    """Return a conservative default pyramid multiplier for a region/delay.
 
     DEU D1 model = 1.8, DEU D0 model = 1.9 (per payout design); unknown
     regions fall back to 1.0. Values may be overridden via config.
@@ -191,9 +196,38 @@ def pyramid_multiplier_for(region: str, cfg: dict[str, Any] | None = None) -> fl
     full_cfg = cfg if cfg is not None else load_settings()
     overrides = full_cfg.get("payout_ranker", {}).get("pyramid_multipliers", {})
     key = region.upper()
+    if delay is not None:
+        d_key = f"{key}_D{int(delay)}"
+        if d_key in overrides:
+            return float(overrides[d_key])
     if key in overrides:
         return float(overrides[key])
+    if key == "DEU" and delay is not None and int(delay) == 0:
+        return 1.9
     return {"DEU": 1.8}.get(key, 1.0)
+
+
+def load_carry_expressions(carry_path: str | Path | None) -> list[dict[str, Any]]:
+    """Load leftover <4 expressions from a carry-forward JSON file."""
+    if not carry_path:
+        return []
+    p = Path(carry_path)
+    if not p.is_file():
+        return []
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        return list(data) if isinstance(data, list) else []
+    except (OSError, ValueError):
+        return []
+
+
+def save_carry_expressions(carry_path: str | Path | None, items: Sequence[dict[str, Any]]) -> None:
+    """Persist leftover <4 expressions to a carry-forward JSON file."""
+    if not carry_path:
+        return
+    p = Path(carry_path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(list(items), ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 # ---------------------------------------------------------------------------
@@ -281,6 +315,7 @@ def record_results(
     *,
     dataset_id: str,
     cfg: dict[str, Any] | None = None,
+    parent_alpha_id: str | None = None,
 ) -> dict[str, int]:
     """Persist simulation results under strict RA gating.
 
@@ -301,6 +336,7 @@ def record_results(
         storage.record_sim_result(
             res,
             dataset_id=dataset_id,
+            parent_alpha_id=parent_alpha_id,
             fail_ra_count=fail_cnt,
             status=status,
             tier=2 if fail_cnt == 0 else 1,

@@ -22,7 +22,9 @@ from wqb_harness.core.expression_gate import (
     GateConfig,
     _count_weapon_layers,
     check_expression,
+    gate_config_from_cfg,
 )
+from wqb_harness.core.local_corr import compute_local_self_corr_stats
 from wqb_harness.core.storage import StorageManager, compute_alpha_md5
 from wqb_harness.pipelines.payout_common import (
     EXACT_BATCH_SIZE,
@@ -78,13 +80,12 @@ def _gate_ok(
     cfg: dict[str, Any],
     wcfg: dict[str, Any],
 ) -> bool:
-    gc = GateConfig(
-        max_group_backfill=int(wcfg.get("max_group_backfill", 2)),
-        max_expression_chars=int(wcfg.get("max_expression_chars", 400)),
-        forbid_stacked_weapons=True,
-        validate_ast=True,
-        validate_fields=True,
-    )
+    gc = gate_config_from_cfg(cfg)
+    gc.max_group_backfill = int(wcfg.get("max_group_backfill", gc.max_group_backfill))
+    gc.max_expression_chars = int(wcfg.get("max_expression_chars", gc.max_expression_chars))
+    gc.forbid_stacked_weapons = True
+    gc.validate_ast = True
+    gc.validate_fields = True
     return check_expression(expr, storage=storage, region=region, delay=delay, cfg=cfg, gate_cfg=gc).ok
 
 
@@ -144,6 +145,18 @@ def rule_a_reverse(
     return out
 
 
+def _parse_pnl_json(raw: Any) -> dict[str, float]:
+    if not raw:
+        return {}
+    try:
+        data = json.loads(raw) if isinstance(raw, str) else raw
+        if isinstance(data, dict):
+            return {str(k): float(v) for k, v in data.items() if v is not None}
+    except Exception:
+        return {}
+    return {}
+
+
 def rule_b_ortho_pairs(
     storage: StorageManager,
     *,
@@ -152,8 +165,9 @@ def rule_b_ortho_pairs(
     exclude_datasets: Sequence[str] | None = None,
     cfg: dict[str, Any] | None = None,
     weapons_cfg: dict[str, Any] | None = None,
+    max_pair_corr: float = 0.55,
 ) -> list[dict[str, Any]]:
-    """Rule B: Pair promising standalone signals from distinct datasets."""
+    """Rule B: Pair promising standalone signals from distinct datasets with PnL ortho filter."""
     full_cfg = cfg if cfg is not None else load_settings()
     wcfg = weapons_cfg if weapons_cfg is not None else load_weapons_config()
     reg = region.upper()
@@ -161,7 +175,7 @@ def rule_b_ortho_pairs(
     with storage._connect() as conn:
         rows = conn.execute(
             """
-            SELECT alpha_id, expression, dataset_id, universe
+            SELECT alpha_id, expression, dataset_id, universe, sharpe, pnl_json
             FROM alphas_record
             WHERE region = ? AND delay = ? AND sharpe >= 0.65
               AND alpha_id IS NOT NULL
@@ -172,21 +186,26 @@ def rule_b_ortho_pairs(
             (reg, int(delay)),
         ).fetchall()
 
-    by_ds: dict[str, list[tuple[str, str, str]]] = {}
-    for aid, expr, ds, univ in rows:
+    by_ds: dict[str, list[tuple[str, str, str, float, dict[str, float]]]] = {}
+    for aid, expr, ds, univ, sh, pnl_raw in rows:
         ds_name = str(ds or "unknown")
         if ds_name in excl:
             continue
         if _count_weapon_layers(expr) >= 1:
             continue
         bucket = by_ds.setdefault(ds_name, [])
-        if all(e != expr for _, e, _ in bucket) and len(bucket) < 3:
-            bucket.append((str(aid), str(expr), str(univ or "TOP500")))
+        if all(e != expr for _, e, _, _, _ in bucket) and len(bucket) < 3:
+            bucket.append((str(aid), str(expr), str(univ or "TOP500"), float(sh or 0.0), _parse_pnl_json(pnl_raw)))
 
-    out: list[dict[str, Any]] = []
+    scored_pairs: list[tuple[float, dict[str, Any]]] = []
     for d1, d2 in itertools.combinations(list(by_ds.keys()), 2):
-        for aid1, e1, univ1 in by_ds[d1][:2]:
-            for aid2, e2, _ in by_ds[d2][:2]:
+        for aid1, e1, univ1, sh1, pnl1 in by_ds[d1][:2]:
+            for aid2, e2, _, sh2, pnl2 in by_ds[d2][:2]:
+                corr = 0.0
+                if pnl1 and pnl2:
+                    corr = float(compute_local_self_corr_stats(pnl1, {"b": pnl2}, pnl_is_cumulative=True)["max_corr"])
+                    if abs(corr) > float(max_pair_corr):
+                        continue
                 cand_expr = f"quantile(add({e1}, {e2}), driver='gaussian')"
                 if not _gate_ok(cand_expr, storage, reg, int(delay), full_cfg, wcfg):
                     continue
@@ -200,16 +219,21 @@ def rule_b_ortho_pairs(
                         "truncation": 0.03,
                     }
                 )
-                out.append(
-                    {
-                        "rule": "B_ortho_pair",
-                        "dataset_id": f"ortho_{d1}_{d2}",
-                        "settings": s,
-                        "expressions": [cand_expr],
-                        "parent_alpha_ids": [aid1, aid2],
-                    }
+                pair_score = (1.0 - min(abs(corr), 1.0)) * (sh1 + sh2)
+                scored_pairs.append(
+                    (
+                        pair_score,
+                        {
+                            "rule": "B_ortho_pair",
+                            "dataset_id": f"ortho_{d1}_{d2}",
+                            "settings": s,
+                            "expressions": [cand_expr],
+                            "parent_alpha_ids": [aid1, aid2],
+                        },
+                    )
                 )
-    return out
+    scored_pairs.sort(key=lambda item: item[0], reverse=True)
+    return [item[1] for item in scored_pairs]
 
 
 def rule_c_kb_matrix(
@@ -390,17 +414,16 @@ def evolve(
     batches: list[dict[str, Any]] = []
     rule_counts: dict[str, int] = {}
 
-    # Pack full Exact-4 chunks per (rule, dataset, settings) first; if a rule bucket has <4,
-    # group within the same rule + settings (keeping rule pure, never mixed_evolve).
+    # Pack full Exact-4 chunks per (rule, dataset, settings) first, then round-robin across
+    # rules so one rule bucket cannot starve the others when capped at max_batches.
+    candidate_batches_by_rule: dict[str, list[dict[str, Any]]] = {}
     leftover_by_rule_settings: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for (rule, ds, ssig), items in buckets.items():
         n_full = (len(items) // EXACT_BATCH_SIZE) * EXACT_BATCH_SIZE
         for i in range(0, n_full, EXACT_BATCH_SIZE):
-            if len(batches) >= int(max_batches):
-                break
             chunk = items[i : i + EXACT_BATCH_SIZE]
             src_ids = sorted({pid for it in chunk for pid in it.get("parent_alpha_ids", [])})
-            batches.append(
+            candidate_batches_by_rule.setdefault(rule, []).append(
                 make_batch(
                     [it["expressions"][0] for it in chunk],
                     chunk[0]["settings"],
@@ -409,7 +432,6 @@ def evolve(
                     source_alpha_ids=src_ids,
                 )
             )
-            rule_counts[rule] = rule_counts.get(rule, 0) + 1
         rem = items[n_full:]
         if rem:
             leftover_by_rule_settings.setdefault((rule, ssig), []).extend(rem)
@@ -417,11 +439,9 @@ def evolve(
     for (rule, _ssig), items in leftover_by_rule_settings.items():
         n_full = (len(items) // EXACT_BATCH_SIZE) * EXACT_BATCH_SIZE
         for i in range(0, n_full, EXACT_BATCH_SIZE):
-            if len(batches) >= int(max_batches):
-                break
             chunk = items[i : i + EXACT_BATCH_SIZE]
             src_ids = sorted({pid for it in chunk for pid in it.get("parent_alpha_ids", [])})
-            batches.append(
+            candidate_batches_by_rule.setdefault(rule, []).append(
                 make_batch(
                     [it["expressions"][0] for it in chunk],
                     chunk[0]["settings"],
@@ -430,7 +450,20 @@ def evolve(
                     source_alpha_ids=src_ids,
                 )
             )
-            rule_counts[rule] = rule_counts.get(rule, 0) + 1
+
+    rule_queues = [list(q) for q in candidate_batches_by_rule.values() if q]
+    while rule_queues and len(batches) < int(max_batches):
+        next_queues: list[list[dict[str, Any]]] = []
+        for q in rule_queues:
+            if len(batches) >= int(max_batches):
+                break
+            b = q.pop(0)
+            batches.append(b)
+            r = str(b.get("rule") or "unknown")
+            rule_counts[r] = rule_counts.get(r, 0) + 1
+            if q:
+                next_queues.append(q)
+        rule_queues = next_queues
 
     # If still zero full batches but >=4 items across same settings (e.g., tiny unit test DB),
     # group by settings keeping the primary rule label (never 'mixed_evolve').

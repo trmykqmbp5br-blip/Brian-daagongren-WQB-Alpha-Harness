@@ -16,6 +16,7 @@ from typing import Any, Iterable
 
 from wqb_harness.core.ast_corrector import (
     _parse_fastexpr,
+    count_total_operators,
     estimate_operator_count,
     extract_identifiers,
     repair_expression,
@@ -187,6 +188,7 @@ def check_candidate_optimization_guard(
     max_op_early = int(anti_cfg.get("max_operator_count_early", 8))
     max_op_opt = int(anti_cfg.get("max_operator_count_optimize", 12))
     op_limit = max_op_early if stage in {"seed", "early", "tier0", "tier1", "tier2"} else max_op_opt
+    max_total_ops = int(anti_cfg.get("max_total_operator_count", 20))
     atom_lock = (
         bool(atom_single_dataset_lock)
         if atom_single_dataset_lock is not None
@@ -200,11 +202,14 @@ def check_candidate_optimization_guard(
         repaired_child, _ = repair_expression(child_expr)
         _, child_fields = extract_identifiers(repaired_child)
         op_count = estimate_operator_count(repaired_child)
+        total_op_count = count_total_operators(repaired_child)
     except SyntaxError as exc:
         return False, [f"SyntaxError: {exc.msg}"], []
 
     if op_count > op_limit:
         errors.append(f"Operator count {op_count} exceeds {stage} ceiling ({op_limit})")
+    if max_total_ops > 0 and total_op_count > max_total_ops:
+        errors.append(f"Total operator count {total_op_count} exceeds ceiling ({max_total_ops})")
 
     if parent_expr:
         try:

@@ -1,0 +1,58 @@
+---
+name: wqb-mining
+description: >-
+  Zero-exploration runbook for WorldQuant BRAIN alpha mining (挖因子 / 挖矿) in this workspace.
+  Activate immediately when the user asks to mine alphas, design factor specs, run waves,
+  evolve alphas, check ProdCorr, or rank payout candidates — without reading repo source code.
+---
+
+# WQB Alpha Mining — Zero-Exploration Runbook
+
+## Rule #0: Do NOT Explore the Repo
+- Do **NOT** list project directories, read `wqb_harness/` Python files, or read old handover docs.
+- Start every mining session with **one read-only command** to get live quota, DB pool, cached datasets, and guardrails:
+  ```powershell
+  & "d:\Brian 打工人\.venv\Scripts\python.exe" -m wqb_harness.pipelines.harness_cli mining-brief --region DEU
+  ```
+
+## Hard Guardrails (Never Violate)
+1. **Operator ceilings**: Total operators `<= 20` per expression (`count_total_operators`), distinct operators `<= 12`.
+2. **Complexity & speed**: `group_backfill <= 2` (prefer `ts_backfill(x, 63)`), `len(expr) <= 400`, no stacked weapons (`winsorize(quantile(...))` is rejected), no bare `VECTOR` fields (must wrap `vec_avg(...)`).
+3. **Exact-4 & 90-day ban**: Every simulation batch must have exactly 4 expressions sharing one `SimSettings`; 90-day submitted fields are hard-blocked.
+4. **Safety redlines**: NEVER call `submit_alpha` or `mark_alpha_blue` (all zero-fail alphas stay `PENDING_REVIEW`). Ask the user before running live quota-spending commands (`run-wave` without `--dry-run`, `prodcorr-daemon`).
+
+## Lightweight Hypothesis Spec Template (<= 30 lines)
+Write a spec JSON (e.g. `spec.json`) and let `compile-spec` validate fields, 90-day bans, `VECTOR` wrapping, operator limits, and Exact-4 packing:
+```json
+{
+  "spec_name": "deu_example_v1",
+  "region": "DEU",
+  "universe": "TOP500",
+  "delay": 1,
+  "dataset_id": "model36",
+  "economic_thesis": "Short 1-sentence economic rationale",
+  "pillars": {
+    "p1": ["field_a", "field_b"],
+    "p2": ["field_c"]
+  },
+  "crowding_field": "global_institutional_preference_rank",
+  "templates": ["standalone_rank", "pair_sum_gaussian", "custom:my_struct"],
+  "custom_templates": {
+    "my_struct": {
+      "template": "quantile(ts_delta({field}, 22), driver='gaussian')",
+      "fields": ["field_a", "field_b"]
+    }
+  },
+  "grid": { "decay": [3, 6], "neutralization": ["INDUSTRY", "FAST"], "truncation": [0.03] }
+}
+```
+Placeholders in `custom_templates`: `{field}` (iterates `fields`), `{field:exact_id}`, `{crowd}`.
+
+## 5-Step Mining Workflow
+1. **Brief**: `& "d:\Brian 打工人\.venv\Scripts\python.exe" -m wqb_harness.pipelines.harness_cli mining-brief --region DEU`
+2. **Compile**: `& "d:\Brian 打工人\.venv\Scripts\python.exe" -m wqb_harness.pipelines.harness_cli compile-spec --spec <spec.json> --out <wave.json>`
+3. **Simulate (ask user before live)**: `& "d:\Brian 打工人\.venv\Scripts\python.exe" -m wqb_harness.pipelines.harness_cli run-wave --wave <wave.json> --slots 4 --max-sims 16`
+4. **Evolve / ProdCorr**:
+   - `& "d:\Brian 打工人\.venv\Scripts\python.exe" -m wqb_harness.pipelines.harness_cli evolve-payout --region DEU --out <wave_next.json> --max-batches 40`
+   - `& "d:\Brian 打工人\.venv\Scripts\python.exe" -m wqb_harness.pipelines.harness_cli prodcorr-daemon --region DEU --max-checks 40`
+5. **Rank**: `& "d:\Brian 打工人\.venv\Scripts\python.exe" -m wqb_harness.pipelines.harness_cli rank-payout --region DEU --top-n 8`

@@ -15,11 +15,12 @@ from typing import Any
 
 import yaml
 
-from wqb_harness.core.config import load_settings
+from wqb_harness.core.config import PACKAGE_ROOT, load_settings
 from wqb_harness.core.expression_gate import (
     GateConfig,
     check_expression,
     count_group_backfill,
+    gate_config_from_cfg,
 )
 from wqb_harness.core.storage import StorageManager, compute_alpha_md5
 from wqb_harness.pipelines.payout_common import (
@@ -30,6 +31,22 @@ from wqb_harness.pipelines.payout_common import (
 )
 
 logger = logging.getLogger("wqb_harness.hypothesis_compiler")
+
+
+TEMPLATES_YAML_PATH = PACKAGE_ROOT / "config" / "hypothesis_templates.yaml"
+
+
+def load_builtin_templates_meta(path: Path | None = None) -> dict[str, dict[str, Any]]:
+    """Load built-in template metadata from config/hypothesis_templates.yaml."""
+    target = path or TEMPLATES_YAML_PATH
+    if not target.is_file():
+        return {}
+    raw = yaml.safe_load(target.read_text(encoding="utf-8")) or {}
+    return {
+        str(item["name"]): dict(item)
+        for item in (raw.get("builtin_templates") or [])
+        if isinstance(item, dict) and item.get("name")
+    }
 
 
 class SpecValidationError(ValueError):
@@ -123,6 +140,16 @@ def _expand_template(
             ]
         return [expanded]
 
+    meta = load_builtin_templates_meta().get(template_name)
+    if meta is not None:
+        if meta.get("needs_crowding") and crowd_expr is None:
+            raise SpecValidationError(f"Template '{template_name}' requires crowding_field.")
+        min_p = int(meta.get("min_pillars", 1))
+        if len(pillar_names) < min_p:
+            raise SpecValidationError(
+                f"Template '{template_name}' requires at least {min_p} pillar(s), got {len(pillar_names)}."
+            )
+
     exprs: list[str] = []
     if template_name == "standalone_rank":
         for fid in flat_fields:
@@ -155,7 +182,7 @@ def _expand_template(
                     r1 = f"rank({_wrap_field(f1, field_types[f1], window)})"
                     r2 = f"rank({_wrap_field(f2, field_types[f2], window)})"
                     exprs.append(
-                        f"add(zscore(group_neutralize({r1}, bucket(rank(cap), range='0.1,1,0.1'))), "
+                        f"add(zscore(group_neutralize(winsorize({r1}, std=4), bucket(rank(cap), range='0.1,1,0.1'))), "
                         f"multiply(0.5, zscore(group_rank({r2}, subindustry))))"
                     )
     else:
@@ -186,8 +213,11 @@ def compile_spec(
     for extra in spec.get("extra_expressions") or []:
         raw_exprs.append(str(extra))
 
-    # Enforce group_backfill cap & unified expression_gate
-    gate_cfg = GateConfig(max_group_backfill=max_gb, validate_ast=True, validate_fields=True)
+    # Enforce group_backfill cap & unified expression_gate (including max_total_operators<=20)
+    gate_cfg = gate_config_from_cfg(full_cfg)
+    gate_cfg.max_group_backfill = max_gb
+    gate_cfg.validate_ast = True
+    gate_cfg.validate_fields = True
     unique_exprs: list[str] = []
     seen: set[str] = set()
     for expr in raw_exprs:

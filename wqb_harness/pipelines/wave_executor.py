@@ -17,6 +17,7 @@ from typing import Any, Sequence
 
 from wqb_harness.core.config import load_settings
 from wqb_harness.core.expression_gate import check_expression
+from wqb_harness.core.quota import QuotaGuard
 from wqb_harness.core.sim_slot_semaphore import SimSlotSemaphore
 from wqb_harness.pipelines.payout_common import (
     EXACT_BATCH_SIZE,
@@ -63,7 +64,10 @@ def run_wave_batches(
     _validate_max_sims(max_sims)
     cfg = config if isinstance(config, dict) else load_settings(config)
     storage, adapter = make_storage_and_adapter(cfg, dry_run=dry_run, db_path=db_path)
+    if global_slots is None and not dry_run:
+        global_slots = int((cfg.get("expression_gate") or {}).get("max_global_sim_slots", 4))
     sem = SimSlotSemaphore(max_slots=int(global_slots)) if global_slots else None
+    quota = QuotaGuard(storage, cfg) if not dry_run else None
 
     sims_done = 0
     zero_fail = 0
@@ -111,6 +115,11 @@ def run_wave_batches(
             skipped_dups += EXACT_BATCH_SIZE
             continue
 
+        if quota is not None and not quota.try_reserve(EXACT_BATCH_SIZE, kind="wave"):
+            errors.append("daily quota exhausted")
+            logger.warning("[%s] Daily quota exhausted; stopping wave execution", slot_name)
+            break
+
         token = sem.acquire(timeout_s=300.0) if sem is not None else None
         try:
             results = adapter.submit_multi_simulation(
@@ -120,6 +129,8 @@ def run_wave_batches(
                 fetch_yearly_stats=True,
             )
         except Exception as exc:
+            if quota is not None:
+                quota.release(EXACT_BATCH_SIZE)
             errors.append(f"batch #{idx} ({dataset_id}): {exc}")
             logger.error("[%s] Batch %d FAILED: %s", slot_name, idx, exc)
             continue
@@ -127,7 +138,14 @@ def run_wave_batches(
             if sem is not None and token is not None:
                 sem.release(token)
 
-        counters = record_results(storage, results, dataset_id=dataset_id, cfg=cfg)
+        if quota is not None:
+            quota.commit(EXACT_BATCH_SIZE)
+
+        src_ids = batch.get("source_alpha_ids") or []
+        parent_id = str(src_ids[0]) if src_ids else None
+        counters = record_results(
+            storage, results, dataset_id=dataset_id, cfg=cfg, parent_alpha_id=parent_id
+        )
         sims_done += counters["recorded"]
         zero_fail += counters["zero_fail"]
         if counters["errors"]:
@@ -206,6 +224,7 @@ def run_waves_parallel(
                         "from wqb_harness.pipelines.payout_common import load_wave_batches; "
                         "batches = load_wave_batches([sys.argv[1]]); "
                         "res = run_wave_batches(batches, dry_run=False, db_path=sys.argv[2] or None, "
+                        "config=sys.argv[6] or None, "
                         "slot_name=sys.argv[3], global_slots=int(sys.argv[4]) if sys.argv[4] else None); "
                         "open(sys.argv[5], 'w', encoding='utf-8').write(json.dumps(res, ensure_ascii=False))"
                     ),
@@ -214,6 +233,7 @@ def run_waves_parallel(
                     slot_id,
                     str(global_slots or ""),
                     str(out_file),
+                    str(config) if isinstance(config, (str, Path)) else "",
                 ]
                 procs.append((slot_id, subprocess.Popen(cmd), out_file))
 

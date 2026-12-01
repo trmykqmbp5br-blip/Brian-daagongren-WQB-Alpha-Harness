@@ -386,6 +386,11 @@ def _build_parser(default_max_sims: int) -> argparse.ArgumentParser:
     p_va.add_argument("--alpha-ids", nargs="+", required=True)
     p_va.add_argument("--write-back", action="store_true", help="Mirror ACTIVE status to local DB")
 
+    p_mb = sub.add_parser("mining-brief", parents=[common], help="Read-only mining brief (quota, pool, datasets, guardrails)")
+    p_mb.add_argument("--region", default="DEU")
+    p_mb.add_argument("--delay", type=int, default=1)
+    p_mb.add_argument("--json", action="store_true")
+
     return parser
 
 
@@ -405,7 +410,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     _configure_rotating(PACKAGE_ROOT / "logs")
     exchange = TaskExchange(tasks_dir=args.tasks_dir, config=cfg)
 
-    if hasattr(args, "max_sims"):
+    if getattr(args, "max_sims", None) is not None:
         try:
             SimBudgetTracker(int(args.max_sims))
         except ValueError as exc:
@@ -678,11 +683,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         # Payout workflow subcommands (process reengineering handover)
         if args.command == "run-wave":
             from wqb_harness.pipelines.wave_executor import run_waves_parallel
+            max_sims = getattr(args, "max_sims", None)
+            if (
+                max_sims is None
+                and not bool(args.dry_run)
+                and bool((cfg.get("run_wave") or {}).get("enforce_max_sims", True))
+            ):
+                max_sims = int((cfg.get("run_wave") or {}).get("default_max_sims", 16))
             try:
                 summary = run_waves_parallel(
                     args.wave, slots=int(args.slots), dry_run=bool(args.dry_run),
                     db_path=args.db_path, config=args.config,
-                    max_sims=getattr(args, "max_sims", None),
+                    max_sims=max_sims,
                     global_slots=getattr(args, "global_slots", None),
                     carry_path=getattr(args, "carry_path", None),
                 )
@@ -763,6 +775,16 @@ def main(argv: Sequence[str] | None = None) -> int:
                 [asdict(r) | {"verified": r.verified} for r in results], ensure_ascii=False, indent=2,
             ))
             return 0 if all(r.verified for r in results) else 1
+
+        if args.command == "mining-brief":
+            from wqb_harness.pipelines.mining_brief import build_mining_brief, format_mining_brief_md
+            st = StorageManager(db_path=_resolve_db_path(args), config=cfg)
+            brief = build_mining_brief(st, region=args.region, delay=int(args.delay), cfg=cfg)
+            if args.json:
+                print(json.dumps(brief, ensure_ascii=False, indent=2))
+            else:
+                print(format_mining_brief_md(brief))
+            return 0
 
     except TaskResultValidationError as exc:
         logger.error("Task validation failed:\n%s", exc)

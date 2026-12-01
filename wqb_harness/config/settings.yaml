@@ -71,7 +71,10 @@ regions:
 expression_gate:                       # 统一表达式守门员（所有生成路径执行前最后一道防线）
   max_group_backfill: 2                # 单表达式 group_backfill 上限，杜绝 20~30 分钟慢批次
   max_expression_chars: 400            # 表达式长度上限，防止武器嵌套膨胀
+  max_total_operators: 20              # 平台/提交算子总出现次数硬上限（杜绝 >20 算子超限）
+  max_distinct_operators: 12           # 不同算子种类上限（与 anti_overfit_and_dedup 对齐）
   forbid_stacked_weapons: true         # 禁止在已加武器的母本外再套一层武器
+  forbid_bare_vector: true             # 禁止裸用 VECTOR 字段（必须包 vec_*）
   validate_ast: true                   # AST/算子白名单校验
   validate_fields: true                # 字段存在 + 90 天禁用校验
   max_global_sim_slots: 4              # 跨进程全局并发信号量（wave worker 与 5 个后台进程共享）
@@ -121,6 +124,7 @@ anti_overfit_and_dedup:
   soft_turnover_hint: 0.20             # 换手率超过 20% 时附加可尝试加 decay 提升 Fitness 提示
   max_operator_count_early: 8          # Tier 0~2 初阶算子数上限 <= 8
   max_operator_count_optimize: 12      # 症状手术与融合阶段算子数上限放宽至 <= 12
+  max_total_operator_count: 20         # 单表达式算子总调用次数硬上限
   max_conditional_count: 2             # 条件分支算子（if_else / trade_when / ?:）上限
   max_distinct_windows: 5              # 独立时间窗口参数个数上限
   canonical_windows: [1, 2, 3, 5, 10, 20, 21, 40, 60, 63, 120, 126, 160, 252, 500]
