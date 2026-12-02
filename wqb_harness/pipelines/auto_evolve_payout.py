@@ -1046,6 +1046,16 @@ def prepare_evolve_task(
             "delay": dly,
             "sim_mode": mode,
             "atom_escape_datasets": escaped_datasets,
+            # kb/rules handbooks (PPA/ATOM, expression hygiene, discipline, region
+            # specifics) so the evolve stage works from the same detail layer as the
+            # hypothesis stage instead of a truncated AGENTS.md.
+            "kb_pyramid": kb_store.build_pyramid_context(
+                region=reg_u,
+                delay=dly,
+                category=str(escaped_datasets[0] if escaped_datasets else "general"),
+                slot_type="PYRAMID_RA",
+                query_hint="evolve",
+            ),
         },
         instructions=[
             "Review payload.rule_b_candidates: approve economically sound pairs or provide custom_expression.",

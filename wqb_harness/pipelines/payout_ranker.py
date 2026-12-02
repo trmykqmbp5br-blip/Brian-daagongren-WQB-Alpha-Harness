@@ -277,7 +277,7 @@ def _compute_selected_portfolio_health(
     *,
     rolling_years: int = 4,
 ) -> dict[str, Any]:
-    """Compute ZX39697 portfolio metrics (ρ̄, equal-risk combined Sharpe) & brain-alpha-judge VF diversity."""
+    """Compute ZX39697 portfolio metrics (rho_bar, equal-risk combined Sharpe) & brain-alpha-judge VF diversity."""
     sel_pnls: dict[str, dict[str, float]] = {}
     for r in selected:
         p = _parse_pnl(r.get("pnl_json"))
@@ -366,10 +366,10 @@ def _build_report(
         lines.extend(
             [
                 f"- **Portfolio Health (ZX39697)**: Selected `{portfolio_health['selected_count']}` | "
-                f"Avg Sharpe `S̄={portfolio_health['avg_single_sharpe']:.2f}` | "
-                f"Mean Pairwise Corr `ρ̄={portfolio_health['selected_mean_pairwise_corr']:.4f}` | "
+                f"Avg Sharpe `S_avg={portfolio_health['avg_single_sharpe']:.2f}` | "
+                f"Mean Pairwise Corr `rho_bar={portfolio_health['selected_mean_pairwise_corr']:.4f}` | "
                 f"Combined Sharpe=`{portfolio_health['combined_equal_risk_sharpe']}` | "
-                f"OS Pool `ρ̄={portfolio_health['os_mean_pairwise_corr']:.4f}` (`N={portfolio_health['os_count']}`)",
+                f"OS Pool `rho_bar={portfolio_health['os_mean_pairwise_corr']:.4f}` (`N={portfolio_health['os_count']}`)",
                 f"- **VF Diversity (`S_A * S_P * S_H`)**: `S_A={vf.get('S_A', 0):.2f}` | "
                 f"`S_P={vf.get('S_P', 0):.2f}` | `S_H={vf.get('S_H', 0):.2f}` | "
                 f"`score={vf.get('diversity_score', 0):.4f}`",

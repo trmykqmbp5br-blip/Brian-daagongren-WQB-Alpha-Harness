@@ -143,12 +143,16 @@ def test_pyramid_kb_context_and_prepare_ingest_hypothesis_station1(tmp_path: Pat
     _seed_fields(st, [("f1", "MATRIX", "ds1"), ("f2", "MATRIX", "ds1"), ("f3", "MATRIX", "ds1"), ("f4", "MATRIX", "ds1")])
     kb = KBStore(config=_cfg())
     pyr = kb.build_pyramid_context(region="DEU", delay=1, category="model", slot_type="PURE_ATOM", query_hint="ds1")
+    # The four Pyramid levels, plus the kb/rules handbooks that AGENTS.md points at
+    # (they used to be prose only, so an embedded AI never saw them).
     assert set(pyr.keys()) == {
         "level1_slot_and_syntax",
         "level2_vertical_playbooks",
         "level3_regional_and_blockers",
         "level4_community_fts",
+        "rulebooks",
     }
+    assert isinstance(pyr["rulebooks"], list)
     pc_hits = kb.retrieve_for_symptom(region="DEU", category="model", symptom="PROD_CORRELATION")
     assert any("DT-WQR-013" in p.prescription_id or "DT-WQR-014" in p.prescription_id for p in pc_hits.prescriptions)
 

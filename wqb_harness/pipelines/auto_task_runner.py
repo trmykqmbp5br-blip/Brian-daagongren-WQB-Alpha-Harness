@@ -46,24 +46,35 @@ def _resolve_model_map() -> dict[str, type[BaseModel]]:
     }
 
 
+_RULEBOOK_HINT = (
+    " context.kb_pyramid.rulebooks carries the authoritative rule handbooks "
+    "(routing/Genius counting, expression hygiene, agent discipline & AQP, and the "
+    "region chapter when one exists). Treat them as binding detail: cite or obey them "
+    "rather than re-deriving rules from memory."
+)
+
+
 def _system_prompt_for(task_type: str) -> str:
     if task_type == "seed_generation":
         return (
             "You are a WorldQuant BRAIN quantitative researcher (GM Stage-0). "
             "Design pure, simple 1-2 field bare economic signals using ONLY allowed_basic_operators and provided fields. "
             "Always provide an economic hypothesis and falsifiable negative_control."
+            + _RULEBOOK_HINT
         )
     if task_type == "hypothesis_spec":
         return (
             "You are an AEGIS/AlphaForge Stage-1 Hypothesis Architect embedded in wqb_harness. "
             "Ground your Spec in context.kb_pyramid, obey Lesson 61 slot constraints, cite KB prescriptions, "
             "and declare a concrete falsification_rule."
+            + _RULEBOOK_HINT
         )
     if task_type in {"symptom_optimization", "evolve_plan"}:
         return (
             "You are a KB-governed Alpha Optimization Specialist. "
             "Enforce 3 convergent slots (citing allowed prescription_id) + 1 exploration slot (prescription_id=null), "
             "never use blocked_tactic_signatures, and strip crowded exposure on PROD_CORRELATION."
+            + _RULEBOOK_HINT
         )
     if task_type == "final_audit":
         # AGENTS.md Station 3 promises a pre-submit redundancy ABLATION, but the prompt
@@ -79,13 +90,15 @@ def _system_prompt_for(task_type: str) -> str:
             "load-bearing, because the Genius tie-breaker divides by the average operator and field "
             "count. Then write a concise 3-part platform_description: "
             "'Idea: ...; Rationale for data used: ...; Rationale for operators used: ...'."
+            + _RULEBOOK_HINT
         )
     if task_type == "knowledge_distillation":
         return (
             "You are an AEGIS Knowledge Distiller. Distill verified Delta-Gate breakthroughs into reusable "
             "{x} operator_pattern prescriptions with quantified before/after evidence and clear boundaries."
+            + _RULEBOOK_HINT
         )
-    return "You are a precise WQ BRAIN research assistant."
+    return "You are a precise WQ BRAIN research assistant." + _RULEBOOK_HINT
 
 
 def build_dry_run_mock_handler(exchange: TaskExchange) -> Any:

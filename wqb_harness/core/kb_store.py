@@ -345,6 +345,11 @@ class KBStore:
         self.external_dir = self.kb_dir / "external"
         self.decision_trees_dir = self.kb_dir / "decision_trees"
         self.memory_dir = self.kb_dir / "memory"
+        # On-demand handbooks that AGENTS.md points at (PPA/ATOM rules, expression
+        # hygiene, agent discipline, GLB specifics). They used to be prose only - read
+        # by a human or an AI that happened to open them - so an embedded AI never saw
+        # them. load_rulebooks() below makes them part of the task envelope.
+        self.rules_dir = self.kb_dir / "rules"
         self.playbooks_dir.mkdir(parents=True, exist_ok=True)
         self.blockers_dir.mkdir(parents=True, exist_ok=True)
         self.external_dir.mkdir(parents=True, exist_ok=True)
@@ -386,6 +391,53 @@ class KBStore:
 
     def _blocker_file_for(self, region: str) -> Path:
         return self.blockers_dir / f"{region.upper()}_blockers.md"
+
+    # ------------------------------------------------------------------
+    # kb/rules handbooks (on-demand reference, now injected into envelopes)
+    # ------------------------------------------------------------------
+
+    def list_rulebook_files(self) -> list[Path]:
+        """All ``kb/rules/*.md`` handbooks, excluding the README index.
+
+        The README is a table of contents; injecting it into every task envelope would
+        spend context on navigation instead of rules.
+        """
+        if not self.rules_dir.is_dir():
+            return []
+        return [
+            p for p in sorted(self.rules_dir.glob("*.md"))
+            if p.is_file() and p.name.lower() != "readme.md"
+        ]
+
+    def load_rulebooks(
+        self,
+        *,
+        region: str = "",
+        max_chars_per_file: int | None = None,
+    ) -> list[dict[str, Any]]:
+        """Load the rule handbooks as ``{name, path, content}`` entries.
+
+        A handbook named ``region_<R>.md`` is region-scoped, so a DEU run does not pay
+        for the GLB chapter and vice versa. An empty ``region`` returns every handbook.
+        """
+        reg_u = str(region or "").strip().upper()
+        if max_chars_per_file is None:
+            # Default from config so callers cannot accidentally inject unbounded text.
+            kb_cfg = self.cfg.get("knowledge_base") or {}
+            max_chars_per_file = int(kb_cfg.get("rulebook_max_chars", 6000))
+        out: list[dict[str, Any]] = []
+        for path in self.list_rulebook_files():
+            stem = path.stem.lower()
+            if reg_u and stem.startswith("region_") and stem != f"region_{reg_u.lower()}":
+                continue
+            try:
+                text = path.read_text(encoding="utf-8")
+            except OSError:
+                continue
+            if max_chars_per_file is not None and int(max_chars_per_file) > 0:
+                text = text[: int(max_chars_per_file)]
+            out.append({"name": path.stem, "path": str(path), "content": text})
+        return out
 
     def load_playbook_file(self, path: Path) -> list[PlaybookEntry]:
         if not path.is_file():
@@ -997,9 +1049,18 @@ class KBStore:
             if p.source != "layer1"
         ][:5]
 
+        # kb/rules handbooks. They are prose today, but AGENTS.md makes them the
+        # authoritative detail layer, so an embedded AI that never opens them works from
+        # a truncated handbook. Inject them (region-scoped) into the same context the
+        # task envelope already carries, so no caller has to remember to do it.
+        rulebooks = self.load_rulebooks(region=reg_u)
+
         return {
             "level1_slot_and_syntax": level1,
             "level2_vertical_playbooks": level2,
             "level3_regional_and_blockers": level3,
             "level4_community_fts": level4,
+            "rulebooks": [
+                {"name": r["name"], "content": r["content"]} for r in rulebooks
+            ],
         }

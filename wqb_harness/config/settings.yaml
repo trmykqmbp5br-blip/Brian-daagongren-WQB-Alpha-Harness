@@ -277,6 +277,7 @@ knowledge_base:
   max_total_prescriptions_in_task: 5   # 注入单次优化任务包的处方总数硬上限（防上下文膨胀）
   optional_embedding_enabled: false    # 默认关闭重型向量依赖，纯 SQLite FTS5 + 权重打分零延迟启动
   rule_usage_side_table: "kb/memory/rule_usage.json"  # P2: 规则/武器使用遥测（喂 KB/分配器）
+  rulebook_max_chars: 6000             # kb/rules 分册进入任务包时每册截断长度（0=不截断）
 
 osmosis:                               # A6 Osmosis 点数分配（100,000 点按贡献分配）
   total_points: 100000                 # 每期可分配总点数

@@ -185,7 +185,7 @@ def compute_portfolio_mean_pairwise_corr(
     *,
     pnl_is_cumulative: bool = True,
 ) -> dict[str, Any]:
-    """Compute signed mean pairwise daily-return correlation (ZX39697 ρ̄).
+    """Compute signed mean pairwise daily-return correlation (ZX39697 rho_bar).
 
     ZX39697 Post #1/#3 formula:
       Sharpe_portfolio ≈ S_bar / sqrt(1/N + (N-1)/N * rho_bar)
@@ -244,7 +244,7 @@ def evaluate_portfolio_candidate_impact(
     rolling_years: int = 4,
     pnl_is_cumulative: bool = True,
 ) -> dict[str, Any]:
-    """Measure how adding one candidate alters ρ̄ and equal-risk portfolio Sharpe."""
+    """Measure how adding one candidate alters rho_bar and equal-risk portfolio Sharpe."""
     sc_stats = compute_local_self_corr_stats(
         candidate_pnl, existing_pnls, rolling_years=rolling_years, pnl_is_cumulative=pnl_is_cumulative
     )

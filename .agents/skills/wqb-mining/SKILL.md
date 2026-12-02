@@ -39,7 +39,7 @@ If `stage == "WAITING_FOR_AI"`, solve pending `workspace/tasks/*_task_*.json` fi
 ## Step 2 — Sync & Probe Fields (when `SYNC_FIELDS`)
 ```powershell
 & "d:\Brian 打工人\.venv\Scripts\python.exe" -m wqb_harness.pipelines.harness_cli sync-fields --targets DEU/1/TOP500 --datasets <DATASET>
-& "d:\Brian 打工人\.venv\Scripts\python.exe" -m wqb_harness.pipelines.harness_cli probe-fields --region DEU --delay 1 --dataset <DATASET>
+& "d:\Brian 打工人\.venv\Scripts\python.exe" -m wqb_harness.pipelines.harness_cli probe-fields --region DEU --delay 1 --universe TOP500 --dataset <DATASET>
 ```
 
 ## Step 3 — Cognitive Station 1: Hypothesis / Seeds -> Sealed QUICK Wave

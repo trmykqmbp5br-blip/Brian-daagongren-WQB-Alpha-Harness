@@ -313,6 +313,15 @@ def handle_prepare_audit(
             "passed_stage4_3_prod_corr": len(stage4_3),
             "sims_spent": budget.spent,
             "rejected_items": [it.model_dump() for it in rejected_items],
+            # Station 3 must run the pre-submit redundancy ablation against the rule
+            # layer (expression hygiene, Genius counting, AQP description rules).
+            "kb_pyramid": KBStore(config=cfg).build_pyramid_context(
+                region=region_upper,
+                delay=int(getattr(args, "delay", 1) or 1),
+                category=dataset_id,
+                slot_type="RA",
+                query_hint="final_audit",
+            ),
         },
         instructions=[
             "Conduct a skeptical two-sided economic audit for EVERY candidate in payload.candidates.",
