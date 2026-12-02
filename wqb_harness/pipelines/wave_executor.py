@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import subprocess
 import sys
 import tempfile
@@ -44,6 +45,83 @@ __all__ = [
     "run_waves_parallel",
     "_validate_max_sims",
 ]
+
+
+
+
+class WorkQueue:
+    """File-backed claim queue shared by the wave worker processes.
+
+    Static round-robin sharding idles workers whenever one shard holds the slow
+    batches (KB 29411257264023: "一个 pool 的效率取决于最慢的那一个 task"). Each worker
+    instead claims the next unclaimed index atomically, so a fast worker keeps taking
+    work instead of waiting for a slow sibling.
+
+    The batch CONTENTS are untouched - only which worker runs which batch changes, so
+    Exact-4 packing, batch_seal and per-batch settings stay identical.
+    """
+
+    def __init__(self, path: str | Path, total: int) -> None:
+        self.path = Path(path)
+        self.total = max(0, int(total))
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        if not self.path.exists():
+            self.path.write_text("0\n", encoding="utf-8")
+
+    def claim(self) -> int | None:
+        """Atomically reserve the next index, or None when the queue is drained."""
+        # fcntl.flock gives an atomic read-modify-write across processes on POSIX;
+        # msvcrt.locking provides the same guarantee on Windows.
+        fh = self.path.open("r+", encoding="utf-8")
+        try:
+            _lock_exclusive(fh)
+            try:
+                raw = fh.read().strip() or "0"
+                idx = int(raw)
+                if idx >= self.total:
+                    return None
+                fh.seek(0)
+                fh.truncate()
+                fh.write(str(idx + 1) + "\n")
+                fh.flush()
+                os.fsync(fh.fileno())
+                return idx
+            finally:
+                _unlock(fh)
+        finally:
+            fh.close()
+
+
+def _lock_exclusive(fh: Any) -> None:
+    if os.name == "nt":
+        import msvcrt
+
+        fh.seek(0)
+        while True:
+            try:
+                msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+                return
+            except OSError:
+                time.sleep(0.05)
+    else:  # pragma: no cover - POSIX path
+        import fcntl
+
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+
+
+def _unlock(fh: Any) -> None:
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            fh.seek(0)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+        else:  # pragma: no cover - POSIX path
+            import fcntl
+
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+    except OSError:  # pragma: no cover - defensive
+        pass
 
 
 def _validate_max_sims(max_sims: int | None) -> int | None:
@@ -104,8 +182,15 @@ def run_wave_batches(
     global_slots: int | None = None,
     carry_path: str | Path | None = None,
     sim_mode: str | None = None,
+    claim_queue: Any | None = None,
 ) -> dict[str, Any]:
-    """Execute Exact-4 batches sequentially in one worker slot."""
+    """Execute Exact-4 batches in one worker slot.
+
+    With ``claim_queue`` the worker pulls the next unclaimed index from a shared
+    :class:`WorkQueue` instead of walking its own static shard, so a fast worker keeps
+    taking work while a slow sibling is still busy. Batch CONTENTS are identical either
+    way: Exact-4 packing, ``batch_seal`` and per-batch settings are untouched.
+    """
     _validate_max_sims(max_sims)
     cfg = config if isinstance(config, dict) else load_settings(config)
     storage, adapter = make_storage_and_adapter(cfg, dry_run=dry_run, db_path=db_path)
@@ -125,7 +210,28 @@ def run_wave_batches(
     errors: list[str] = []
     t_start = time.time()
 
-    for idx, batch in enumerate(effective_batches, 1):
+    _pending = list(enumerate(effective_batches, 1))
+    _cursor = 0
+
+    def _next_batch() -> tuple[int, dict[str, Any]] | None:
+        """Yield the next batch: from the shared queue when present, else in order."""
+        nonlocal _cursor
+        if claim_queue is None:
+            if _cursor >= len(_pending):
+                return None
+            item = _pending[_cursor]
+            _cursor += 1
+            return item
+        claimed = claim_queue.claim()
+        if claimed is None:
+            return None
+        return claimed + 1, effective_batches[claimed]
+
+    while True:
+        _item = _next_batch()
+        if _item is None:
+            break
+        idx, batch = _item
         if max_sims is not None and sims_done + EXACT_BATCH_SIZE > max_sims:
             break
         seed_group = str(batch.get("seed_group") or "")
@@ -293,6 +399,10 @@ def run_waves_parallel(
         batches = batches[:max_batches]
 
     effective_slots = max(1, min(int(slots), len(batches) if batches else 1))
+    # Workers claim batches from a shared queue instead of walking a fixed round-robin
+    # shard: a fixed shard idles the whole worker whenever it happens to be holding the
+    # slow batches (KB 29411257264023). The set of batches and their contents are
+    # unchanged, so Exact-4 packing / batch_seal / per-batch settings are identical.
     shards: list[list[dict[str, Any]]] = [[] for _ in range(effective_slots)]
     for i, batch in enumerate(batches):
         shards[i % effective_slots].append(batch)
@@ -320,26 +430,29 @@ def run_waves_parallel(
         procs: list[tuple[str, subprocess.Popen[str], Path]] = []
         with tempfile.TemporaryDirectory(prefix="wqb_wave_") as tmpdir:
             tmp = Path(tmpdir)
-            for s_idx, shard in enumerate(shards, 1):
-                if not shard:
-                    continue
+            # Every worker receives the FULL batch list and claims indices from a shared
+            # queue, so a worker that finishes early immediately picks up more work.
+            all_file = tmp / "all_batches.json"
+            all_file.write_text(json.dumps(list(batches), ensure_ascii=False), encoding="utf-8")
+            claim_file = tmp / "claim_queue.txt"
+            for s_idx in range(1, effective_slots + 1):
                 slot_id = f"slot-{s_idx}"
-                shard_file = tmp / f"{slot_id}.json"
+                shard_file = all_file
                 out_file = tmp / f"{slot_id}_out.json"
-                shard_file.write_text(json.dumps(shard, ensure_ascii=False), encoding="utf-8")
                 cmd = [
                     sys.executable,
                     "-c",
                     (
                         "import json, sys; "
-                        "from wqb_harness.pipelines.wave_executor import run_wave_batches; "
+                        "from wqb_harness.pipelines.wave_executor import WorkQueue, run_wave_batches; "
                         "from wqb_harness.pipelines.payout_common import load_wave_batches; "
                         "batches = load_wave_batches([sys.argv[1]]); "
+                        "wq = WorkQueue(sys.argv[8], len(batches)); "
                         "res = run_wave_batches(batches, dry_run=False, db_path=sys.argv[2] or None, "
                         "config=sys.argv[6] or None, "
                         "slot_name=sys.argv[3], global_slots=int(sys.argv[4]) if sys.argv[4] else None, "
                         "sim_mode=sys.argv[7] or None, "
-                        "carry_path=None); "
+                        "claim_queue=wq, carry_path=None); "
                         "open(sys.argv[5], 'w', encoding='utf-8').write(json.dumps(res, ensure_ascii=False))"
                     ),
                     str(shard_file),
@@ -349,6 +462,7 @@ def run_waves_parallel(
                     str(out_file),
                     str(config) if isinstance(config, (str, Path)) else "",
                     str(sim_mode or ""),
+                    str(claim_file),
                 ]
                 procs.append((slot_id, subprocess.Popen(cmd), out_file))
 

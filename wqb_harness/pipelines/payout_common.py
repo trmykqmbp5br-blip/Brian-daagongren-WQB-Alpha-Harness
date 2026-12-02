@@ -144,6 +144,39 @@ def make_batch(
     return batch
 
 
+def _stage_profile(expr: str) -> tuple[int, tuple[str, ...]]:
+    """Coarse ``(stage, fields)`` signature used to group similar expressions.
+
+    KB 35026543165335 measured same-field multi-simulation at roughly 1:3 versus
+    serial, because the platform reloads the field panel per batch. Grouping by
+    (stage, field set) keeps each batch inside one data panel instead of mixing
+    unrelated fields into the same request.
+
+    Stage = highest transformation tier present: group ops (2) beat pure time-series
+    ops (1), which beat a bare signal (0). This is only an ORDERING hint - the
+    batch contents, Exact-4 size and seals are unchanged.
+    """
+    text = str(expr or "")
+    has_group = any(f"{op}(" in text for op in _GROUP_OPS)
+    has_ts = any(f"{op}(" in text for op in _TS_OPS)
+    stage = 2 if has_group else (1 if has_ts else 0)
+    try:
+        fields = tuple(sorted(extract_fields(text)))
+    except Exception:
+        fields = ()
+    return stage, fields
+
+
+_GROUP_OPS: tuple[str, ...] = (
+    "group_neutralize", "group_rank", "group_zscore", "group_mean", "group_scale",
+    "group_backfill", "group_sum", "group_std_dev", "group_max", "group_min",
+)
+_TS_OPS: tuple[str, ...] = (
+    "ts_rank", "ts_zscore", "ts_mean", "ts_std_dev", "ts_delta", "ts_decay_linear",
+    "ts_corr", "ts_sum", "ts_min", "ts_max", "ts_delay", "ts_arg_max", "ts_arg_min",
+)
+
+
 def pack_exact_batches(
     expressions: Sequence[str],
     settings: SimSettings,
@@ -154,8 +187,12 @@ def pack_exact_batches(
     Returns ``(batches, remainder)``. When the last group has < 4 expressions
     it is truncated and the remainder count is reported so callers can log it.
     """
-    chunks = [list(expressions)[i:i + EXACT_BATCH_SIZE]
-              for i in range(0, len(expressions), EXACT_BATCH_SIZE)]
+    # KB 35026543165335: same-field / same-stage multi-simulation is ~3x faster.
+    # Group by the (stage, field-set) signature before chunking. The multiset of
+    # expressions is unchanged, only which ones share a batch.
+    ordered = sorted(expressions, key=lambda e: (_stage_profile(e), str(e)))
+    chunks = [list(ordered)[i:i + EXACT_BATCH_SIZE]
+              for i in range(0, len(ordered), EXACT_BATCH_SIZE)]
     full = [c for c in chunks if len(c) == EXACT_BATCH_SIZE]
     remainder = 0
     if chunks and len(chunks[-1]) < EXACT_BATCH_SIZE:

@@ -37,6 +37,7 @@ class SeedGenSummary(BaseModel):
     dataset_id: str
     total_fields_fetched: int = 0
     fields_after_filter: int = 0
+    blue_ocean_fields: int = 0
     field_batches_processed: int = 0
     raw_signals_generated: int = 0
     syntax_repaired_count: int = 0
@@ -74,15 +75,56 @@ def classify_field_semantic_domain(field: dict[str, Any]) -> tuple[str, str]:
     return "08_other_general", prefix
 
 
+def field_crowding(field: dict[str, Any]) -> float:
+    """Normalized platform crowding for one field (A7).
+
+    ``userCount`` / ``alphaCount`` have been cached since day one but only fed the
+    *dataset*-level library ranking; at field level the knowledge base ranks the
+    un-crowded field as the #1 ProdCorr weapon (Post 42451774058007: "userCount=0 的
+    字段是天然低 PC 蓝海"). 0.0 = virgin field, 1.0 = thoroughly saturated.
+    """
+    def _num(key: str) -> float:
+        try:
+            return max(0.0, float(field.get(key) or 0.0))
+        except (TypeError, ValueError):
+            return 0.0
+
+    users = _num("userCount")
+    alphas = _num("alphaCount")
+    # 500 users / 5000 alphas saturates the term; both must be high to score 1.0.
+    user_term = min(users / 500.0, 1.0)
+    alpha_term = min(alphas / 5000.0, 1.0)
+    return round(0.5 * user_term + 0.5 * alpha_term, 6)
+
+
+def is_blue_ocean_field(field: dict[str, Any]) -> bool:
+    """True when no one has ever published an alpha on this field."""
+    try:
+        users = int(float(field.get("userCount") or 0))
+        alphas = int(float(field.get("alphaCount") or 0))
+    except (TypeError, ValueError):
+        return False
+    return users == 0 and alphas == 0
+
+
 def _bucket_fields(
     eligible_fields: list[dict[str, Any]],
     heavy_field_ids: set[str],
     *,
     batch_size: int,
     max_heavy_ratio: float,
+    prefer_uncrowded: bool = True,
 ) -> list[list[dict[str, Any]]]:
-    """Group semantically clustered fields into batches while capping heavy fields per batch."""
-    sort_key = lambda f: (*classify_field_semantic_domain(f), str(f["id"]))
+    """Group semantically clustered fields into batches while capping heavy fields per batch.
+
+    A7: when ``prefer_uncrowded`` is set the ordering puts low-crowding fields first, so
+    the LLM spends its limited batches on blue-ocean signal sources instead of fields
+    that thousands of consultants already mined into high ProdCorr.
+    """
+    if prefer_uncrowded:
+        sort_key = lambda f: (field_crowding(f), *classify_field_semantic_domain(f), str(f["id"]))
+    else:
+        sort_key = lambda f: (*classify_field_semantic_domain(f), str(f["id"]))
     non_heavy = sorted(
         [f for f in eligible_fields if str(f["id"]) not in heavy_field_ids],
         key=sort_key,
@@ -226,11 +268,14 @@ class SeedGeneratorPipeline:
             eligible_fields.append(f)
 
         summary.fields_after_filter = len(eligible_fields)
+        # A7: spend the limited batches on the least-crowded fields first.
+        summary.blue_ocean_fields = sum(1 for f in eligible_fields if is_blue_ocean_field(f))
         batches = _bucket_fields(
             eligible_fields,
             heavy_field_ids,
             batch_size=field_batch_size,
             max_heavy_ratio=max_heavy_ratio,
+            prefer_uncrowded=bool(phase2_cfg.get("prefer_uncrowded_fields", True)),
         )
         if max_field_batches is not None:
             batches = batches[: int(max_field_batches)]

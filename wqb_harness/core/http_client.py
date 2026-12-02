@@ -17,6 +17,11 @@ import requests
 from wqb_harness.core.config import PACKAGE_ROOT
 
 logger = logging.getLogger(__name__)
+
+# Poll backoff ramp (seconds) used only when the platform sends no Retry-After.
+# 1s -> 60s keeps a fast simulation responsive while capping a 30-minute one at
+# roughly 60 GETs instead of ~1800 (KB 44315363826071 / 33770224526999).
+_POLL_RAMP: tuple[float, ...] = (1.0, 2.0, 5.0, 10.0, 20.0, 30.0, 60.0)
 BRAIN_API_URL = "https://api.worldquantbrain.com"
 
 
@@ -221,6 +226,18 @@ class BrainHttp:
         except (TypeError, ValueError):
             return 0.0
 
+    def _poll_interval(self, attempt: int) -> float:
+        """Fallback wait before the next poll when the platform sends no hint.
+
+        The old code used a flat 1.0s, which turns a 15-minute simulation into
+        ~900 GETs per child and is exactly the "变相高频刷" pattern the knowledge
+        base warns about (Post 44315363826071: 固定间隔轮询在平台排队后反而变成
+        高频刷，把单条等待从 8s 拖到 500s+). Ramp instead: a result that lands in
+        the first seconds is still picked up quickly, a long one stops hammering.
+        """
+        idx = min(max(0, int(attempt)), len(_POLL_RAMP) - 1)
+        return _POLL_RAMP[idx]
+
     def poll(
         self,
         url: str,
@@ -228,21 +245,27 @@ class BrainHttp:
         max_wait_s: float,
         done: Callable[[Any], bool],
     ) -> Any:
-        """GET url repeatedly until done(resp) or total wait budget expires."""
+        """GET url repeatedly until done(resp) or total wait budget expires.
+
+        Wait policy: obey ``Retry-After`` verbatim when the platform sends one
+        (it knows its own queue depth), but never poll faster than the exponential
+        ramp. Taking ``max`` of the two keeps fast completions fast while removing
+        the steady-state request storm on long simulations.
+        """
         elapsed = 0.0
+        attempt = 0
         while True:
             resp = self.request("GET", url)
             if done(resp):
                 return resp
-            wait = self._retry_after(resp)
-            if wait <= 0:
-                wait = 1.0
+            wait = max(self._retry_after(resp), self._poll_interval(attempt))
             elapsed += wait
             if elapsed > max_wait_s:
                 raise WQBPollTimeoutError(
                     "Poll timed out after " + str(max_wait_s) + "s: " + str(url)
                 )
             self._sleep(wait)
+            attempt += 1
 
 
 class SimSlotPool:
