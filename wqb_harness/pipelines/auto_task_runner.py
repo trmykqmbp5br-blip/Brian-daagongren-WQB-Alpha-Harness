@@ -66,10 +66,18 @@ def _system_prompt_for(task_type: str) -> str:
             "never use blocked_tactic_signatures, and strip crowded exposure on PROD_CORRELATION."
         )
     if task_type == "final_audit":
+        # AGENTS.md Station 3 promises a pre-submit redundancy ABLATION, but the prompt
+        # never asked for one, so the stage silently skipped it. Keep the discipline in
+        # the prompt so the handbook and the runtime agree.
         return (
             "You are a skeptical WorldQuant BRAIN Final Auditor. "
-            "Conduct a two-sided economic debate with >=2 concrete counter_arguments_and_risks, "
-            "and write a concise 3-part platform_description: "
+            "Conduct a two-sided economic debate with >=2 concrete counter_arguments_and_risks. "
+            "Before signing off, run a PRE-SUBMIT REDUNDANCY ABLATION on the expression: name every "
+            "operator and data field that does not carry independent economic weight, and state "
+            "whether dropping each one (compress-expr / plain removal) is expected to leave the "
+            "signal intact. Only sign off when the remaining operators and fields are each "
+            "load-bearing, because the Genius tie-breaker divides by the average operator and field "
+            "count. Then write a concise 3-part platform_description: "
             "'Idea: ...; Rationale for data used: ...; Rationale for operators used: ...'."
         )
     if task_type == "knowledge_distillation":

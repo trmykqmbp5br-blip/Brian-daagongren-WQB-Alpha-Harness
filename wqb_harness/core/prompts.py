@@ -30,6 +30,9 @@ class FinalReviewResponse(BaseModel):
     high_value_meaning: str = Field(..., min_length=1)
     long_short_rationale: str = Field(..., min_length=1)
     counter_arguments_and_risks: list[str] = Field(..., min_length=2)
+    # AGENTS.md Station 3 mandates a pre-submit redundancy ablation. Optional so task
+    # results produced before this was wired still validate.
+    redundant_terms: list[str] = Field(default_factory=list)
     verdict: Literal["RECOMMEND", "CAUTION", "REJECT"]
     platform_description: str = Field(..., min_length=1, max_length=300)
 
@@ -129,12 +132,17 @@ def build_final_review_prompts(
         "2 specific, concrete counter-arguments / failure modes / spurious-signal risks (e.g., outlier domination, "
         "sector/style exposure, accounting regime shifts, narrow year concentration, data-snooping risk).\n"
         "If the economic mechanism is weak or risks dominate, return verdict='REJECT'.\n"
+        "BEFORE signing off, run a PRE-SUBMIT REDUNDANCY ABLATION: list in 'redundant_terms' every operator\n"
+        "and data field that does NOT carry independent economic weight, and say whether the signal would\n"
+        "survive dropping it. The Genius tie-breaker divides by the average operator and field count, so a\n"
+        "load-bearing-only expression ranks better than a padded one.\n"
         "Return ONLY valid JSON matching the exact schema:\n"
         "{\n"
         '  "economic_explanation": "中文简洁经济学解释",\n'
         '  "high_value_meaning": "因子值越大代表什么",\n'
         '  "long_short_rationale": "做多高分/做空低分的合理性",\n'
         '  "counter_arguments_and_risks": ["具体反面质疑与风险1", "具体反面质疑与风险2"],\n'
+        '  "redundant_terms": ["可删除且信号不受影响的算子或字段（消融候选）"],\n'
         '  "verdict": "RECOMMEND | CAUTION | REJECT",\n'
         '  "platform_description": "Three-part English <= 300 chars: Idea: ...; Rationale for data used: ...; Rationale for operators used: ..."\n'
         "}"

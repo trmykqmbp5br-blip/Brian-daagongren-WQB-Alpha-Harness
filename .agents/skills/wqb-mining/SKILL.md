@@ -8,6 +8,27 @@ description: Zero-exploration runbook for WorldQuant BRAIN alpha mining (挖因�
 Use `"d:\Brian 打工人\.venv\Scripts\python.exe"` with `-m wqb_harness.pipelines.harness_cli`.
 **Rule 0 (No Free-Floating AI)**: NEVER hand-craft unsealed `wave.json` or raw `spec.json` outside `workspace/tasks/`. Let Python drive via `next-action` and sealed `TaskEnvelope`s.
 
+> **Authoritative source is `wqb_harness/AGENTS.md`** (trunk flow, ops, redlines). This file is the
+> step-by-step runbook; `kb/rules/` holds the forum-level detail. When a flag below disagrees with
+> `--help`, `--help` wins — verify before scripting.
+
+## Step 0 — Command map (50 subcommands; nothing else exists)
+Run `--help` on any of these rather than guessing flags.
+
+| Group | Commands |
+|:--|:--|
+| State / ops | `status`, `next-action`, `handoff`, `solve-task`, `metrics`, `rescore`, `queue`, `daemon`, `daemon-stop` |
+| Quota / ledger | `sync-quota`, `submit-ledger`, `mining-brief` |
+| Fields | `sync-fields`, `probe-fields`, `select-library` |
+| Sealed waves | `prepare-hypothesis`, `ingest-hypothesis`, `compile-spec`, `prepare-seeds`, `ingest-seeds`, `compile-seeds`, `run-wave`, `enhance` |
+| Evolution | `prepare-evolve`, `ingest-evolve`, `evolve-payout`, `prepare-optimize`, `ingest-optimize` |
+| Audit / distill | `prepare-audit`, `ingest-audit`, `prepare-distill`, `ingest-distill` |
+| Ranking / payout | `rank-payout`, `portfolio-health`, `osmosis-plan`, `replace-radar`, `settings-sweep`, `compress-expr` |
+| ProdCorr / submit | `prodcorr-daemon`, `promote-quick`, `verify-active`, `submit-alpha` |
+| Knowledge base | `kb-sync`, `kb-query`, `kb-auto-clean`, `kb-prepare-clean`, `kb-ingest-clean`, `kb-history`, `kb-rollback`, `radar` |
+
+Common flags accepted by every subcommand: `--config`, `--db-path`, `--tasks-dir`, `--reports-dir`, `--kb-dir`, `--dry-run`, `--replay`.
+
 ## Step 1 — Poll State Conductor (0 sim)
 ```powershell
 & "d:\Brian 打工人\.venv\Scripts\python.exe" -m wqb_harness.pipelines.harness_cli next-action --region DEU --delay 1 --json
@@ -69,7 +90,7 @@ All read-only unless noted; none of these can submit.
 
 ```powershell
 # Quota: reconcile the local simulation ledger with the platform activity buckets
-& "d:\Brian 打工人\.venv\Scripts\python.exe" -m wqb_harness.pipelines.harness_cli sync-quota --region DEU
+& "d:\Brian 打工人\.venv\Scripts\python.exe" -m wqb_harness.pipelines.harness_cli sync-quota [--lookback-days 3]
 
 # A1: today's submission slots — ACCOUNT-WIDE 4 Regular + 1 Super per US-Eastern day
 & "d:\Brian 打工人\.venv\Scripts\python.exe" -m wqb_harness.pipelines.harness_cli submit-ledger [--region DEU] [--json]
