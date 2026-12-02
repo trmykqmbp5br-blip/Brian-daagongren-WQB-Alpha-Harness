@@ -98,6 +98,8 @@ expression_gate:                       # 统一表达式守门员（所有生成
   forbid_bare_vector: true             # 禁止裸用 VECTOR 字段（必须包 vec_*）
   validate_ast: true                   # AST/算子白名单校验
   validate_fields: true                # 字段存在 + 90 天禁用校验
+  use_fastplus: true                   # py-fastplus Rust 预校验（早期发现语法/算子问题）
+  fastplus_strict: false               # false=fastplus 报错仅告警（本地版本滞后不得误杀合法表达式）
   max_global_sim_slots: 4              # 跨进程全局并发信号量（wave worker 与 5 个后台进程共享）
 
 run_wave:                              # P0: run-wave 接入配额账本与硬预算
@@ -127,6 +129,8 @@ correlation:
   prod_corr_max: 0.70                  # 严格生产相关性上限
   prod_corr_blue_flag: 0.75            # 标蓝存档宽松上限
   prod_corr_cooldown_seconds: 300      # ProdCorr 跨进程物理冷却时间（秒）
+  min_remaining_buffer: 3              # RateLimit-Remaining 高于此值时走自适应最小间隔，低于则等待 RateLimit-Reset
+  adaptive_min_spacing_s: 1.5          # 配额充裕时的自适应最小间隔（秒），远小于 300s 硬冷却
   pnl_rolling_years: 4                 # 本地 SelfCorr 滚动计算年数
   pruning_channels: ["sharpe", "fitness", "margin"]
   pruning_decay_thresholds:
@@ -236,6 +240,7 @@ phase2:
   field_batch_size: 50                 # 每次喂给 Instant LLM 的字段上限（适配 fundamental6 等 800+ 字段大数据集）
   max_heavy_fields_ratio: 0.20         # 单批字段中 heavy 历史高频字段占比上限
   signals_per_field_batch: 30          # 每批字段要求生成的裸信号目标数量（25~50）
+  prefer_uncrowded_fields: true        # A7: 优先用 userCount/alphaCount 低的蓝海字段（KB: 低 PC 第一武器）
   default_max_sims: 16                 # 默认安全预算上限（4 批 exact-4），必须为 4 的倍数
   target_promising_count: 5            # 达到目标高质量候选数后触发早停，不再继续向 L3 展开防过拟合
   tier_thresholds:
@@ -264,6 +269,12 @@ knowledge_base:
   optional_embedding_enabled: false    # 默认关闭重型向量依赖，纯 SQLite FTS5 + 权重打分零延迟启动
   rule_usage_side_table: "kb/memory/rule_usage.json"  # P2: 规则/武器使用遥测（喂 KB/分配器）
 
+osmosis:                               # A6 Osmosis 点数分配（100,000 点按贡献分配）
+  total_points: 100000                 # 每期可分配总点数
+  min_points: 1000                     # 单个 alpha 最低保底点数
+  min_sharpe: 1.25                     # 参与分配的最低 Sharpe
+  max_items: 0                         # >0 时按分值截断目标数量，0=不限
+
 allocator:                             # T18 自适应额度分配
   window_days: 14
   explore_ratio: 0.15
@@ -286,10 +297,14 @@ notify:                                # T13 通知
 review:                                # T12 人工确认页
   max_pending: 30                      # 积压超过此值发通知
 
+submit:                                # A1 提交名额账本（平台每日 4 常规 + 1 Super，按美东日切）
+  daily_regular_slots: 4               # 常规 alpha 每日名额；超限默认硬拦截，--authorize-extra-slot 可显式放行
+  daily_super_slots: 1                 # SuperAlpha 每日名额（不计入常规 4 个）
+
 quota:                                 # T10 每日额度账本
   daily_sim_limit: 5000               # 用户授权：每日 5000 次回测额度；守护进程可实盘启动
-  reset_timezone: "Asia/Shanghai"      # Forum Post 43058251853847: WQB 按北京时间 12:00 (UTC 04:00) 日切
-  reset_offset_hours: -12              # Asia/Shanghai - 12h => 每日中午 12:00 切换新 quota_date
+  reset_timezone: "America/New_York"   # WQB 按美东 00:00 日切（冬令时=北京 13:00，夏令时=北京 12:00）
+  reset_offset_hours: 0                # 交给 zoneinfo 自动跟随 EST/EDT 切换，禁止再写死 -12h
   reserve_ratio_for_audit: 0.15        # 预留给终审/优化的比例
 
 daemon:                                # T08 守护进程

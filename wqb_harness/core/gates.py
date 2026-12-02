@@ -496,17 +496,26 @@ def compute_value_factor_diversity(
     }
 
 
+_UNSPECIFIED = object()
+
+
 def evaluate_evidence_completeness(
     *,
     checks: list[dict[str, Any]] | None,
     yearly_stats: list[dict[str, Any]] | None,
     self_corr: float | None,
     prod_corr: float | None,
+    margin_bps: float | None | object = _UNSPECIFIED,
 ) -> dict[str, Any]:
     """Deterministic `brain-alpha-judge` evidence completeness gate.
 
     Numeric 0.0 is valid evidence; None, empty yearly PnL rows, or PENDING
     submission checks keep `complete=False` (`NEEDS_EVIDENCE`).
+
+    ``margin_bps`` is checked only when the caller supplies it: a real 0.0 margin is
+    measured evidence (the alpha simply made nothing), whereas a missing margin means
+    the platform never returned one and the fee-cushion gate cannot be evaluated.
+    ``_UNSPECIFIED`` keeps older callers working unchanged.
     """
     missing: list[str] = []
     pending_checks: list[str] = []
@@ -534,6 +543,10 @@ def evaluate_evidence_completeness(
         missing.append("self_correlation")
     if prod_corr is None:
         missing.append("prod_correlation")
+    if margin_bps is not _UNSPECIFIED and margin_bps is None:
+        # Without a margin the Genius fee-cushion check cannot run at all, so the
+        # submission case is unproven rather than merely unprofitable.
+        missing.append("margin")
 
     # Inspect investability constrained check if platform returned it
     investability_sharpe: float | None = None
@@ -568,41 +581,35 @@ def evaluate_genius_net_impact(
     prod_corr: float | None = None,
     self_corr: float | None = None,
 ) -> dict[str, Any]:
-    """Genius Net-Impact pre-submit quantitative gate & effective op/field counter (Post 45271583845783)."""
-    import ast as _ast
-    from wqb_harness.core.ast_corrector import _parse_fastexpr, repair_expression
+    """Genius Net-Impact pre-submit quantitative gate & effective op/field counter (Post 45271583845783).
 
-    genius_exempt_ops = {"ts_backfill", "group_backfill"}
-    grouping_builtins = {"market", "sector", "industry", "subindustry", "country", "exchange"}
-    bool_consts = {"true", "false", "none", "nan"}
+    Operator accounting is delegated to ``wqb_harness.core.op_compressor.measure_expression_complexity``
+    so it matches the official Genius Tie-Breaker definition (``Avg distinct Operators``):
 
+      - infix / unary operators count too (``+ - * / **`` -> add/subtract/multiply/divide/power,
+        ``-x`` -> reverse, ``not``, comparisons, bool ops);
+      - operator NAMES are de-duplicated (``add(rank(a), rank(b))`` is TWO distinct operators,
+        not three), because the tie-breaker rewards operator *variety*;
+      - ``ts_backfill`` / ``group_backfill`` stay exempt from the Genius operator count.
+
+    The previous implementation walked only ``ast.Call`` nodes and counted *calls*, which
+    under-counted infix arithmetic and over-counted repeated operators.
+    """
     eff_ops = 0
-    eff_fields_set: set[str] = set()
+    eff_field_cnt = 0
+    eff_calls = 0
     try:
-        repaired, _ = repair_expression(expression or "")
-        tree, _ = _parse_fastexpr(repaired)
-        call_names: set[str] = set()
-        assigned_names: set[str] = set()
-        loaded_names: set[str] = set()
-        for node in _ast.walk(tree):
-            if isinstance(node, _ast.Call) and isinstance(node.func, _ast.Name):
-                fn_name = str(node.func.id)
-                call_names.add(fn_name)
-                if fn_name not in genius_exempt_ops and not fn_name.startswith("__wqb_"):
-                    eff_ops += 1
-            elif isinstance(node, _ast.Assign):
-                for target in node.targets:
-                    if isinstance(target, _ast.Name):
-                        assigned_names.add(target.id)
-            elif isinstance(node, _ast.Name) and isinstance(node.ctx, _ast.Load):
-                loaded_names.add(node.id)
-        eff_fields_set = {
-            name
-            for name in (loaded_names - call_names - assigned_names)
-            if name.lower() not in grouping_builtins and name.lower() not in bool_consts
-        }
+        from wqb_harness.core.op_compressor import measure_expression_complexity
+
+        comp = measure_expression_complexity(expression or "", delay=int(delay))
+        eff_ops = int(comp.genius_distinct_ops)
+        eff_calls = int(comp.ppa_calls)
+        eff_field_cnt = int(comp.field_count)
     except Exception:
-        pass
+        # Degraded fallback: never fabricate a pass when measurement itself breaks.
+        eff_ops = 0
+        eff_field_cnt = 0
+        eff_calls = 0
 
     vetoes: list[str] = []
     warnings: list[str] = []
@@ -628,15 +635,16 @@ def evaluate_genius_net_impact(
 
     if eff_ops > 8:
         warnings.append(f"OPERATOR_AVG_DILUTION_RISK: effective_ops={eff_ops} > 8")
-    if len(eff_fields_set) > 4:
-        warnings.append(f"FIELD_AVG_DILUTION_RISK: effective_fields={len(eff_fields_set)} > 4")
+    if eff_field_cnt > 4:
+        warnings.append(f"FIELD_AVG_DILUTION_RISK: effective_fields={eff_field_cnt} > 4")
 
     return {
         "passed": len(vetoes) == 0,
         "vetoes": vetoes,
         "warnings": warnings,
         "effective_operator_count": eff_ops,
-        "effective_field_count": len(eff_fields_set),
+        "effective_field_count": eff_field_cnt,
+        "effective_call_count": eff_calls,
     }
 
 

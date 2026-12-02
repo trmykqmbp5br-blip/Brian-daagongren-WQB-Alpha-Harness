@@ -117,7 +117,14 @@ def build_handoff_summary(
                 (reg,),
             ).fetchall()
             os_counts["total"] = len(os_rows)
-            os_counts["ppa"] = sum(1 for r in os_rows if str(r[0] or "").upper() in {"PPA", "POWERPOOL"})
+            # BUG-02: ``sync_os_alphas`` writes "POWER_POOL" (with underscore); the old
+            # {"PPA", "POWERPOOL"} set never matched it, so PPA counts were always 0.
+            os_counts["ppa"] = sum(
+                1
+                for r in os_rows
+                if str(r[0] or "").upper().replace("-", "_").replace(" ", "_")
+                in {"PPA", "POWERPOOL", "POWER_POOL"}
+            )
             os_counts["regular"] = os_counts["total"] - os_counts["ppa"]
 
         if _table_exists(conn, "inflight_batches"):

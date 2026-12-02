@@ -261,6 +261,15 @@ def _expand_template(
     return exprs
 
 
+# BUG-09: failed simulations must never feed the RELAY digest. A row with
+# ``status=ERROR`` or a NULL Sharpe used to be coerced to 0.0, dragging down the
+# per-template average and polluting the Worst-2 examples the next AI round reads.
+_RELAY_FEEDBACK_FILTER = (
+    "AND sharpe IS NOT NULL "
+    "AND COALESCE(UPPER(status), '') NOT IN ('ERROR', 'FAILED', 'CANCELLED')"
+)
+
+
 def build_relay_session_feedback(
     storage: StorageManager,
     *,
@@ -279,10 +288,11 @@ def build_relay_session_feedback(
         scope = "region"
         if dataset_id:
             ds_rows = conn.execute(
-                """
+                f"""
                 SELECT alpha_id, expression, template_id, sharpe, fitness, margin, fail_ra_count, checks_json
                 FROM alphas_record
                 WHERE region = ? AND delay = ? AND dataset_id = ?
+                  {_RELAY_FEEDBACK_FILTER}
                 ORDER BY id DESC LIMIT 200
                 """,
                 (reg_u, dly, str(dataset_id)),
@@ -292,10 +302,11 @@ def build_relay_session_feedback(
                 scope = "dataset"
         if not rows:
             rows = conn.execute(
-                """
+                f"""
                 SELECT alpha_id, expression, template_id, sharpe, fitness, margin, fail_ra_count, checks_json
                 FROM alphas_record
                 WHERE region = ? AND delay = ?
+                  {_RELAY_FEEDBACK_FILTER}
                 ORDER BY id DESC LIMIT 200
                 """,
                 (reg_u, dly),
@@ -636,7 +647,10 @@ class HypothesisSpecResponse(BaseModel):
     pillars: dict[str, list[str]] = Field(..., min_length=1)
     crowding_field: str | None = None
     templates: list[str] = Field(default_factory=list)
-    custom_templates: list[str] = Field(default_factory=list)
+    # BUG-04: accept BOTH a plain list (auto-named ``ai_1..ai_N``) and an explicit
+    # ``{name: template}`` mapping so AI-authored specs can reference
+    # ``custom:<name>`` without colliding with the auto-generated names.
+    custom_templates: list[str] | dict[str, str] = Field(default_factory=list)
     include_negative_controls: bool = False
     allow_cross_dataset: bool = False
     grid: dict[str, Any] = Field(default_factory=dict)
@@ -791,16 +805,52 @@ def ingest_hypothesis_task(
     reg_u = str(ctx["region"]).upper()
     blockers = kb_store.load_blockers(reg_u, category=str(ctx.get("category") or ctx["dataset_id"]))
     blocked_sigs = [b.tactic_signature.strip().lower() for b in blockers if b.tactic_signature.strip()]
-    for tmpl in parsed.custom_templates:
-        low = tmpl.lower()
+    blocked_templates = (
+        list(parsed.custom_templates.values())
+        if isinstance(parsed.custom_templates, dict)
+        else list(parsed.custom_templates or [])
+    )
+    for tmpl in blocked_templates:
+        low = str(tmpl).lower()
         for bs in blocked_sigs:
             if bs and bs in low:
                 raise TaskResultValidationError(
                     f"custom_template references blacklisted tactic_signature '{bs}': {tmpl}"
                 )
 
-    custom_dict = {f"ai_{i}": {"template": t} for i, t in enumerate(parsed.custom_templates, 1)}
-    eff_templates = list(parsed.templates) + [f"custom:{k}" for k in custom_dict.keys()]
+    # BUG-04: normalize custom_templates into ``{name: {"template": ...}}`` and then
+    # de-duplicate ``templates`` order-preservingly. The old code blindly appended
+    # ``custom:ai_N`` to a list that may already contain it, double-expanding the same
+    # template (burning exact-4 slots); an explicit ``custom:my_name`` reference used to
+    # raise SpecValidationError because it was never registered.
+    if isinstance(parsed.custom_templates, dict):
+        custom_dict: dict[str, dict[str, Any]] = {
+            str(k): {"template": str(v)} for k, v in parsed.custom_templates.items() if str(v).strip()
+        }
+    else:
+        custom_dict = {
+            f"ai_{i}": {"template": str(t)}
+            for i, t in enumerate(list(parsed.custom_templates or []), 1)
+            if str(t).strip()
+        }
+
+    declared_custom = {t for t in parsed.templates if str(t).startswith("custom:")}
+    unknown_custom = sorted(
+        t for t in declared_custom if str(t).split(":", 1)[1] not in custom_dict
+    )
+    if unknown_custom:
+        raise TaskResultValidationError(
+            "templates reference undeclared custom template(s): "
+            + ", ".join(unknown_custom)
+            + f"; declared names are {sorted(custom_dict)}"
+        )
+
+    seen_tpl: set[str] = set()
+    eff_templates: list[str] = []
+    for tpl in list(parsed.templates) + [f"custom:{k}" for k in custom_dict]:
+        if tpl not in seen_tpl:
+            seen_tpl.add(tpl)
+            eff_templates.append(tpl)
 
     spec_dict: dict[str, Any] = {
         "spec_name": parsed.spec_name,

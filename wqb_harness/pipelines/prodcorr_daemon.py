@@ -10,6 +10,7 @@ import json
 import logging
 import sqlite3
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -68,14 +69,63 @@ class FailureCooldown:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.path.write_text(json.dumps(self._data, indent=2), encoding="utf-8")
 
-    def mark_failed(self, alpha_id: str, *, now: float | None = None) -> None:
+    def mark_failed(
+        self,
+        alpha_id: str,
+        *,
+        now: float | None = None,
+        reason: str | None = None,
+    ) -> int:
+        """Record a failed ProdCorr check; returns the consecutive-failure count.
+
+        A3: consecutive failures matter because they separate transient 429s from an
+        alpha whose ProdCorr simply never resolves - the latter must eventually stop
+        consuming the scarce 300s lock (KB 45026356255767).
+        """
         ts = time.time() if now is None else float(now)
-        self._data[str(alpha_id)] = ts
+        key = str(alpha_id)
+        prev = self._data.get(key)
+        if isinstance(prev, dict):
+            fails = int(prev.get("fails", 0)) + 1
+        else:
+            fails = 1 if prev is not None else 1
+        self._data[key] = {
+            "ts": ts,
+            "fails": fails,
+            "last_reason": (str(reason)[:200] if reason else None),
+        }
         self._save()
+        return fails
+
+    def _entry(self, alpha_id: str) -> tuple[float, int, str | None]:
+        raw = self._data.get(str(alpha_id))
+        if isinstance(raw, dict):
+            try:
+                return (
+                    float(raw.get("ts") or 0.0),
+                    int(raw.get("fails") or 1),
+                    (str(raw["last_reason"]) if raw.get("last_reason") else None),
+                )
+            except (TypeError, ValueError):
+                return 0.0, 1, None
+        if isinstance(raw, (int, float)):
+            # Legacy flat-timestamp entries written before A3.
+            return float(raw), 1, None
+        return 0.0, 0, None
+
+    def failure_count(self, alpha_id: str) -> int:
+        """How many consecutive ProdCorr checks failed for this alpha."""
+        return self._entry(alpha_id)[1]
+
+    def should_abandon(self, alpha_id: str, *, max_failures: int = 5) -> bool:
+        """True once an alpha has failed too often to be worth another 300s slot."""
+        if max_failures <= 0:
+            return False
+        return self._entry(alpha_id)[1] >= int(max_failures)
 
     def is_cooling(self, alpha_id: str, *, now: float | None = None) -> bool:
-        ts = self._data.get(str(alpha_id))
-        if ts is None:
+        ts, _fails, _reason = self._entry(alpha_id)
+        if ts <= 0.0:
             return False
         cur = time.time() if now is None else float(now)
         return (cur - ts) < self.cooldown_s
@@ -125,6 +175,27 @@ def _load_checked_reference_pnls(
         else:
             passed_info[str(aid)] = (float(sh or 0.0), pnl)
     return failed_pnls, passed_info
+
+
+def _candidate_fields(cand: dict[str, Any]) -> set[str]:
+    try:
+        return set(extract_fields(str(cand.get("expression") or "")))
+    except Exception:
+        return set()
+
+
+def _hits_crowded_fields(cand: dict[str, Any], crowded_fields: dict[str, Any]) -> bool:
+    """True when the candidate is built from a known PC-saturated field group (A4)."""
+    if not crowded_fields:
+        return False
+    used = _candidate_fields(cand)
+    if not used:
+        return False
+    for key in crowded_fields:
+        group = {f for f in str(key).split("|") if f}
+        if group and group.issubset(used):
+            return True
+    return False
 
 
 def should_prune_candidate(
@@ -266,6 +337,7 @@ def run_daemon(
     local_corr_mode = str(pc_cfg.get("local_corr_mode", "SELF_ONLY")).upper()
     max_ppac_corr = float(pc_cfg.get("max_ppac_corr", 0.50))
     crowded_field_pc_threshold = float(pc_cfg.get("crowded_field_pc_threshold", 0.85))
+    max_pc_failures = int(pc_cfg.get("max_consecutive_failures", 5))
 
     checked = 0
     passed_70 = 0
@@ -312,6 +384,16 @@ def run_daemon(
             s_aid = str(aid)
             if s_aid in skipped_ids or cooldown.is_cooling(s_aid):
                 continue
+            if cooldown.should_abandon(s_aid, max_failures=max_pc_failures):
+                # A3: this alpha keeps failing its ProdCorr check; stop spending the
+                # scarce 300s window on it.
+                skipped_ids.add(s_aid)
+                logger.info(
+                    "[PRODCORR] ABANDONED %s after %d consecutive failures",
+                    s_aid,
+                    cooldown.failure_count(s_aid),
+                )
+                continue
             fam_key = str(fam or ds or "default_family")
             cand = {
                 "alpha_id": s_aid,
@@ -351,6 +433,16 @@ def run_daemon(
         if eligible:
             non_crowded = [c for c in eligible if c["family_key"] not in crowded_families]
             pool = non_crowded or eligible
+            # A4: ``crowded_fields`` used to be written and never read. An alpha built
+            # only from 1-2 fields that already blew past the PC threshold is the most
+            # likely next 0.70+ reject (KB 42451774058007: check field occupancy FIRST).
+            if crowded_fields:
+                uncrowded_fields = [c for c in pool if not _hits_crowded_fields(c, crowded_fields)]
+                hit = [c for c in pool if _hits_crowded_fields(c, crowded_fields)]
+                for c in hit:
+                    c["crowded_field_hit"] = True
+                if uncrowded_fields:
+                    pool = uncrowded_fields
             if family_rep_only:
                 unchecked_ds = [c for c in pool if c["dataset_id"] and c["dataset_id"] not in checked_datasets]
                 unchecked_fam = [c for c in pool if c["family_key"] not in checked_families]
@@ -374,7 +466,11 @@ def run_daemon(
             pc = float(adapter.check_prod_correlation(aid))
             con = sqlite3.connect(str(resolved_db))
             try:
-                con.execute("UPDATE alphas_record SET prod_corr = ? WHERE alpha_id = ?", (pc, aid))
+                # A2: stamp the observation time so a stale PC can be aged out.
+                con.execute(
+                    "UPDATE alphas_record SET prod_corr = ?, prod_corr_at = ? WHERE alpha_id = ?",
+                    (pc, datetime.now(timezone.utc).isoformat(), aid),
+                )
                 con.commit()
             finally:
                 con.close()
@@ -418,7 +514,7 @@ def run_daemon(
             )
         except Exception as exc:
             errors += 1
-            cooldown.mark_failed(aid)
+            cooldown.mark_failed(aid, reason=str(exc))
             skipped_ids.add(aid)
             logger.error("[PRODCORR] Error on %s: %s", aid, exc)
             if once or dry_run:

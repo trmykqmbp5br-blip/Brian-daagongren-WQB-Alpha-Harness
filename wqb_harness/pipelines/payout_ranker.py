@@ -15,6 +15,13 @@ import numpy as np
 import pandas as pd
 
 from wqb_harness.core.config import load_settings
+from wqb_harness.core.corr_policy import (
+    is_prod_corr_fresh,
+    pc_hard_max as pc_hard_max_cfg_fn,
+    pc_ideal_max as pc_ideal_max_fn,
+    pc_ttl_hours,
+    self_corr_hard_max as self_corr_hard_max_fn,
+)
 from wqb_harness.core.gates import (
     compute_value_factor_diversity,
     evaluate_evidence_completeness,
@@ -89,7 +96,14 @@ def compute_payout_score(
     is_atom: bool,
     pyramid_mult: float,
     weights: dict[str, float] | None = None,
+    pc_ideal_max: float = 0.55,
+    pc_hard_max: float = 0.70,
 ) -> float:
+    """Weighted payout score.
+
+    ``pc_ideal_max`` / ``pc_hard_max`` come from ``family_strategy`` (B): the correlation
+    weight used to hard-code 0.70/0.30, so editing settings.yaml changed nothing.
+    """
     w = weights or {}
     w_sh = float(w.get("sharpe", 0.25))
     w_fit = float(w.get("fitness", 0.20))
@@ -101,7 +115,10 @@ def compute_payout_score(
     fit_term = min(max(fitness, 0.0), 3.0) / 3.0
     mgn_term = min(max(margin_bps, 0.0), 45.0) / 45.0
     pc_val = 0.65 if prod_corr is None else float(prod_corr)
-    pc_term = max(0.0, (0.70 - pc_val) / 0.30)
+    ideal = float(pc_ideal_max)
+    hard = float(pc_hard_max)
+    span = max(1e-6, hard - ideal)
+    pc_term = min(1.0, max(0.0, (hard - pc_val) / span))
     atom_term = 1.0 if is_atom else 0.6
     os_term = min(max(portfolio_delta_sharpe, 0.0), 0.20) / 0.20
     raw = (
@@ -151,7 +168,11 @@ def greedy_orthogonal_select(
     top_n: int = 8,
     max_pair_corr: float = 0.50,
 ) -> list[dict[str, Any]]:
-    """Greedily pick Top-N highest payout_score alphas with pairwise SelfCorr <= max_pair_corr."""
+    """Greedily pick Top-N highest payout_score alphas with |pairwise SelfCorr| <= max_pair_corr.
+
+    BUG-05: conflict is judged on the ABSOLUTE correlation. A -0.95 mirror twin cancels the
+    candidate in live PnL just as badly as a +0.95 clone, so it must conflict too.
+    """
     ordered = sorted(scored, key=lambda r: float(r.get("payout_score", 0.0)), reverse=True)
     selected: list[dict[str, Any]] = []
     selected_ids: list[str] = []
@@ -165,7 +186,7 @@ def greedy_orthogonal_select(
             for sid in selected_ids:
                 if sid in corr_df.columns:
                     val = float(corr_df.loc[aid, sid])
-                    if val > float(max_pair_corr):
+                    if abs(val) > float(max_pair_corr):
                         conflict = True
                         break
         if conflict:
@@ -208,7 +229,8 @@ def mwis_orthogonal_select(
                 continue
             v_ij = float(corr_df.loc[aid_i, aid_j])
             v_ji = float(corr_df.loc[aid_j, aid_i]) if (aid_j in corr_df.index and aid_i in corr_df.columns) else v_ij
-            if max(v_ij, v_ji) > thr:
+            # BUG-05: absolute value, consistent with local_corr.multichannel_decay_prune.
+            if max(abs(v_ij), abs(v_ji)) > thr:
                 conflict_mask[i] |= 1 << j
                 conflict_mask[j] |= 1 << i
 
@@ -296,6 +318,29 @@ def _compute_selected_portfolio_health(
     }
 
 
+def _format_genius_status(rec: dict[str, Any]) -> str:
+    """Compact Genius Net-Impact status cell for the report table (BUG-01)."""
+    ni = rec.get("genius_net_impact") or {}
+    vetoes = [str(v) for v in (ni.get("vetoes") or [])]
+    if ni.get("passed", True) and not vetoes:
+        ops = ni.get("effective_operator_count", "?")
+        fields = ni.get("effective_field_count", "?")
+        return f"PASS(op={ops}/f={fields})"
+    codes = ", ".join(sorted({v.split(":", 1)[0].strip() for v in vetoes})) or "FAIL"
+    return f"**GENIUS_VETO: {codes}**"
+
+
+def _format_demote_reason(rec: dict[str, Any]) -> str:
+    """Tier B row annotation listing every demotion / genius-veto reason."""
+    reasons = [str(x) for x in (rec.get("demote_reasons") or []) if str(x).strip()]
+    if not reasons and rec.get("demote_reason"):
+        reasons = [str(rec["demote_reason"])]
+    if not reasons:
+        return "-"
+    shown = [r if len(r) <= 80 else r[:77] + "..." for r in reasons]
+    return "<br>".join(f"`{r}`" for r in shown)
+
+
 def _build_report(
     region: str,
     tier_a_count: int,
@@ -333,17 +378,18 @@ def _build_report(
             "",
             "## 1. Selected Orthogonal Submission Portfolio (Tier A Only)",
             "",
-            "| # | Alpha ID | Dataset | Neut | Decay | OP(d/ppa) | Sharpe | Fitness | Tvr% | Margin(bps) | ProdCorr | OS Corr | Payout Score |",
-            "| :---: | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
+            "| # | Alpha ID | Dataset | Neut | Decay | OP(d/ppa) | Sharpe | Fitness | Tvr% | Margin(bps) | ProdCorr | OS Corr | Payout Score | Genius NI |",
+            "| :---: | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
         ]
     )
     for idx, r in enumerate(selected, 1):
         op_str = f"{r.get('distinct_ops', '?')}/{r.get('ppa_calls', '?')}"
         os_c_s = f"{r['max_os_corr']:.3f}" if r.get("max_os_corr") is not None else "N/A"
+        genius_s = _format_genius_status(r)
         lines.append(
             f"| {idx} | `{r['alpha_id']}` | `{r['dataset_id']}` | {r['neutralization']} | {r['decay']} "
             f"| {op_str} | {r['sharpe']:.2f} | {r['fitness']:.2f} | {r['turnover_pct']:.1f}% | {r['margin_bps']:.1f} "
-            f"| **{r['prod_corr']:.4f}** | {os_c_s} | **{r['payout_score']:.4f}** |"
+            f"| **{r['prod_corr']:.4f}** | {os_c_s} | **{r['payout_score']:.4f}** | {genius_s} |"
         )
 
     if selected and not corr_df.empty:
@@ -360,16 +406,16 @@ def _build_report(
         lines.extend(
             [
                 "",
-                "## 3. Tier B Pending ProdCorr Verification (Top 10)",
+                "## 3. Tier B (Pending ProdCorr / Demoted incl. Genius Veto, Top 10)",
                 "",
-                "| Alpha ID | Dataset | Sharpe | Fitness | Margin(bps) |",
-                "| :--- | :--- | :---: | :---: | :---: |",
+                "| Alpha ID | Dataset | Sharpe | Fitness | Margin(bps) | Demote / Veto Reason |",
+                "| :--- | :--- | :---: | :---: | :---: | :--- |",
             ]
         )
         for b in tier_b_pending[:10]:
             lines.append(
                 f"| `{b['alpha_id']}` | `{b['dataset_id']}` | {b['sharpe']:.2f} "
-                f"| {b['fitness']:.2f} | {b['margin_bps']:.1f} |"
+                f"| {b['fitness']:.2f} | {b['margin_bps']:.1f} | {_format_demote_reason(b)} |"
             )
 
     lines.append("")
@@ -382,13 +428,23 @@ def rank_payout(
     region: str = "DEU",
     cfg: dict[str, Any] | None = None,
     top_n: int = 8,
-    max_pair_corr: float = 0.50,
+    max_pair_corr: float | None = None,
     require_audited: bool = False,
 ) -> dict[str, Any]:
-    """Score Tier A & Tier B candidates; select orthogonal portfolio strictly from Tier A."""
+    """Score Tier A & Tier B candidates; select orthogonal portfolio strictly from Tier A.
+
+    ``max_pair_corr=None`` (default) falls back to ``family_strategy.self_corr_hard_max``
+    so the portfolio selector obeys settings.yaml instead of a duplicated literal.
+    """
     full_cfg = cfg if cfg is not None else load_settings()
     reg = region.upper()
     weights = (full_cfg.get("payout_ranker") or {}).get("weights")
+    # B: read the family_strategy thresholds instead of hard-coded 0.70 / 0.30 so that
+    # settings.yaml actually governs behaviour, and so the PC band matches the score.
+    pc_hard_cfg = pc_hard_max_cfg_fn(full_cfg)
+    pc_ideal_max_cfg = pc_ideal_max_fn(full_cfg)
+    if max_pair_corr is None:
+        max_pair_corr = self_corr_hard_max_fn(full_cfg)
 
     with storage._connect() as conn:
         os_rows = conn.execute("SELECT alpha_id, pnl_json FROM os_alphas_pnl WHERE region = ?", (reg,)).fetchall()
@@ -399,7 +455,7 @@ def rank_payout(
         rows = conn.execute(
             """
             SELECT alpha_id, dataset_id, delay, decay, neutralization,
-                   sharpe, fitness, turnover, margin, prod_corr,
+                   sharpe, fitness, turnover, margin, prod_corr, prod_corr_at,
                    portfolio_delta_sharpe, pnl_json, expression,
                    checks_json, yearly_stats_json, self_corr,
                    long_count, short_count, status, review_json
@@ -409,7 +465,7 @@ def rank_payout(
               AND status NOT IN ('QUICK_SIMULATED', 'QUICK_CANDIDATE', 'QUICK_PROMOTED', 'REJECTED', 'REJECTED_BY_USER', 'ERROR')
               AND alpha_id IS NOT NULL
               AND (
-                  (prod_corr IS NOT NULL AND prod_corr < 0.70)
+                  (prod_corr IS NOT NULL)
                   OR (prod_corr IS NULL AND COALESCE(sharpe, 0) >= 1.60)
               )
             """,
@@ -432,11 +488,18 @@ def rank_payout(
     for row in rows:
         (
             aid, ds, delay, decay, neut,
-            sh, fit, tvr, mgn, pc,
+            sh, fit, tvr, mgn, pc, pc_at,
             p_dsh, pnl_raw, expr,
             checks_raw, yearly_raw, stored_sc,
             l_cnt, s_cnt, status_str, review_raw,
         ) = row
+        # A2: a ProdCorr from another day is no longer evidence (KB 44790178030487).
+        pc_is_fresh = is_prod_corr_fresh(pc, pc_at, full_cfg)
+        pc_stale = (pc is not None) and (not pc_is_fresh)
+        if pc_stale:
+            pc_for_gate: float | None = None
+        else:
+            pc_for_gate = float(pc) if pc is not None else None
         s_aid = str(aid)
         ds_str = str(ds or "")
         mgn_bps = normalize_margin_bps(mgn)
@@ -466,6 +529,9 @@ def rank_payout(
             yearly_stats=yearly_list,
             self_corr=stored_sc if stored_sc is not None else (os_corr if os_pnls else None),
             prod_corr=pc,
+            # A NULL margin means the platform never reported one: the Genius fee-cushion
+            # check (and therefore the payout case) is unproven, not merely zero.
+            margin_bps=(normalize_margin_bps(mgn) if mgn is not None else None),
         )
         sim_chk = SimResult(
             alpha_id=s_aid,
@@ -486,36 +552,55 @@ def rank_payout(
         )
         inv_failed = str(ev.get("investability_result") or "").upper() == "FAIL"
 
-        demote_reason = ""
+        genius_ni = evaluate_genius_net_impact(
+            expr_s,
+            delay=dly_int,
+            margin_bps=mgn_bps if mgn is not None else None,
+            turnover=float(tvr) if tvr is not None else None,
+            prod_corr=pc_for_gate,
+            self_corr=float(stored_sc) if stored_sc is not None else os_corr,
+        )
+        # BUG-01: the Genius Net-Impact gate must actually VETO, not just be recorded.
+        genius_vetoes = (
+            [f"GENIUS_VETO: {v}" for v in (genius_ni.get("vetoes") or [])]
+            if not genius_ni.get("passed", True)
+            else []
+        )
+
+        demote_reasons: list[str] = []
         if is_dead:
-            demote_reason = dead_reason
+            demote_reasons.append(dead_reason)
         elif has_pending_or_fail_chk:
-            demote_reason = "pending_or_failed_platform_checks"
+            demote_reasons.append("pending_or_failed_platform_checks")
         elif inv_failed:
-            demote_reason = "investability_constrained_fail"
+            demote_reasons.append("investability_constrained_fail")
+        elif "margin" in (ev.get("missing") or []):
+            # A candidate with no platform-reported margin cannot be checked against the
+            # Genius fee cushion, so it is unproven - never Tier-A material.
+            demote_reasons.append("missing_margin_evidence")
+        elif pc_stale:
+            # A2: the stored ProdCorr predates the window we are willing to trust.
+            demote_reasons.append(f"stale_prod_corr:{pc_at}")
         elif require_audited and (str(status_str or "") != "PENDING_REVIEW" or not review_raw or not ev["complete"]):
-            demote_reason = "unaudited_or_incomplete_evidence"
+            demote_reasons.append("unaudited_or_incomplete_evidence")
+        if genius_vetoes:
+            demote_reasons.extend(genius_vetoes)
+        demote_reason = "; ".join(demote_reasons)
 
         pyr = pyramid_multiplier_for(reg, full_cfg, delay=dly_int)
         score = compute_payout_score(
             sharpe=float(sh or 0.0),
             fitness=float(fit or 0.0),
             margin_bps=mgn_bps,
-            prod_corr=float(pc) if pc is not None else None,
+            prod_corr=pc_for_gate,
             portfolio_delta_sharpe=float(p_dsh or 0.0),
             is_atom=is_atom,
             pyramid_mult=pyr,
             weights=weights,
+            pc_ideal_max=pc_ideal_max_cfg,
+            pc_hard_max=pc_hard_cfg,
         )
-        tier_ok = (pc is not None) and (not demote_reason)
-        genius_ni = evaluate_genius_net_impact(
-            expr_s,
-            delay=dly_int,
-            margin_bps=mgn_bps,
-            turnover=float(tvr) if tvr is not None else None,
-            prod_corr=float(pc) if pc is not None else None,
-            self_corr=float(stored_sc) if stored_sc is not None else os_corr,
-        )
+        tier_ok = bool(pc_is_fresh) and (not demote_reasons)
         rec = {
             "alpha_id": s_aid,
             "dataset_id": ds_str,
@@ -538,8 +623,10 @@ def rank_payout(
             "investability_result": ev["investability_result"],
             "investability_sharpe": ev["investability_sharpe"],
             "demote_reason": demote_reason,
+            "demote_reasons": list(demote_reasons),
             "payout_score": score,
             "genius_net_impact": genius_ni,
+            "genius_vetoes": list(genius_vetoes),
             "pnl_json": pnl_raw,
             "expression": expr_s,
             "tier": "A" if tier_ok else "B",

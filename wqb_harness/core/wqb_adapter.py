@@ -208,27 +208,71 @@ class ProdCorrLock:
             self._sleep_fn(wait_seconds)
         return wait_seconds
 
+    @staticmethod
+    def _first_header(norm: Mapping[str, Any], *names: str) -> Any:
+        """Return the first present non-empty header among ``names`` (case-insensitive)."""
+        for name in names:
+            raw = norm.get(name)
+            if raw is not None and str(raw).strip() != "":
+                return raw
+        return None
+
     def update_from_headers(self, headers: Mapping[str, Any] | None) -> float | None:
-        """Adapt next ProdCorr cooldown from WQB RateLimit-Remaining / RateLimit-Reset headers."""
+        """Adapt the next ProdCorr cooldown from WQB rate-limit response headers.
+
+        Accepts both bare (``ratelimit-*``) and ``x-``-prefixed headers plus
+        ``retry-after`` (BUG-03). The previous version only read the un-prefixed
+        forms and silently ignored ``Retry-After`` on 429 responses.
+        """
         norm = {str(k).lower(): v for k, v in (headers or {}).items()}
-        raw_rem = norm.get("ratelimit-remaining")
-        if raw_rem is None or str(raw_rem).strip() == "":
-            return None
+        raw_rem = self._first_header(norm, "ratelimit-remaining", "x-ratelimit-remaining")
+        reset_raw = self._first_header(norm, "ratelimit-reset", "x-ratelimit-reset")
+        retry_after_raw = self._first_header(norm, "retry-after")
+
+        remaining: int | None = None
+        if raw_rem is not None:
+            try:
+                remaining = int(float(raw_rem))
+            except (TypeError, ValueError):
+                remaining = None
         try:
-            remaining = int(float(raw_rem))
-            reset_s = float(norm.get("ratelimit-reset") or 0.0)
+            reset_s = float(reset_raw) if reset_raw is not None else 0.0
         except (TypeError, ValueError):
+            reset_s = 0.0
+        try:
+            retry_after_s = float(retry_after_raw) if retry_after_raw is not None else 0.0
+        except (TypeError, ValueError):
+            retry_after_s = 0.0
+
+        if remaining is None and retry_after_s <= 0.0:
             return None
 
-        next_wait = (
-            self.adaptive_min_spacing_s
-            if remaining > self.min_remaining_buffer
-            else max(reset_s + 1.0, self.adaptive_min_spacing_s)
-        )
+        if remaining is None:
+            # 429 without quota headers: purely honour Retry-After.
+            next_wait = max(retry_after_s, self.adaptive_min_spacing_s)
+        else:
+            next_wait = (
+                self.adaptive_min_spacing_s
+                if remaining > self.min_remaining_buffer
+                else max(reset_s + 1.0, self.adaptive_min_spacing_s)
+            )
+        if retry_after_s > 0.0:
+            next_wait = max(next_wait, retry_after_s)
+
         with _os_file_lock(self.mutex_path):
             now = float(self._time_fn())
+            existing_ts = self._read_last_timestamp()
             effective_last_ts = max(1e-6, now - self.cooldown_seconds + next_wait)
-            self._write_timestamp(effective_last_ts)
+            # BUG-03: never pull a FUTURE reservation backwards. Another process may
+            # already hold a later slot written by ``acquire()``; writing an earlier
+            # timestamp would let both processes hit the API at once and trigger 429.
+            # A timestamp that is already in the past reserves nothing, so the adaptive
+            # pull-back (the whole point of the header-driven spacing) stays allowed.
+            if existing_ts > now:
+                final_ts = max(existing_ts, effective_last_ts)
+            else:
+                final_ts = effective_last_ts
+            self._write_timestamp(final_ts)
         return next_wait
 
 
@@ -412,6 +456,10 @@ class WQBAdapter:
         self._credentials = credentials
         self.storage = storage
         self.enforce_official_settings = enforce_official_settings
+        # KB 44644492783255: the remaining daily simulation count rides ONLY the
+        # batch-submit POST response headers, so it is captured here and stashed in
+        # ``daemon_state`` for QuotaGuard even when wave_executor owns the ledger.
+        self.last_quota_snapshot: dict[str, Any] | None = None
 
         # T02: all platform HTTP traffic flows through BrainHttp.
         http_cfg = self.cfg.get("http", {})
@@ -433,10 +481,16 @@ class WQBAdapter:
             initial=int(sim_cfg.get("max_concurrent_batches", 2)),
             minimum=1,
         )
-        cooldown = float(self.cfg.get("correlation", {}).get("prod_corr_cooldown_seconds", 300))
+        # BUG-03: forward EVERY adaptive knob from settings.yaml, not just the cooldown,
+        # otherwise ``min_remaining_buffer`` / ``adaptive_min_spacing_s`` silently fall
+        # back to hard-coded defaults and the header-driven throttling is dead code.
+        corr_cfg = self.cfg.get("correlation", {}) or {}
+        cooldown = float(corr_cfg.get("prod_corr_cooldown_seconds", 300))
         self.prod_corr_lock = prod_corr_lock or ProdCorrLock(
             lock_path=self.data_dir / "prod_corr_last_time.lock",
             cooldown_seconds=cooldown,
+            min_remaining_buffer=int(corr_cfg.get("min_remaining_buffer", 3)),
+            adaptive_min_spacing_s=float(corr_cfg.get("adaptive_min_spacing_s", 1.5)),
         )
         # T03: no legacy modules are loaded; the old directory is only a data source.
         if brain_runtime_mod is not None or ace_lib_mod is not None or session_provider_mod is not None:
@@ -655,6 +709,37 @@ class WQBAdapter:
                 fetch_pnl=fetch_pnl, fetch_yearly_stats=fetch_yearly_stats,
             )
 
+    def _capture_quota_snapshot(self, resp: Any) -> dict[str, Any] | None:
+        """Stash the remaining-simulation count from a POST /simulations response.
+
+        The count only exists on this response; poll GETs never repeat it (KB 44644492783255),
+        so it is written to ``daemon_state`` for QuotaGuard. Fully best-effort: a broken
+        header or a storage-less adapter never interferes with the simulation itself.
+        """
+        headers = getattr(resp, "headers", None) or {}
+        remaining = None
+        try:
+            from wqb_harness.core.quota import _server_remaining_from_headers
+
+            remaining = _server_remaining_from_headers(headers)
+        except Exception:  # pragma: no cover - defensive
+            remaining = None
+        if remaining is None:
+            self.last_quota_snapshot = None
+            return None
+        self.last_quota_snapshot = {"remaining": int(remaining)}
+        if self.storage is None:
+            return self.last_quota_snapshot
+        try:
+            from wqb_harness.core.quota import QuotaGuard
+
+            guard = QuotaGuard(self.storage, self.cfg)
+            self.last_quota_snapshot = guard.record_server_quota(headers) or self.last_quota_snapshot
+        except Exception as exc:  # pragma: no cover - defensive
+            logger.debug("[WQBAdapter] quota snapshot not persisted: %s", exc)
+        return self.last_quota_snapshot
+
+
     def _submit_multi_simulation_impl(        self,
         expressions: list[str],
         shared_settings: SimSettings,
@@ -712,6 +797,9 @@ class WQBAdapter:
         resp: Any = None
         if not resumed_inflight:
             resp = api_start_simulation(self.http, sim_payloads)
+            # Capture the server quota snapshot BEFORE anything can raise: this is the
+            # only response that carries the remaining-simulations count (KB 44644492783255).
+            self._capture_quota_snapshot(resp)
             if getattr(resp, "status_code", 0) not in (200, 201):
                 raise RuntimeError(
                     f"Multi-simulation creation failed (HTTP {getattr(resp, 'status_code', 'unknown')})"
@@ -756,9 +844,16 @@ class WQBAdapter:
                 f"Expected {required_size} multi-simulation children, received {len(children)}"
             )
 
+        def _child_url(ref: Any) -> str:
+            raw = str(ref)
+            return raw if raw.startswith("http") else f"{BRAIN_API_URL}/simulations/{raw}"
+
         results: list[SimResult] = []
+        # BUG-08: children already drained by this loop; every OTHER child still holds a
+        # server-side concurrency slot, so a timeout must cancel the whole batch.
+        completed_children: set[str] = set()
         for expr, child_ref in zip(expressions, children):
-            child_url = child_ref if str(child_ref).startswith("http") else f"{BRAIN_API_URL}/simulations/{child_ref}"
+            child_url = _child_url(child_ref)
             max_wait = float(self.cfg.get("simulation", {}).get("poll_max_wait_seconds", 1800))
             try:
                 child_resp = self.http.poll(
@@ -768,9 +863,32 @@ class WQBAdapter:
                 )
             except WQBPollTimeoutError as exc:
                 if cancel_on_timeout:
-                    api_cancel_simulation(self.http, child_url)
+                    # Cancel the current child first, then EVERY remaining sibling so no
+                    # orphaned child keeps occupying a concurrent-simulation slot.
+                    cancel_targets = [child_url]
+                    for sibling in children:
+                        sibling_url = _child_url(sibling)
+                        if sibling_url in completed_children or sibling_url in cancel_targets:
+                            continue
+                        cancel_targets.append(sibling_url)
+                    for target in cancel_targets:
+                        try:
+                            api_cancel_simulation(self.http, target)
+                        except Exception as cancel_exc:  # never let one failure abort the sweep
+                            logger.warning(
+                                "[WQBAdapter] cancel failed for %s during timeout sweep: %s",
+                                target,
+                                cancel_exc,
+                            )
                     if location:
-                        api_cancel_simulation(self.http, location)
+                        try:
+                            api_cancel_simulation(self.http, location)
+                        except Exception as cancel_exc:
+                            logger.warning(
+                                "[WQBAdapter] cancel failed for parent %s during timeout sweep: %s",
+                                location,
+                                cancel_exc,
+                            )
                 if self.storage is not None:
                     self.storage.update_inflight_batch(
                         batch_hash,
@@ -778,6 +896,7 @@ class WQBAdapter:
                         error_message=str(exc),
                     )
                 raise
+            completed_children.add(child_url)
             child_data = child_resp.json() or {}
 
             alpha_id = child_data.get("alpha")

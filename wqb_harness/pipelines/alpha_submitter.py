@@ -24,8 +24,9 @@ from wqb_harness.core.brain_api import (
 )
 from wqb_harness.core.config import load_settings
 from wqb_harness.core.expression_gate import check_expression, gate_config_from_cfg
+from wqb_harness.core.gates import evaluate_genius_net_impact
 from wqb_harness.core.storage import StorageManager
-from wqb_harness.pipelines.payout_common import extract_fields
+from wqb_harness.pipelines.payout_common import extract_fields, normalize_margin_bps
 from wqb_harness.pipelines.verify_active import parse_alpha_detail, verify_alpha
 
 logger = logging.getLogger("wqb_harness.alpha_submitter")
@@ -52,14 +53,21 @@ def preflight_check_alpha(
     skip_pc_check: bool = False,
     allow_untracked: bool = False,
     allow_ppa_route: bool = False,
+    bypass_genius_gate: bool = False,
+    authorize_extra_slot: bool = False,
 ) -> tuple[bool, list[str], dict[str, Any] | None]:
-    """Fail-closed preflight check before any platform POST /alphas/{id}/submit."""
+    """Fail-closed preflight check before any platform POST /alphas/{id}/submit.
+
+    ``authorize_extra_slot`` is the explicit human override for the daily submission
+    ledger: by default the 5th regular submit of a platform day is BLOCKED, and this
+    flag is the only way past it (A1 / KB 44695807123991).
+    """
     full_cfg = cfg if cfg is not None else load_settings()
     with storage._connect() as conn:
         row = conn.execute(
             """
             SELECT expression, region, delay, universe, status, fail_ra_count, prod_corr,
-                   checks_json, review_json, slot_type
+                   checks_json, review_json, slot_type, turnover, margin, self_corr
             FROM alphas_record
             WHERE alpha_id = ?
             LIMIT 1
@@ -72,9 +80,12 @@ def preflight_check_alpha(
             return True, [], None
         return False, [f"alpha_id '{alpha_id}' not found in local alphas_record"], None
 
-    expr, region, delay, univ, status, fail_cnt, pc, checks_raw, review_raw, slot_type = row
+    expr, region, delay, univ, status, fail_cnt, pc, checks_raw, review_raw, slot_type, turnover_raw, margin_raw, self_corr_raw = row
     row_dict = {
         "expression": str(expr or ""),
+        "turnover": turnover_raw,
+        "margin": margin_raw,
+        "self_corr": self_corr_raw,
         "region": str(region or "DEU").upper(),
         "delay": int(delay if delay is not None else 1),
         "universe": str(univ or "TOP500").upper(),
@@ -85,6 +96,28 @@ def preflight_check_alpha(
         "slot_type": str(slot_type or "RA").upper(),
     }
     errors: list[str] = []
+    # A1: 4 regular + 1 Super per platform day; refuse when the ledger is full so we
+    # never burn a failed submit against a closed slot.
+    daily_regular_cap = int((full_cfg.get("submit") or {}).get("daily_regular_slots", 4))
+    used_regular = 0
+    try:
+        used_regular = storage.submission_slots_used(region=row_dict["region"], slot_kind="REGULAR")
+    except Exception:  # pragma: no cover - storage without the ledger
+        used_regular = 0
+    over_cap = daily_regular_cap > 0 and used_regular >= daily_regular_cap
+    if over_cap and not authorize_extra_slot:
+        errors.append(
+            f"daily submission slots exhausted: {used_regular}/{daily_regular_cap} "
+            "regular slots already used today (pass --authorize-extra-slot to override)"
+        )
+    elif over_cap and authorize_extra_slot:
+        # Explicit human authorization wins, but it is surfaced, not silent.
+        logger.warning(
+            "[submit-alpha] authorized over-quota submit for %s: %d/%d regular slots used",
+            alpha_id,
+            used_regular,
+            daily_regular_cap,
+        )
     if row_dict["status"] in {"QUICK_SIMULATED", "QUICK_CANDIDATE", "QUICK_PROMOTED"}:
         errors.append("QUICK mode alpha cannot be submitted; promote and run FULL first")
     if row_dict["status"] in {"REJECTED", "REJECTED_BY_USER", "ERROR"}:
@@ -126,7 +159,51 @@ def preflight_check_alpha(
         if not gr.ok:
             errors.extend(gr.errors)
 
+    # BUG-01 + margin evidence: Genius Net-Impact is a HARD pre-submit gate (fail closed).
+    # A NULL margin means the platform never reported one, so the fee cushion cannot be
+    # evaluated; that is missing evidence, not a free pass.
+    if row_dict["expression"] and not bypass_genius_gate:
+        if row_dict.get("margin") is None:
+            errors.append(
+                "MISSING_EVIDENCE: margin is NULL in alphas_record; the Genius fee-cushion "
+                "gate cannot be evaluated (re-simulate so the platform reports margin, or "
+                "pass --bypass-genius-gate explicitly)"
+            )
+    if row_dict["expression"] and not bypass_genius_gate and row_dict.get("margin") is not None:
+        genius_res = evaluate_genius_net_impact(
+            row_dict["expression"],
+            delay=row_dict["delay"],
+            # Unknown margin is MISSING EVIDENCE, not a 0 bps fee cushion: pass None so
+            # the gate does not veto on data we never had (evidence-completeness and
+            # prod_corr checks gate that separately).
+            margin_bps=(
+                normalize_margin_bps(row_dict["margin"])
+                if row_dict.get("margin") is not None
+                else None
+            ),
+            turnover=_normalize_turnover(row_dict.get("turnover")),
+            prod_corr=float(pc) if pc is not None else None,
+            self_corr=(float(row_dict["self_corr"]) if row_dict.get("self_corr") is not None else None),
+        )
+        row_dict["genius_net_impact"] = genius_res
+        if not genius_res.get("passed", True):
+            for veto in genius_res.get("vetoes") or []:
+                errors.append(f"GENIUS_NET_IMPACT_VETO: {veto}")
+
     return len(errors) == 0, errors, row_dict
+
+
+def _normalize_turnover(raw: Any) -> float | None:
+    """Normalize stored turnover into a 0~1 fraction for gate math (percent inputs allowed)."""
+    if raw is None:
+        return None
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return None
+    if val != val:  # NaN
+        return None
+    return val / 100.0 if val > 2.0 else val
 
 
 def _extract_review_description(row_dict: dict[str, Any] | None) -> str | None:
@@ -155,6 +232,8 @@ def submit_authorized_alphas(
     skip_pc_check: bool = False,
     allow_untracked: bool = False,
     allow_ppa_route: bool = False,
+    bypass_genius_gate: bool = False,
+    authorize_extra_slot: bool = False,
     description: str | None = None,
     cfg: dict[str, Any] | None = None,
 ) -> list[SubmitOutcome]:
@@ -178,6 +257,8 @@ def submit_authorized_alphas(
             skip_pc_check=skip_pc_check,
             allow_untracked=allow_untracked,
             allow_ppa_route=allow_ppa_route,
+            bypass_genius_gate=bypass_genius_gate,
+            authorize_extra_slot=authorize_extra_slot,
         )
         if not ok:
             outcome.errors.extend(errs)
@@ -229,9 +310,22 @@ def submit_authorized_alphas(
                     )
                     if before_tags:
                         after_patch = get_simulation_result_json(adapter.http, aid_s)
-                        if isinstance(after_patch, dict) and after_patch and not after_patch.get("tags"):
-                            set_alpha_properties(adapter.http, aid_s, tags=before_tags)
-                            outcome.notes.append("canary: restored wiped tags after PATCH")
+                        if isinstance(after_patch, dict) and after_patch:
+                            # BUG-07: detect PARTIAL tag loss too (the old check only fired
+                            # when the platform wiped the whole tag list).
+                            after_tags = [str(t) for t in (after_patch.get("tags") or []) if t]
+                            after_set = set(after_tags)
+                            missing_tags = {t for t in before_tags if t not in after_set}
+                            if missing_tags:
+                                restored_tags = sorted(set(before_tags) | after_set)
+                                set_alpha_properties(adapter.http, aid_s, tags=restored_tags)
+                                if not after_tags:
+                                    outcome.notes.append("canary: restored wiped tags after PATCH")
+                                else:
+                                    outcome.notes.append(
+                                        "canary: restored partially-lost tags after PATCH "
+                                        f"(missing={sorted(missing_tags)})"
+                                    )
                 except Exception as exc:
                     # A description is part of the submission contract (AQP scores it).
                     # Never submit silently without the requested description.
@@ -243,7 +337,32 @@ def submit_authorized_alphas(
                         continue
                     outcome.notes.append(msg + " (proceeding because skip_local_checks=True)")
 
-        res = submit_alpha_request(adapter.http, aid_s)
+        try:
+            res = submit_alpha_request(adapter.http, aid_s)
+        except Exception as exc:
+            # A5: the POST may already have been accepted before the connection died,
+            # so the slot is AMBIGUOUS rather than free - never silently retry a submit
+            # (KB 44464976726167: "提交后断网或超时，标记 AMBIGUOUS").
+            msg = f"submit POST failed/uncertain for {aid_s}: {exc}"
+            outcome.errors.append(msg)
+            outcome.platform_status = "AMBIGUOUS"
+            outcome.notes.append(
+                "AMBIGUOUS: verify on the platform before retrying; this consumed a slot"
+            )
+            if not dry_run and row_dict is not None:
+                try:
+                    storage.record_submission(
+                        alpha_id=aid_s,
+                        region=row_dict.get("region") or "",
+                        slot_kind="REGULAR",
+                        outcome="AMBIGUOUS",
+                        notes=str(exc)[:200],
+                    )
+                except Exception as ledger_exc:  # pragma: no cover - defensive
+                    logger.warning("[submit-alpha] ledger write failed for %s: %s", aid_s, ledger_exc)
+            outcomes.append(outcome)
+            continue
+
         http_status = int(res.get("http_status") or 0)
         outcome.http_status = http_status
 
@@ -258,6 +377,17 @@ def submit_authorized_alphas(
                         "UPDATE alphas_record SET status = 'APPROVED' WHERE alpha_id = ?",
                         (aid_s,),
                     )
+                # A1: book the consumed regular submission slot.
+                try:
+                    storage.record_submission(
+                        alpha_id=aid_s,
+                        region=(row_dict or {}).get("region") or "",
+                        slot_kind="REGULAR",
+                        outcome="SUBMITTED",
+                        http_status=http_status,
+                    )
+                except Exception as ledger_exc:  # pragma: no cover - defensive
+                    logger.warning("[submit-alpha] ledger write failed for %s: %s", aid_s, ledger_exc)
                 if row_dict and row_dict["expression"]:
                     fields = sorted(extract_fields(row_dict["expression"]))
                     if fields:
@@ -271,8 +401,34 @@ def submit_authorized_alphas(
                         outcome.recorded_fields = fields
             else:
                 outcome.notes.extend(v.notes)
+        elif http_status in (409, 429) or http_status >= 500:
+            # The platform refused or errored without telling us the outcome: the slot
+            # may or may not be consumed, so record it as AMBIGUOUS (A5).
+            outcome.platform_status = "AMBIGUOUS"
+            outcome.errors.append(f"POST /alphas/{aid_s}/submit returned HTTP {http_status}")
+            try:
+                storage.record_submission(
+                    alpha_id=aid_s,
+                    region=(row_dict or {}).get("region") or "",
+                    slot_kind="REGULAR",
+                    outcome="AMBIGUOUS",
+                    http_status=http_status,
+                    notes=f"http {http_status}",
+                )
+            except Exception as ledger_exc:  # pragma: no cover - defensive
+                logger.warning("[submit-alpha] ledger write failed for %s: %s", aid_s, ledger_exc)
         else:
             outcome.errors.append(f"POST /alphas/{aid_s}/submit returned HTTP {http_status}")
+            try:
+                storage.record_submission(
+                    alpha_id=aid_s,
+                    region=(row_dict or {}).get("region") or "",
+                    slot_kind="REGULAR",
+                    outcome="FAILED",
+                    http_status=http_status,
+                )
+            except Exception as ledger_exc:  # pragma: no cover - defensive
+                logger.warning("[submit-alpha] ledger write failed for %s: %s", aid_s, ledger_exc)
 
         outcomes.append(outcome)
 

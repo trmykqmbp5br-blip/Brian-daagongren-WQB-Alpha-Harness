@@ -59,6 +59,9 @@ class GateConfig:
     validate_ast: bool = True
     validate_fields: bool = True
     use_fastplus: bool = True
+    # RISK-10: ``py-fastplus`` ships dated operator signatures; a locally lagging
+    # version must never hard-block an expression the platform already accepts.
+    fastplus_strict: bool = False
     slot_type: str | None = None
     operators_registry_path: Path = DEFAULT_DATA_DIR / "operators_registry.json"
 
@@ -71,6 +74,7 @@ class GateResult:
     used_fields: set[str] = field(default_factory=set)
     used_operators: set[str] = field(default_factory=set)
     repaired_expression: str = ""
+    warnings: list[str] = field(default_factory=list)
 
 
 def gate_config_from_cfg(cfg: dict[str, Any] | None = None) -> GateConfig:
@@ -86,6 +90,7 @@ def gate_config_from_cfg(cfg: dict[str, Any] | None = None) -> GateConfig:
         validate_ast=bool(raw.get("validate_ast", True)),
         validate_fields=bool(raw.get("validate_fields", True)),
         use_fastplus=bool(raw.get("use_fastplus", True)),
+        fastplus_strict=bool(raw.get("fastplus_strict", False)),
     )
 
 
@@ -119,6 +124,30 @@ def _fastplus_precheck(expr: str) -> tuple[list[str], dict[str, list[str]]]:
     except Exception:
         pass
     return errors, fields
+
+
+def _route_fastplus(
+    gc: GateConfig,
+    fp_errors: list[str],
+    errors: list[str],
+    warnings: list[str],
+) -> None:
+    """Route py-fastplus diagnostics to errors or warnings (RISK-10).
+
+    The Rust parser lags behind the platform when WQB adds operators/overloads, so by
+    default a fastplus parse failure is only ADVISORY: the AST + operator-contract
+    gate stays authoritative. Set ``expression_gate.fastplus_strict: true`` to keep
+    the old hard-blocking behaviour.
+    """
+    if not fp_errors:
+        return
+    if gc.fastplus_strict:
+        errors.extend(fp_errors)
+        return
+    for msg in fp_errors:
+        advisory = f"advisory: {msg}"
+        warnings.append(advisory)
+        logger.warning("[expression_gate] %s", advisory)
 
 
 def count_group_backfill(expr: str) -> int:
@@ -157,6 +186,7 @@ def check_expression(
     """Fail-closed validation of one expression. Pure validation, no submission."""
     gc = gate_cfg or gate_config_from_cfg(cfg)
     errors: list[str] = []
+    warnings: list[str] = []
     used_fields: set[str] = set()
     used_operators: set[str] = set()
 
@@ -193,7 +223,7 @@ def check_expression(
             # supported keyword forms (lookback=63) are not false-rejected.
             if gc.use_fastplus:
                 fp_errors, _fp_fields = _fastplus_precheck(repaired)
-                errors.extend(fp_errors)
+                _route_fastplus(gc, fp_errors, errors, warnings)
             used_operators, used_fields = extract_identifiers(repaired)
             bad_groups = _find_misused_group_fields(repaired_for_fields)
             if bad_groups:
@@ -235,7 +265,7 @@ def check_expression(
             pass
         if gc.use_fastplus:
             fp_errors, _fp_fields = _fastplus_precheck(expr)
-            errors.extend(fp_errors)
+            _route_fastplus(gc, fp_errors, errors, warnings)
 
     eff_slot = str(slot_type or gc.slot_type or "").strip().upper()
     if eff_slot and not any("SyntaxError" in e or "AST" in e for e in errors):
@@ -284,6 +314,7 @@ def check_expression(
         used_fields,
         used_operators,
         repaired_expression=repaired_for_fields,
+        warnings=warnings,
     )
 
 
