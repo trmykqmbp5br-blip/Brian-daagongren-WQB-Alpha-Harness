@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +13,7 @@ import pytest
 from wqb_harness.core.brain_api import get_daily_simulation_activity
 from wqb_harness.core.config import load_settings
 from wqb_harness.core.gates import (
+    evaluate_evidence_completeness,
     evaluate_genius_net_impact,
     is_dead_or_invalid_alpha,
     largest_remainder_allocate,
@@ -340,8 +341,8 @@ def test_wheel5_sync_pagination_ppa_tag_canary_patch_and_genius_gate(tmp_path: P
         )
         conn.execute(
             "INSERT INTO alphas_record (md5_hash, alpha_id, expression, canonical_expression, region, universe, delay, "
-            "neutralization, decay, truncation, fail_ra_count, prod_corr, status, checks_json) "
-            "VALUES ('m1', 'CAN1', 'rank(close)', 'rank(close)', 'USA', 'TOP3000', 1, 'INDUSTRY', 4, 0.03, 0, 0.30, 'PENDING_REVIEW', '[]')"
+            "neutralization, decay, truncation, fail_ra_count, prod_corr, status, checks_json, margin) "
+            "VALUES ('m1', 'CAN1', 'rank(close)', 'rank(close)', 'USA', 'TOP3000', 1, 'INDUSTRY', 4, 0.03, 0, 0.30, 'PENDING_REVIEW', '[]', 25.0)"
         )
     patch_calls: list[dict[str, Any]] = []
     alpha_get_count = [0]
@@ -468,3 +469,798 @@ def test_wheel7_relay_session_feedback_and_prepare_hypothesis(tmp_path: Path) ->
     env = ex.load_envelope(task_path)
     assert "relay_feedback" in env.context
     assert env.context["relay_feedback"]["total_trials"] == 6
+
+# ---------------------------------------------------------------------------
+# Forum-Wheels BUGFIX regressions (BUG-01 ~ BUG-09 / RISK-10)
+# ---------------------------------------------------------------------------
+
+from wqb_harness.core.expression_gate import GateConfig, check_expression  # noqa: E402
+from wqb_harness.pipelines import alpha_submitter as _sub  # noqa: E402
+from wqb_harness.pipelines import hypothesis_compiler as _hc  # noqa: E402
+from wqb_harness.pipelines import payout_ranker as _pr  # noqa: E402
+from wqb_harness.pipelines.handoff import build_handoff_summary  # noqa: E402
+
+
+def _deu_settings() -> SimSettings:
+    return SimSettings(region="DEU", universe="TOP500", delay=1,
+                       neutralization="INDUSTRY", decay=6, truncation=0.03)
+
+
+def _mk_fields(
+    st: StorageManager,
+    field_ids: list[str],
+    *,
+    region: str = "DEU",
+    delay: int = 1,
+    dataset_id: str = "ds1",
+) -> None:
+    with st._connect() as conn:
+        for fid in field_ids:
+            conn.execute(
+                "INSERT OR IGNORE INTO datafields_cache "
+                "(region,delay,universe,instrument_type,dataset_id,field_id,field_type,description,updated_at) "
+                "VALUES (?,?,'TOP3000','EQUITY',?,?,'MATRIX','test field',datetime('now'))",
+                (region, delay, dataset_id, fid),
+            )
+
+
+def _insert_alpha(
+    st: StorageManager,
+    alpha_id: str,
+    expr: str,
+    *,
+    sharpe: float,
+    prod_corr: float | None,
+    margin_bps: float | None,
+    pnl: dict[str, float] | None = None,
+    turnover: float = 0.20,
+    checks: list[dict[str, Any]] | None = None,
+    dataset_id: str = "ds1",
+    status: str = "PENDING_REVIEW",
+) -> None:
+    st.record_sim_result(
+        SimResult(
+            alpha_id=alpha_id,
+            expression=expr,
+            settings=_deu_settings(),
+            sharpe=sharpe,
+            fitness=sharpe * 0.8,
+            turnover=turnover,
+            margin_bps=margin_bps,
+            checks=checks if checks is not None else [{"name": "LOW_SHARPE", "result": "PASS"}],
+            pnl_series=pnl,
+        ),
+        dataset_id=dataset_id,
+        fail_ra_count=0,
+        status=status,
+        tier=2,
+        prod_corr=prod_corr,
+    )
+
+
+class _FakeKB:
+    """Minimal KBStore stand-in: no blocker file on disk means no blockers."""
+
+    def load_blockers(self, region: str, *, symptom: str | None = None, category: str | None = None) -> list[Any]:
+        return []
+
+def test_bug01_genius_distinct_ops_and_veto(tmp_path: Path) -> None:
+    """Infix ops count, repeats dedupe, and the gate actually VETOES downstream."""
+    g = evaluate_genius_net_impact("rank(a - b) / rank(c)", delay=1, margin_bps=20.0, turnover=0.10)
+    assert g["passed"] is True
+    assert g["effective_operator_count"] == 3  # rank + subtract + divide
+    assert g["effective_field_count"] == 3
+
+    g_dup = evaluate_genius_net_impact(
+        "add(rank(close), rank(open))", delay=1, margin_bps=20.0, turnover=0.10
+    )
+    assert g_dup["effective_operator_count"] == 2  # add + rank (rank is ONE operator)
+
+    g_bf = evaluate_genius_net_impact(
+        "group_neutralize(rank(ts_backfill(close, 63)), subindustry)",
+        delay=1, margin_bps=12.0, turnover=0.18, prod_corr=0.40,
+    )
+    assert g_bf["effective_operator_count"] == 2  # ts_backfill exempt
+    assert g_bf["effective_field_count"] == 1
+
+    st = StorageManager(db_path=tmp_path / "g1.db")
+    _mk_fields(st, ["f1", "f2"])
+    _insert_alpha(st, "GENIUS_LOW_FEE", "rank(f1)", sharpe=2.4, prod_corr=0.30,
+                  margin_bps=6.0, pnl=_pnl_curve([0.01 + (i % 5) * 0.002 for i in range(80)]))
+    _insert_alpha(st, "GENIUS_OK", "rank(f2)", sharpe=2.2, prod_corr=0.30,
+                  margin_bps=30.0, pnl=_pnl_curve([0.008 + (i % 7) * 0.0015 for i in range(80)]))
+
+    res = _pr.rank_payout(st, region="DEU", cfg=load_settings(), top_n=4)
+    tier_a_ids = {r["alpha_id"] for r in res["scored"] if r["tier"] == "A"}
+    assert "GENIUS_OK" in tier_a_ids
+    assert "GENIUS_LOW_FEE" not in tier_a_ids
+    low = next(r for r in res["scored"] if r["alpha_id"] == "GENIUS_LOW_FEE")
+    assert any("LOW_FEE_CUSHION" in reason for reason in low["demote_reasons"])
+    assert "GENIUS_VETO" in res["report"]
+
+    ok, errs, _ = _sub.preflight_check_alpha(st, "GENIUS_LOW_FEE", cfg=load_settings())
+    assert ok is False
+    assert any("GENIUS_NET_IMPACT_VETO" in e for e in errs)
+    _, errs_bypass, _ = _sub.preflight_check_alpha(
+        st, "GENIUS_LOW_FEE", cfg=load_settings(), bypass_genius_gate=True
+    )
+    assert not any("GENIUS_NET_IMPACT_VETO" in e for e in errs_bypass)
+
+
+def test_bug02_handoff_counts_power_pool_with_underscore(tmp_path: Path) -> None:
+    st = StorageManager(db_path=tmp_path / "h2.db")
+    with st._connect() as conn:
+        for aid, atype in (("PPA_1", "POWER_POOL"), ("PPA_2", "PPA"), ("REG_1", "REGULAR")):
+            conn.execute(
+                "INSERT INTO os_alphas_pnl "
+                "(alpha_id, region, universe, delay, expression, submitted_at, pnl_json, alpha_type) "
+                "VALUES (?, 'DEU', 'TOP500', 1, 'rank(f1)', '2026-01-01', '{}', ?)",
+                (aid, atype),
+            )
+    summary = build_handoff_summary(st, region="DEU", delay=1, cfg=load_settings())
+    assert summary["os_counts"]["ppa"] == 2
+    assert summary["os_counts"]["total"] == 3
+    assert summary["os_counts"]["regular"] == 1
+
+
+def test_bug03_prodcorr_lock_headers_and_no_overwrite_future_slot(tmp_path: Path) -> None:
+    clock = [5_000.0]
+    lock = ProdCorrLock(
+        lock_path=tmp_path / "b3.lock",
+        cooldown_seconds=300.0,
+        min_remaining_buffer=3,
+        adaptive_min_spacing_s=1.5,
+        time_fn=lambda: clock[0],
+        sleep_fn=lambda s: clock.__setitem__(0, clock[0] + s),
+    )
+    # x- prefixed headers are understood
+    assert lock.update_from_headers(
+        {"X-RateLimit-Remaining": "40", "X-RateLimit-Reset": "90"}
+    ) == pytest.approx(1.5)
+    # Retry-After (429) is honoured
+    assert lock.update_from_headers({"Retry-After": "120"}) == pytest.approx(120.0)
+    # bare headers still work; near exhaustion waits reset + 1
+    assert lock.update_from_headers(
+        {"RateLimit-Remaining": "2", "RateLimit-Reset": "30"}
+    ) == pytest.approx(31.0)
+
+    # A future reservation held by another process must NOT be pulled backwards.
+    future_ts = clock[0] + 120.0
+    lock._write_timestamp(future_ts)
+    lock.update_from_headers({"RateLimit-Remaining": "99", "RateLimit-Reset": "0"})
+    assert lock._read_last_timestamp() == pytest.approx(future_ts)
+
+
+def test_bug03b_adapter_forwards_adaptive_corr_settings(tmp_path: Path) -> None:
+    cfg = load_settings()
+    cfg["correlation"] = {
+        **cfg.get("correlation", {}),
+        "prod_corr_cooldown_seconds": 111,
+        "min_remaining_buffer": 7,
+        "adaptive_min_spacing_s": 4.5,
+    }
+    adapter = WQBAdapter(
+        data_dir=tmp_path, config=cfg, legacy_root=tmp_path,
+        session=_FakeSession(lambda m, u, kw: _FakeResponse(200, {})),
+    )
+    lock = adapter.prod_corr_lock
+    assert lock.cooldown_seconds == pytest.approx(111.0)
+    assert lock.min_remaining_buffer == 7
+    assert lock.adaptive_min_spacing_s == pytest.approx(4.5)
+
+
+def _write_hypothesis_result(
+    tmp_path: Path,
+    payload_templates: list[str],
+    custom_templates: Any,
+) -> tuple[TaskExchange, Path, Path]:
+    cfg = load_settings()
+    ex = TaskExchange(tasks_dir=tmp_path / "tasks", config=cfg)
+    env = ex.create_envelope(
+        task_type="hypothesis_spec",
+        context={
+            "region": "DEU", "delay": 1, "universe": "TOP500",
+            "dataset_id": "ds1", "category": "model",
+        },
+        instructions=["t"],
+        payload={"fields": [{"id": "f1"}, {"id": "f2"}]},
+        response_model=_hc.HypothesisSpecResponse,
+    )
+    task_path = ex.write_task(env, quiet=True)
+    result_path = Path(env.expected_result_path)
+    result_path.write_text(json.dumps({
+        "envelope_sha256": env.envelope_sha256,
+        "spec_name": "bug04",
+        "slot_type": "PPA",
+        "economic_thesis": "Value and momentum dislocation across clean analytic signals.",
+        "falsification_rule": "Reject if Quick Sharpe < 1.2.",
+        "kb_citations": ["DT-WQR-001"],
+        "rationale": "Grounded in KB level-1 to level-4 rules with ts_rank normalization.",
+        "pillars": {"p1": ["f1"], "p2": ["f2"]},
+        "templates": payload_templates,
+        "custom_templates": custom_templates,
+        "grid": {"decay": [6], "neutralization": ["INDUSTRY"], "truncation": [0.03]},
+    }), encoding="utf-8")
+    return ex, task_path, result_path
+
+
+def _ingest_captured_spec(
+    st: StorageManager,
+    ex: TaskExchange,
+    task_path: Path,
+    result_path: Path,
+    tmp_path: Path,
+) -> dict[str, Any]:
+    captured: dict[str, Any] = {}
+    real_compile = _hc.compile_spec
+
+    def _capture(spec: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
+        captured.update(spec)
+        return real_compile(spec, **kwargs)
+
+    _hc.compile_spec = _capture
+    try:
+        _hc.ingest_hypothesis_task(
+            st, _FakeKB(), ex,
+            result_path=result_path,
+            out_wave_path=tmp_path / "wave.json",
+            task_path=task_path,
+            cfg=load_settings(),
+        )
+    finally:
+        _hc.compile_spec = real_compile
+    return captured
+
+
+def test_bug04_ingest_hypothesis_custom_templates_dedup(tmp_path: Path) -> None:
+    """A template already referenced as custom:ai_1 must not be expanded twice."""
+    st = StorageManager(db_path=tmp_path / "b4.db")
+    _mk_fields(st, ["f1", "f2"])
+    ex, task_path, result_path = _write_hypothesis_result(
+        tmp_path, ["custom:ai_1"], ["rank(ts_delta({field}, 5))"]
+    )
+    captured = _ingest_captured_spec(st, ex, task_path, result_path, tmp_path)
+    assert captured["templates"] == ["custom:ai_1"]
+    assert list(captured["custom_templates"]) == ["ai_1"]
+
+
+def test_bug04b_ingest_hypothesis_accepts_named_custom_templates(tmp_path: Path) -> None:
+    st = StorageManager(db_path=tmp_path / "b4b.db")
+    _mk_fields(st, ["f1", "f2"])
+    ex, task_path, result_path = _write_hypothesis_result(
+        tmp_path, ["custom:my_tpl"], {"my_tpl": "rank(ts_delta({field}, 5))"}
+    )
+    captured = _ingest_captured_spec(st, ex, task_path, result_path, tmp_path)
+    assert captured["templates"] == ["custom:my_tpl"]
+    assert captured["custom_templates"] == {"my_tpl": {"template": "rank(ts_delta({field}, 5))"}}
+
+
+def test_bug05_mwis_blocks_negative_mirror_correlation() -> None:
+    rng = np.random.default_rng(11)
+    base = list(rng.normal(0.01, 0.02, size=90))
+    mirror = [-v for v in base]
+    other = list(rng.normal(0.01, 0.02, size=90))
+    scored = [
+        {"alpha_id": "POS", "payout_score": 1.00, "pnl_json": json.dumps(_pnl_curve(base))},
+        {"alpha_id": "MIRROR", "payout_score": 0.95, "pnl_json": json.dumps(_pnl_curve(mirror))},
+        {"alpha_id": "OTHER", "payout_score": 0.60, "pnl_json": json.dumps(_pnl_curve(other))},
+    ]
+    corr = pairwise_self_corr(scored, rolling_years=4)
+    assert float(corr.loc["POS", "MIRROR"]) < -0.90
+
+    greedy_ids = [r["alpha_id"] for r in greedy_orthogonal_select(scored, corr, top_n=3, max_pair_corr=0.50)]
+    mwis_ids = [r["alpha_id"] for r in mwis_orthogonal_select(scored, corr, top_n=3, max_pair_corr=0.50)]
+    for ids in (greedy_ids, mwis_ids):
+        assert not ("POS" in ids and "MIRROR" in ids), ids
+
+
+def test_bug06_quota_today_tracks_us_eastern_dst(tmp_path: Path) -> None:
+    st = StorageManager(db_path=tmp_path / "b6.db")
+    cfg = load_settings()
+    assert cfg["quota"]["reset_timezone"] == "America/New_York"
+    assert float(cfg["quota"]["reset_offset_hours"]) == 0.0
+
+    # Winter (EST = UTC-5): the rollover is US-Eastern midnight == 05:00 UTC == 13:00 Beijing.
+    winter_before = QuotaGuard(st, cfg, now_fn=lambda: datetime(2026, 12, 2, 4, 59, tzinfo=timezone.utc))
+    winter_after = QuotaGuard(st, cfg, now_fn=lambda: datetime(2026, 12, 2, 5, 1, tzinfo=timezone.utc))
+    assert winter_before.today() == "2026-12-01"
+    assert winter_after.today() == "2026-12-02"
+
+    # Summer (EDT = UTC-4): rollover at 04:00 UTC == 12:00 Beijing. The old hard-coded
+    # "Asia/Shanghai -12h" flipped an hour too early all winter, which is BUG-06.
+    summer_before = QuotaGuard(st, cfg, now_fn=lambda: datetime(2026, 7, 1, 3, 59, tzinfo=timezone.utc))
+    summer_after = QuotaGuard(st, cfg, now_fn=lambda: datetime(2026, 7, 1, 4, 1, tzinfo=timezone.utc))
+    assert summer_before.today() == "2026-06-30"
+    assert summer_after.today() == "2026-07-01"
+
+    # The winter 12:00-13:00 Beijing window that used to flip a day early now stays put.
+    mid_window = QuotaGuard(st, cfg, now_fn=lambda: datetime(2026, 12, 2, 4, 30, tzinfo=timezone.utc))
+    assert mid_window.today() == "2026-12-01"
+
+
+def test_bug07_canary_patch_restores_partial_tag_loss(tmp_path: Path) -> None:
+    st = StorageManager(db_path=tmp_path / "b7.db")
+    _mk_fields(st, ["close"], region="USA")
+    with st._connect() as conn:
+        conn.execute(
+            "INSERT INTO alphas_record (md5_hash, alpha_id, expression, canonical_expression, region, "
+            "universe, delay, neutralization, decay, truncation, fail_ra_count, prod_corr, status, "
+            "checks_json, margin) VALUES ('m7', 'CAN7', 'rank(close)', 'rank(close)', 'USA', 'TOP3000', "
+            "1, 'INDUSTRY', 4, 0.03, 0, 0.30, 'PENDING_REVIEW', '[]', 25.0)"
+        )
+
+    get_count = [0]
+    patch_calls: list[dict[str, Any]] = []
+
+    def _handler(method: str, url: str, kw: dict[str, Any]) -> _FakeResponse:
+        if method == "GET" and url == f"{BRAIN_API_URL}/alphas/CAN7":
+            get_count[0] += 1
+            if get_count[0] == 1:
+                return _FakeResponse(200, {"id": "CAN7", "status": "UNSUBMITTED",
+                                           "tags": ["tagA", "tagB"], "is": {"checks": []}})
+            if get_count[0] == 2:
+                # PATCH dropped exactly one tag: the old code never noticed
+                return _FakeResponse(200, {"id": "CAN7", "status": "UNSUBMITTED",
+                                           "tags": ["tagA"], "is": {"checks": []}})
+            return _FakeResponse(200, {"id": "CAN7", "status": "ACTIVE",
+                                       "tags": ["tagA", "tagB"], "is": {"checks": []}})
+        if method == "PATCH" and url == f"{BRAIN_API_URL}/alphas/CAN7":
+            patch_calls.append(dict(kw.get("json") or {}))
+            return _FakeResponse(200, {"id": "CAN7", "tags": ["tagA", "tagB"]})
+        if method == "POST" and url == f"{BRAIN_API_URL}/alphas/CAN7/submit":
+            return _FakeResponse(200, {})
+        raise AssertionError(f"Unexpected {method} {url}")
+
+    adapter = WQBAdapter(data_dir=tmp_path, session=_FakeSession(_handler), storage=st, legacy_root=tmp_path)
+    outcomes = submit_authorized_alphas(
+        adapter, st, ["CAN7"], authorized=True, description="desc",
+        skip_local_checks=True, cfg=load_settings(),
+    )
+    assert outcomes[0].verified_active is True, outcomes[0].errors
+    assert any("partially-lost" in n for n in outcomes[0].notes), outcomes[0].notes
+    assert len(patch_calls) == 2
+    assert patch_calls[1]["tags"] == ["tagA", "tagB"]
+
+
+def test_bug08_timeout_cancels_every_sibling_child(tmp_path: Path) -> None:
+    """A timed-out child must cancel the whole batch, not just itself."""
+    parent_url = f"{BRAIN_API_URL}/simulations/sib-parent"
+    child_urls = [f"{BRAIN_API_URL}/simulations/child-{i}" for i in range(1, 5)]
+    cancelled: list[str] = []
+
+    def _handler(method: str, url: str, kw: dict[str, Any]) -> _FakeResponse:
+        if method == "POST" and url == f"{BRAIN_API_URL}/simulations":
+            return _FakeResponse(201, headers={"Location": parent_url})
+        if method == "GET" and url == parent_url:
+            return _FakeResponse(200, {"children": child_urls})
+        if method == "GET" and url == child_urls[0]:
+            return _FakeResponse(200, {"alpha": "CH_1"})
+        if method == "GET" and url == child_urls[1]:
+            # This child never finishes -> WQBPollTimeoutError
+            return _FakeResponse(200, {"status": "RUNNING"}, headers={"Retry-After": "5"})
+        if method == "GET" and url in child_urls[2:]:
+            return _FakeResponse(200, {"status": "RUNNING"})
+        if method == "DELETE":
+            cancelled.append(url)
+            return _FakeResponse(204, {})
+        if method == "GET" and url.startswith(f"{BRAIN_API_URL}/alphas/CH_1"):
+            return _FakeResponse(200, {"id": "CH_1", "is": {"checks": []}})
+        raise AssertionError(f"Unexpected call {method} {url}")
+
+    sess = _FakeSession(_handler)
+    st = StorageManager(db_path=tmp_path / "sib.db")
+    cfg = load_settings()
+    cfg["simulation"]["poll_max_wait_seconds"] = 5
+    cfg["simulation"]["cancel_on_timeout"] = True
+
+    adapter = WQBAdapter(data_dir=tmp_path, session=sess, storage=st, config=cfg, legacy_root=tmp_path)
+    adapter.http._sleep = lambda _s: None
+    settings = SimSettings(region="USA", universe="TOP3000", delay=1, neutralization="INDUSTRY")
+
+    with pytest.raises(WQBPollTimeoutError):
+        adapter.submit_multi_simulation(["rank(a)", "rank(b)", "rank(c)", "rank(d)"], settings)
+
+    # every child still in flight (and the parent) got a DELETE
+    for url in child_urls[1:]:
+        assert url in cancelled, (url, cancelled)
+    assert parent_url in cancelled
+
+
+def test_bug09_relay_feedback_ignores_error_and_null_sharpe(tmp_path: Path) -> None:
+    st = StorageManager(db_path=tmp_path / "b9.db")
+    settings = _deu_settings()
+    _mk_fields(st, ["f_alpha"], dataset_id="ds_b9")
+    for i in range(4):
+        st.record_sim_result(
+            SimResult(
+                alpha_id=f"OK_{i}",
+                expression=f"rank(ts_mean(f_alpha, {5 + i}))",
+                settings=settings,
+                sharpe=1.9,
+                fitness=1.5,
+                margin_bps=18.0,
+                checks=[{"name": "LOW_SHARPE", "result": "PASS"}],
+            ),
+            dataset_id="ds_b9", template_id="good_tpl", fail_ra_count=0, status="SIMULATED",
+        )
+    # ERROR row with no sharpe: must never drag the template average to 0
+    st.record_sim_result(
+        SimResult(
+            alpha_id="ERR_1",
+            expression="rank(ts_mean(f_alpha, 99))",
+            settings=settings,
+            sharpe=None,
+            fitness=None,
+            margin_bps=None,
+            checks=[],
+        ),
+        dataset_id="ds_b9", template_id="good_tpl", fail_ra_count=0, status="ERROR",
+    )
+
+    fb = build_relay_session_feedback(st, region="DEU", delay=1, dataset_id="ds_b9")
+    assert fb["total_trials"] == 4
+    good = next(t for t in fb["template_stats"] if t["template_id"] == "good_tpl")
+    assert good["trials"] == 4
+    assert good["avg_sharpe"] == pytest.approx(1.9, abs=1e-6)
+    assert all(ex["alpha_id"] != "ERR_1" for ex in fb["bottom_examples"])
+
+
+def test_risk10_fastplus_is_advisory_by_default(monkeypatch: Any) -> None:
+    import wqb_harness.core.expression_gate as eg
+
+    monkeypatch.setattr(eg, "_fastplus_precheck", lambda expr: (["fastplus: unknown operator"], {}))
+    cfg = load_settings()
+    registry = Path("does-not-exist.json")
+
+    gc_advisory = GateConfig(
+        use_fastplus=True, fastplus_strict=False,
+        validate_fields=False, operators_registry_path=registry,
+    )
+    res = check_expression("rank(close)", cfg=cfg, gate_cfg=gc_advisory)
+    assert res.ok is True, res.errors
+    assert any("advisory" in w for w in res.warnings)
+
+    gc_strict = GateConfig(
+        use_fastplus=True, fastplus_strict=True,
+        validate_fields=False, operators_registry_path=registry,
+    )
+    res_strict = check_expression("rank(close)", cfg=cfg, gate_cfg=gc_strict)
+    assert res_strict.ok is False
+    assert any("fastplus" in e for e in res_strict.errors)
+
+def test_kb_platform_usage_day_beats_timezone_clock(tmp_path: Path) -> None:
+    """KB 43058251853847: trust the platform's own activity buckets for the usage day."""
+    st = StorageManager(db_path=tmp_path / "b10.db")
+    cfg = load_settings()
+    # Winter: the platform already reports 2026-12-02 while our clock (UTC 04:30) still
+    # says 2026-12-01, so the platform bucket wins without any DST guesswork.
+    guard = QuotaGuard(
+        st, cfg,
+        now_fn=lambda: datetime(2026, 12, 2, 4, 30, tzinfo=timezone.utc),
+    )
+    assert guard.today() == "2026-12-01"
+    assert guard.resolve_quota_date({"2026-12-01": 900, "2026-12-02": 10}) == "2026-12-02"
+
+    # A wildly stale or garbage bucket must never drag the ledger onto a wrong day.
+    assert guard.resolve_quota_date({"2019-01-01": 5}) == "2026-12-01"
+    # No records at all -> timezone clock.
+    assert guard.resolve_quota_date({}) == "2026-12-01"
+
+    # Reconciliation books the platform bucket, not the clock bucket.
+    res = guard.reconcile_official_spent({"2026-12-01": 900, "2026-12-02": 10})
+    assert res["quota_date"] == "2026-12-02"
+    assert res["official_used"] == 10
+
+
+def test_kb_server_quota_snapshot_from_post_headers(tmp_path: Path) -> None:
+    """KB 44644492783255: the remaining count rides only the batch POST response headers."""
+    st = StorageManager(db_path=tmp_path / "b11.db")
+    cfg = load_settings()
+    fixed = datetime(2026, 12, 2, 9, 0, tzinfo=timezone.utc)
+    guard = QuotaGuard(st, cfg, now_fn=lambda: fixed)
+
+    # No snapshot yet -> local ledger is the only source.
+    assert guard.server_remaining() is None
+    assert guard.remaining_today() == guard.limit
+
+    # POST /simulations carried the remaining count: it wins over the local ledger.
+    snap = guard.record_server_quota(
+        {"x-ratelimit-remaining": "4210", "x-ratelimit-reset": "3600"}
+    )
+    assert snap is not None and snap["remaining"] == 4210
+    assert guard.server_remaining() == 4210
+    assert guard.remaining_today() == 4210
+
+    # Once the window described by the headers rolls over, the snapshot expires instead
+    # of throttling the new day (reset 3600s from 09:00Z -> dead after 10:00Z).
+    rolled = QuotaGuard(
+        st, cfg,
+        now_fn=lambda: datetime(2026, 12, 2, 10, 30, tzinfo=timezone.utc),
+    )
+    assert rolled.server_remaining() is None
+
+    # Without a reset header the snapshot expires at the next quota-day boundary.
+    guard.record_server_quota({"x-ratelimit-limit": "5000", "x-ratelimit-used": "1200"})
+    assert guard.server_remaining() == 3800
+    assert guard.server_remaining(now=datetime(2026, 12, 3, 6, 0, tzinfo=timezone.utc)) is None
+
+    # Unparseable headers are simply ignored.
+    assert guard.record_server_quota({"ratelimit-remaining": "n/a"}) is None
+
+
+def test_kb_adapter_captures_quota_snapshot_after_batch_post(tmp_path: Path) -> None:
+    """The adapter must stash the POST-time quota snapshot before polling starts."""
+    parent_url = f"{BRAIN_API_URL}/simulations/quota-snap"
+    children = [f"{BRAIN_API_URL}/simulations/qc-{i}" for i in range(4)]
+
+    def _handler(method: str, url: str, kw: dict[str, Any]) -> _FakeResponse:
+        if method == "POST" and url == f"{BRAIN_API_URL}/simulations":
+            return _FakeResponse(201, headers={"Location": parent_url, "x-ratelimit-remaining": "3333"})
+        if method == "GET" and url == parent_url:
+            return _FakeResponse(200, {"children": children})
+        if method == "GET" and url in children:
+            return _FakeResponse(200, {"alpha": None, "status": "ERROR", "message": "mock"})
+        if method == "GET" and url.startswith(f"{BRAIN_API_URL}/alphas/"):
+            return _FakeResponse(200, {"id": "x", "is": {"checks": []}})
+        raise AssertionError(f"Unexpected call {method} {url}")
+
+    st = StorageManager(db_path=tmp_path / "snap.db")
+    adapter = WQBAdapter(
+        data_dir=tmp_path, session=_FakeSession(_handler), storage=st, legacy_root=tmp_path,
+    )
+    adapter.http._sleep = lambda _s: None
+    settings = SimSettings(region="USA", universe="TOP3000", delay=1, neutralization="INDUSTRY")
+    adapter.submit_multi_simulation(["rank(a)", "rank(b)", "rank(c)", "rank(d)"], settings)
+
+    assert adapter.last_quota_snapshot is not None
+    assert adapter.last_quota_snapshot["remaining"] == 3333
+    guard = QuotaGuard(st, load_settings())
+    assert guard.server_remaining() == 3333
+
+
+def test_margin_missing_is_needs_evidence_not_zero(tmp_path: Path) -> None:
+    """A NULL margin is missing evidence; a measured 0.0 is valid evidence."""
+    without_margin = evaluate_evidence_completeness(
+        checks=[{"name": "LOW_SHARPE", "result": "PASS"}],
+        yearly_stats=[{"year": 2024, "pnl": 10.0}],
+        self_corr=0.1,
+        prod_corr=0.4,
+        margin_bps=None,
+    )
+    assert without_margin["complete"] is False
+    assert "margin" in without_margin["missing"]
+
+    measured_zero = evaluate_evidence_completeness(
+        checks=[{"name": "LOW_SHARPE", "result": "PASS"}],
+        yearly_stats=[{"year": 2024, "pnl": 10.0}],
+        self_corr=0.1,
+        prod_corr=0.4,
+        margin_bps=0.0,
+    )
+    assert measured_zero["complete"] is True
+
+    # Legacy callers that never passed margin stay complete (no silent regression).
+    legacy = evaluate_evidence_completeness(
+        checks=[{"name": "LOW_SHARPE", "result": "PASS"}],
+        yearly_stats=[{"year": 2024, "pnl": 10.0}],
+        self_corr=0.1,
+        prod_corr=0.4,
+    )
+    assert legacy["complete"] is True
+
+    # A candidate with no platform margin is demoted out of Tier A and blocked at submit.
+    st = StorageManager(db_path=tmp_path / "m1.db")
+    _mk_fields(st, ["f1", "f2"])
+    _insert_alpha(st, "NO_MARGIN", "rank(f1)", sharpe=2.3, prod_corr=0.30, margin_bps=None,
+                  pnl=_pnl_curve([0.01 + (i % 5) * 0.002 for i in range(80)]))
+    _insert_alpha(st, "HAS_MARGIN", "rank(f2)", sharpe=2.2, prod_corr=0.30, margin_bps=25.0,
+                  pnl=_pnl_curve([0.008 + (i % 7) * 0.0015 for i in range(80)]))
+    res = _pr.rank_payout(st, region="DEU", cfg=load_settings(), top_n=4)
+    tier_a_ids = {r["alpha_id"] for r in res["scored"] if r["tier"] == "A"}
+    assert "HAS_MARGIN" in tier_a_ids
+    assert "NO_MARGIN" not in tier_a_ids
+    bad = next(r for r in res["scored"] if r["alpha_id"] == "NO_MARGIN")
+    assert "missing_margin_evidence" in bad["demote_reasons"]
+
+    ok, errs, _ = _sub.preflight_check_alpha(st, "NO_MARGIN", cfg=load_settings())
+    assert ok is False
+    assert any("MISSING_EVIDENCE" in e and "margin" in e for e in errs)
+    _, bypass_errs, _ = _sub.preflight_check_alpha(
+        st, "NO_MARGIN", cfg=load_settings(), bypass_genius_gate=True
+    )
+    assert not any("MISSING_EVIDENCE" in e for e in bypass_errs)
+
+def test_a2_prod_corr_snapshot_goes_stale(tmp_path: Path) -> None:
+    """A2: a ProdCorr from another day is no longer evidence (KB 44790178030487)."""
+    from wqb_harness.core.corr_policy import is_prod_corr_fresh
+
+    cfg = load_settings()
+    # rank_payout calls the policy without a clock override, so the fixtures must be
+    # relative to real wall-clock time, not a fixed placeholder date.
+    now = datetime.now(timezone.utc)
+    fresh_at = (now - timedelta(hours=2)).isoformat()
+    stale_at = (now - timedelta(hours=30)).isoformat()
+
+    assert is_prod_corr_fresh(0.55, fresh_at, cfg, now=now) is True
+    assert is_prod_corr_fresh(0.55, stale_at, cfg, now=now) is False
+    assert is_prod_corr_fresh(0.55, None, cfg, now=now) is False
+    assert is_prod_corr_fresh(None, fresh_at, cfg, now=now) is False
+
+    # TTL is configurable; 0 disables ageing (old permanent semantics).
+    no_ttl = {**cfg, "correlation": {**cfg.get("correlation", {}), "prod_corr_ttl_hours": 0}}
+    assert is_prod_corr_fresh(0.55, stale_at, no_ttl, now=now) is True
+
+    # A stale PC must NOT promote a candidate into Tier A.
+    st = StorageManager(db_path=tmp_path / "a2.db")
+    _mk_fields(st, ["f1", "f2"])
+    _insert_alpha(st, "STALE_PC", "rank(f1)", sharpe=2.4, prod_corr=0.30, margin_bps=30.0,
+                  pnl=_pnl_curve([0.01 + (i % 5) * 0.002 for i in range(80)]))
+    _insert_alpha(st, "FRESH_PC", "rank(f2)", sharpe=2.2, prod_corr=0.30, margin_bps=30.0,
+                  pnl=_pnl_curve([0.008 + (i % 7) * 0.0015 for i in range(80)]))
+    with st._connect() as conn:
+        conn.execute(
+            "UPDATE alphas_record SET prod_corr_at = ? WHERE alpha_id = 'STALE_PC'",
+            (stale_at,),
+        )
+        conn.execute(
+            "UPDATE alphas_record SET prod_corr_at = ? WHERE alpha_id = 'FRESH_PC'",
+            (fresh_at,),
+        )
+    res = _pr.rank_payout(st, region="DEU", cfg=cfg, top_n=4)
+    tier_a = {r["alpha_id"] for r in res["scored"] if r["tier"] == "A"}
+    assert "FRESH_PC" in tier_a
+    assert "STALE_PC" not in tier_a
+    stale_rec = next(r for r in res["scored"] if r["alpha_id"] == "STALE_PC")
+    assert any("stale_prod_corr" in x for x in stale_rec["demote_reasons"])
+
+
+def test_b_family_strategy_thresholds_are_wired(tmp_path: Path) -> None:
+    """B: editing family_strategy must actually change behaviour."""
+    from wqb_harness.core.corr_policy import (
+        pc_hard_max,
+        pc_ideal_max,
+        replacement_triggers,
+        self_corr_hard_max,
+    )
+    from wqb_harness.pipelines.payout_ranker import compute_payout_score
+
+    cfg = load_settings()
+    assert pc_hard_max(cfg) == pytest.approx(float(cfg["family_strategy"]["pc_hard_max"]))
+    assert pc_ideal_max(cfg) == pytest.approx(float(cfg["family_strategy"]["pc_ideal_max"]))
+    assert self_corr_hard_max(cfg) == pytest.approx(
+        float(cfg["family_strategy"]["self_corr_hard_max"])
+    )
+    trg = replacement_triggers(cfg)
+    assert trg["pc_drift_above"] == pytest.approx(0.68)
+
+    common = dict(
+        sharpe=2.0, fitness=1.5, margin_bps=25.0, prod_corr=0.50,
+        portfolio_delta_sharpe=0.05, is_atom=False, pyramid_mult=1.0,
+    )
+    default_score = compute_payout_score(**common)
+    tight = compute_payout_score(**common, pc_ideal_max=0.30, pc_hard_max=0.50)
+    assert tight != default_score, "PC band must come from config, not a literal"
+    # A tighter band can only reduce (never inflate) the correlation term.
+    assert tight < default_score
+
+
+def test_a1_submit_ledger_counts_slots_and_caps_preflight(tmp_path: Path) -> None:
+    """A1: 4 regular slots per day, ambiguous events still consume a slot."""
+    st = StorageManager(db_path=tmp_path / "a1.db")
+    cfg = load_settings()
+    day = "2026-12-03"
+
+    assert st.submission_slots_used(region="DEU", quota_date=day) == 0
+    st.record_submission(alpha_id="A", region="DEU", quota_date=day, outcome="SUBMITTED")
+    st.record_submission(alpha_id="B", region="DEU", quota_date=day, outcome="AMBIGUOUS")
+    st.record_submission(alpha_id="C", region="DEU", quota_date=day, outcome="FAILED")
+    # FAILED never burned a slot; SUBMITTED + AMBIGUOUS did.
+    assert st.submission_slots_used(region="DEU", quota_date=day) == 2
+    # Super slots are counted separately.
+    st.record_submission(alpha_id="S", region="DEU", quota_date=day, slot_kind="SUPER")
+    assert st.submission_slots_used(region="DEU", quota_date=day) == 2
+    assert st.submission_slots_used(region="DEU", quota_date=day, slot_kind="SUPER") == 1
+
+    rows = st.submit_ledger_rows(region="DEU", quota_date=day)
+    assert len(rows) == 4
+
+
+
+def test_poll_backoff_caps_request_storm() -> None:
+    """KB 44315363826071: a flat 1s poll is a self-inflicted request storm."""
+    from wqb_harness.core.http_client import _POLL_RAMP, RetryPolicy
+    from wqb_harness.tests.test_http_client import FakeResponse, FakeSession
+
+    sleeps: list[float] = []
+    script = [FakeResponse(200, {"status": "RUNNING"}) for _ in range(8)]
+    client = BrainHttp(
+        session_factory=lambda: FakeSession(script),
+        policy=RetryPolicy(max_attempts=1),
+        cfg={"http": {}},
+        sleep_fn=sleeps.append,
+    )
+    with pytest.raises(WQBPollTimeoutError):
+        client.poll("/progress", max_wait_s=5.0, done=lambda r: False)
+
+    assert sleeps == list(_POLL_RAMP[: len(sleeps)]), sleeps
+    assert sleeps[0] == pytest.approx(1.0)
+    assert max(sleeps) > 1.0, sleeps
+
+
+def test_poll_obeys_retry_after_when_larger() -> None:
+    """A platform Retry-After hint must win over the local ramp."""
+    from wqb_harness.core.http_client import RetryPolicy
+    from wqb_harness.tests.test_http_client import FakeResponse, FakeSession
+
+    sleeps: list[float] = []
+    script = [FakeResponse(200, {"status": "RUNNING"}, headers={"Retry-After": "30"}) for _ in range(4)]
+    client = BrainHttp(
+        session_factory=lambda: FakeSession(script),
+        policy=RetryPolicy(max_attempts=1),
+        cfg={"http": {}},
+        sleep_fn=sleeps.append,
+    )
+    # max_wait_s is smaller than one Retry-After, so the first wait already exceeds the
+    # budget: the point is that the 30s hint is respected, not the local 1s ramp.
+    with pytest.raises(WQBPollTimeoutError):
+        client.poll("/progress", max_wait_s=70.0, done=lambda r: False)
+    assert sleeps == [pytest.approx(30.0), pytest.approx(30.0)], sleeps
+
+
+def test_work_queue_claims_each_index_once(tmp_path: Path) -> None:
+    """KB 29411257264023: workers claim work instead of owning a fixed shard."""
+    import threading
+
+    from wqb_harness.pipelines.wave_executor import WorkQueue
+
+    wq = WorkQueue(tmp_path / "claim.txt", 20)
+    claimed: list[int] = []
+    lock = threading.Lock()
+
+    def _worker() -> None:
+        while True:
+            idx = wq.claim()
+            if idx is None:
+                return
+            with lock:
+                claimed.append(idx)
+
+    threads = [threading.Thread(target=_worker) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert sorted(claimed) == list(range(20)), "every index claimed exactly once"
+    assert wq.claim() is None, "queue stays drained"
+
+
+def test_batches_group_by_field_and_stage() -> None:
+    """KB 35026543165335: same field/stage in one batch is ~3x faster."""
+    from wqb_harness.core.models import SimSettings
+    from wqb_harness.pipelines.payout_common import _stage_profile, pack_exact_batches
+
+    settings = SimSettings(region="DEU", universe="TOP500", delay=1, neutralization="INDUSTRY")
+    assert _stage_profile("rank(ts_mean(f_a, 5))")[0] == 1
+    assert _stage_profile("group_neutralize(rank(f_b), industry)")[0] == 2
+
+    exprs = [
+        "rank(ts_mean(f_a, 5))",
+        "group_neutralize(rank(ts_rank(f_b, 20)), industry)",
+        "rank(ts_mean(f_a, 10))",
+        "group_neutralize(rank(ts_rank(f_b, 40)), industry)",
+    ]
+    batches, rem = pack_exact_batches(exprs, settings, "ds")
+    assert rem == 0 and len(batches) == 1
+    joined = " ".join(batches[0]["expressions"])
+    assert "f_a" in joined and "f_b" in joined
+
+    big = [f"rank(ts_mean(f_a, {w}))" for w in (5, 10, 20, 60)] + [
+        f"group_neutralize(rank(ts_rank(f_b, {w})), industry)" for w in (5, 10, 20, 60)
+    ]
+    big_batches, rem2 = pack_exact_batches(big, settings, "ds")
+    assert rem2 == 0 and len(big_batches) == 2
+    fields_per_batch = [
+        {("f_a" if "f_a" in e else "f_b") for e in b["expressions"]} for b in big_batches
+    ]
+    assert all(len(f) == 1 for f in fields_per_batch), fields_per_batch

@@ -427,6 +427,23 @@ def _build_parser(default_max_sims: int) -> argparse.ArgumentParser:
     p_ph.add_argument("--top-n", type=int, default=8)
     p_ph.add_argument("--json", action="store_true")
 
+    p_rr = sub.add_parser("replace-radar", parents=[common], help="B: re-check live alphas' ProdCorr drift and flag replacements")
+    p_rr.add_argument("--region", default="USA")
+    p_rr.add_argument("--limit", type=int, default=20)
+    p_rr.add_argument("--write-back", action="store_true", help="Persist re-measured ProdCorr values")
+    p_rr.add_argument("--json", action="store_true")
+
+    p_os = sub.add_parser("osmosis-plan", parents=[common], help="A6: allocate the 100,000 Osmosis points across live alphas")
+    p_os.add_argument("--region", default="USA")
+    p_os.add_argument("--total", type=int, default=None, help="Override osmosis.total_points")
+    p_os.add_argument("--write-report", default=None, help="Optional Markdown output path")
+    p_os.add_argument("--json", action="store_true")
+
+    p_sl = sub.add_parser("submit-ledger", parents=[common], help="A1: show today's submission-slot usage (4 regular + 1 Super)")
+    p_sl.add_argument("--region", default=None)
+    p_sl.add_argument("--date", default=None, help="Quota date YYYY-MM-DD (default: today)")
+    p_sl.add_argument("--json", action="store_true")
+
     p_va = sub.add_parser("verify-active", parents=[common], help="Verify submitted alphas reached ACTIVE (read-only GET)")
     p_va.add_argument("--alpha-ids", nargs="+", required=True)
     p_va.add_argument("--write-back", action="store_true", help="Mirror ACTIVE status to local DB")
@@ -438,6 +455,8 @@ def _build_parser(default_max_sims: int) -> argparse.ArgumentParser:
     p_sa.add_argument("--skip-pc-check", action="store_true", help="Allow submit without local prod_corr < 0.70")
     p_sa.add_argument("--allow-untracked", action="store_true", help="Allow submit for alpha IDs not present in local DB")
     p_sa.add_argument("--allow-ppa-route", action="store_true", help="Allow PPA-routed expressions on submit")
+    p_sa.add_argument("--bypass-genius-gate", action="store_true", help="Explicitly bypass the Genius Net-Impact (fee cushion / turnover / corr) pre-submit veto")
+    p_sa.add_argument("--authorize-extra-slot", action="store_true", help="A1: allow submitting beyond the daily 4-regular-slot cap (explicit human override)")
     p_sa.add_argument("--description", default=None, help="Optional regular.description PATCH before POST /submit")
 
     p_sf = sub.add_parser("sync-fields", parents=[common], help="Bulk-sync BRAIN datafields into SQLite (0 sim quota)")
@@ -1063,6 +1082,73 @@ def main(argv: Sequence[str] | None = None) -> int:
             ))
             return 0 if all(r.verified for r in results) else 1
 
+        if args.command == "replace-radar":
+            from wqb_harness.pipelines.replacement_radar import (
+                format_replacement_md,
+                scan_pc_drift,
+            )
+            st = StorageManager(db_path=_resolve_db_path(args), config=cfg)
+            adapter = WQBAdapter(config=cfg, storage=st)
+            res = scan_pc_drift(
+                st,
+                region=args.region,
+                fetch_prod_corr=adapter.check_prod_correlation,
+                cfg=cfg,
+                limit=args.limit,
+                dry_run=not bool(getattr(args, "write_back", False)),
+            )
+            if bool(getattr(args, "json", False)):
+                print(json.dumps(res, ensure_ascii=False, indent=2))
+            else:
+                print(format_replacement_md(res))
+            return 0
+
+        if args.command == "osmosis-plan":
+            from wqb_harness.pipelines.osmosis_allocator import plan_osmosis_to_file
+            st = StorageManager(db_path=_resolve_db_path(args), config=cfg)
+            res = plan_osmosis_to_file(
+                st,
+                region=args.region,
+                cfg=cfg,
+                total=args.total,
+                write_report=args.write_report,
+            )
+            if bool(getattr(args, "json", False)):
+                print(json.dumps(res, ensure_ascii=False, indent=2))
+            else:
+                print(res["report"])
+            return 0
+
+        if args.command == "submit-ledger":
+            from wqb_harness.core.quota import QuotaGuard
+            st = StorageManager(db_path=_resolve_db_path(args), config=cfg)
+            day = args.date or QuotaGuard(st, cfg).today()
+            rows = st.submit_ledger_rows(
+                region=args.region, quota_date=day, limit=200
+            )
+            used_regular = st.submission_slots_used(region=args.region or "", quota_date=day)
+            payload = {
+                "quota_date": day,
+                "regular_used": used_regular,
+                "regular_cap": int((cfg.get("submit") or {}).get("daily_regular_slots", 4)),
+                "super_cap": int((cfg.get("submit") or {}).get("daily_super_slots", 1)),
+                "rows": rows,
+            }
+            if bool(getattr(args, "json", False)):
+                print(json.dumps(payload, ensure_ascii=False, indent=2))
+            else:
+                print(
+                    f"# Submission Slots {day}\n"
+                    f"- regular: {used_regular}/{payload['regular_cap']}"
+                    f" | super: 0/{payload['super_cap']}"
+                )
+                for row in rows:
+                    print(
+                        f"- {row['slot_kind']:<7} {row['outcome']:<9} "
+                        f"`{row['alpha_id']}` {row['region']} {row.get('notes') or ''}"
+                    )
+            return 0
+
         if args.command == "submit-alpha":
             from dataclasses import asdict
             from wqb_harness.pipelines.alpha_submitter import submit_authorized_alphas
@@ -1081,6 +1167,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 skip_pc_check=bool(getattr(args, "skip_pc_check", False)),
                 allow_untracked=bool(getattr(args, "allow_untracked", False)),
                 allow_ppa_route=bool(getattr(args, "allow_ppa_route", False)),
+                bypass_genius_gate=bool(getattr(args, "bypass_genius_gate", False)),
+                authorize_extra_slot=bool(getattr(args, "authorize_extra_slot", False)),
                 description=getattr(args, "description", None),
                 cfg=cfg,
             )

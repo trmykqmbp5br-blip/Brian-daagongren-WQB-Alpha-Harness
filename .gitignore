@@ -47,5 +47,7 @@ wqb_harness/data/_verify_*.py
 wqb_harness/data/_probe_*.py
 wqb_harness/data/_edge_*.py
 wqb_harness/data/_timing*.py
+wqb_harness/data/_map_*.py
 wqb_harness/waves/
 wqb_harness/specs/
+reference/quantflow/
