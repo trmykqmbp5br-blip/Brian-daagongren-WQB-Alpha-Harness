@@ -18,8 +18,13 @@ ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "wqb_harness"
 DST = Path(r"G:\我的云端硬盘\wqb_harness_sync")
 EXCLUDED_DIRS = [".git", ".venv", "venv", "__pycache__", ".pytest_cache",
-                 "data", "kb", "logs", "reports", "workspace"]
+                 "data", "kb", "_archive", "logs", "reports", "workspace"]
 EXCLUDED_FILES = ["*.db", "*.db-wal", "*.db-shm", "*.sqlite", "*.pyc", "*.lock", "*.log"]
+# The knowledge base as a whole stays local (it holds a ~1 GB community DB and
+# runtime-generated playbooks), but kb/rules/ is source: AGENTS.md points at it, so a
+# mirror without it leaves the backup with a dangling reference. Mirror exactly those
+# files, matching the .gitignore allow-list.
+INCLUDE_DIRS = [("kb/rules", "kb/rules")]
 HOOK_BODY = """#!/bin/sh
 # Auto-mirror code + docs into Google Drive after each commit/merge.
 ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0
@@ -42,6 +47,18 @@ def mirror() -> int:
     env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
     r = subprocess.run(cmd, capture_output=True, env=env, timeout=300)
     ok = r.returncode < 8  # robocopy 0-7 = success
+    for rel_src, rel_dst in INCLUDE_DIRS:
+        src_dir = SRC / rel_src
+        if not src_dir.is_dir():
+            continue
+        dst_dir = DST / rel_dst
+        dst_dir.mkdir(parents=True, exist_ok=True)
+        sub_cmd = ["robocopy", str(src_dir), str(dst_dir), "/MIR",
+                   "/NFL", "/NDL", "/NJH", "/NP", "/XF", "*.pyc"]
+        sub = subprocess.run(sub_cmd, capture_output=True, env=env, timeout=300)
+        if sub.returncode >= 8:
+            ok = False
+            print(f"[gdrive-sync] FAILED to mirror {rel_src}", file=sys.stderr)
     tail = [line.strip() for line in r.stdout.decode("utf-8", "replace").splitlines() if line.strip()]
     summary = " | ".join(tail[-4:])
     status = "OK" if ok else "FAIL"
