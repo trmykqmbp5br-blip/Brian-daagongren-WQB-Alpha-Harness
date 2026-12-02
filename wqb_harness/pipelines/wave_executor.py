@@ -287,6 +287,7 @@ def run_waves_parallel(
     """Load wave JSON file(s) and execute across 1..N worker slots."""
     _validate_max_sims(max_sims)
     batches = load_wave_batches(wave_paths, require_seal=require_seal)
+    batches = _merge_carry_batches(batches, carry_path)
     if max_sims is not None:
         max_batches = max_sims // EXACT_BATCH_SIZE
         batches = batches[:max_batches]
@@ -310,7 +311,7 @@ def run_waves_parallel(
                 config=config,
                 slot_name=slot_id,
                 global_slots=global_slots,
-                carry_path=carry_path,
+                carry_path=None,
                 sim_mode=sim_mode,
             )
             per_slot[slot_id] = res
@@ -338,7 +339,7 @@ def run_waves_parallel(
                         "config=sys.argv[6] or None, "
                         "slot_name=sys.argv[3], global_slots=int(sys.argv[4]) if sys.argv[4] else None, "
                         "sim_mode=sys.argv[7] or None, "
-                        "carry_path=(sys.argv[8] if (sys.argv[3] == 'slot-1' and sys.argv[8]) else None)); "
+                        "carry_path=None); "
                         "open(sys.argv[5], 'w', encoding='utf-8').write(json.dumps(res, ensure_ascii=False))"
                     ),
                     str(shard_file),
@@ -348,7 +349,6 @@ def run_waves_parallel(
                     str(out_file),
                     str(config) if isinstance(config, (str, Path)) else "",
                     str(sim_mode or ""),
-                    str(carry_path or ""),
                 ]
                 procs.append((slot_id, subprocess.Popen(cmd), out_file))
 

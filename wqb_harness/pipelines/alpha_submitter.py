@@ -85,7 +85,7 @@ def preflight_check_alpha(
         "slot_type": str(slot_type or "RA").upper(),
     }
     errors: list[str] = []
-    if row_dict["status"] in {"QUICK_SIMULATED", "QUICK_CANDIDATE"}:
+    if row_dict["status"] in {"QUICK_SIMULATED", "QUICK_CANDIDATE", "QUICK_PROMOTED"}:
         errors.append("QUICK mode alpha cannot be submitted; promote and run FULL first")
     if row_dict["status"] in {"REJECTED", "REJECTED_BY_USER", "ERROR"}:
         errors.append(f"alpha status is {row_dict['status']}")
@@ -246,6 +246,7 @@ def submit_authorized_alphas(
                             field_ids=fields,
                             alpha_id=aid_s,
                             submitted_at=datetime.now(timezone.utc).isoformat(),
+                            delay=int(row_dict["delay"]),
                         )
                         outcome.recorded_fields = fields
             else:

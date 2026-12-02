@@ -334,7 +334,7 @@ def rank_payout(
             FROM alphas_record
             WHERE region = ?
               AND fail_ra_count = 0
-              AND status NOT IN ('QUICK_SIMULATED', 'QUICK_CANDIDATE', 'REJECTED', 'REJECTED_BY_USER', 'ERROR')
+              AND status NOT IN ('QUICK_SIMULATED', 'QUICK_CANDIDATE', 'QUICK_PROMOTED', 'REJECTED', 'REJECTED_BY_USER', 'ERROR')
               AND alpha_id IS NOT NULL
               AND (
                   (prod_corr IS NOT NULL AND prod_corr < 0.70)
@@ -454,6 +454,7 @@ def rank_payout(
             "ppa_calls": cm.ppa_calls if cm else None,
             "ppa_eligible": cm.ppa_eligible if cm else False,
             "evidence_status": ev["status"],
+            "os_pool_empty": not bool(os_pnls),
             "investability_result": ev["investability_result"],
             "investability_sharpe": ev["investability_sharpe"],
             "demote_reason": demote_reason,

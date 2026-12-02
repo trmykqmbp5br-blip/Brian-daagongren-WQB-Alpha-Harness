@@ -172,6 +172,7 @@ def build_handoff_summary(
 
     atom_escape = detect_atom_escape_datasets(storage, region=reg, delay=dly)
     crowded_families = _load_crowded_families(storage)
+    undistilled_cnt = len(storage.fetch_undistilled_breakthroughs(region=reg))
 
     return {
         "generated_at": datetime.now(timezone.utc).isoformat(),
@@ -183,6 +184,7 @@ def build_handoff_summary(
         "atom_recovery_priority": atom_recovery_priority,
         "slot_recommendations": slot_recommendations,
         "funnel_counts": funnel_counts,
+        "undistilled_breakthroughs_count": undistilled_cnt,
         "atom_escape_datasets": atom_escape,
         "crowded_families": crowded_families,
         "inflight_batches": inflight_batches,
@@ -203,7 +205,8 @@ def format_handoff_md(summary: dict[str, Any]) -> str:
         "",
         "## Funnel Status",
         f"- QUICK_CANDIDATE={fc.get('QUICK_CANDIDATE', 0)}, PROMISING={fc.get('PROMISING', 0)}, "
-        f"PENDING_REVIEW={fc.get('PENDING_REVIEW', 0)}, APPROVED={fc.get('APPROVED', 0)}",
+        f"PENDING_REVIEW={fc.get('PENDING_REVIEW', 0)}, APPROVED={fc.get('APPROVED', 0)}, "
+        f"UNDISTILLED_BREAKTHROUGHS={summary.get('undistilled_breakthroughs_count', 0)}",
         "",
         "## 3+1 Slot Recommendations",
     ]

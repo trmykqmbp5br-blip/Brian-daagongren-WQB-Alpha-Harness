@@ -102,7 +102,7 @@ def _load_checked_reference_pnls(
             FROM alphas_record
             WHERE region = ?
               AND fail_ra_count = 0
-              AND status NOT IN ('QUICK_SIMULATED', 'QUICK_CANDIDATE')
+              AND status NOT IN ('QUICK_SIMULATED', 'QUICK_CANDIDATE', 'QUICK_PROMOTED')
               AND prod_corr IS NOT NULL
               AND alpha_id IS NOT NULL
               AND pnl_json IS NOT NULL
@@ -274,7 +274,7 @@ def run_daemon(
                 FROM alphas_record
                 WHERE region = ?
                   AND fail_ra_count = 0
-                  AND status NOT IN ('QUICK_SIMULATED', 'QUICK_CANDIDATE')
+                  AND status NOT IN ('QUICK_SIMULATED', 'QUICK_CANDIDATE', 'QUICK_PROMOTED')
                   AND prod_corr IS NULL
                   AND alpha_id IS NOT NULL
                   AND COALESCE(sharpe, 0) >= ?

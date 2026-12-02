@@ -134,13 +134,15 @@ def compute_next_action(
             """,
             (reg_u, dly),
         ).fetchone()
-        quick_cnt = int(
-            conn.execute(
-                "SELECT COUNT(*) FROM alphas_record WHERE region = ? AND delay = ? AND status = 'QUICK_CANDIDATE'",
-                (reg_u, dly),
-            ).fetchone()[0]
-            or 0
-        )
+        quick_by_delay = conn.execute(
+            """
+            SELECT delay, COUNT(*) FROM alphas_record
+            WHERE region = ? AND status = 'QUICK_CANDIDATE'
+            GROUP BY delay
+            ORDER BY (delay = ?) DESC, COUNT(*) DESC
+            """,
+            (reg_u, dly),
+        ).fetchall()
         stuck_cnt = int(
             conn.execute(
                 """
@@ -148,7 +150,7 @@ def compute_next_action(
                 WHERE region = ? AND delay = ? AND alpha_id IS NOT NULL
                   AND COALESCE(sharpe, 0) >= 1.40
                   AND (COALESCE(fail_ra_count, 0) > 0 OR COALESCE(prod_corr, 0) >= 0.58)
-                  AND status NOT IN ('QUICK_SIMULATED', 'QUICK_CANDIDATE', 'REJECTED', 'REJECTED_BY_USER', 'APPROVED', 'PENDING_REVIEW')
+                  AND status NOT IN ('QUICK_SIMULATED', 'QUICK_CANDIDATE', 'QUICK_PROMOTED', 'REJECTED', 'REJECTED_BY_USER', 'APPROVED', 'PENDING_REVIEW')
                 """,
                 (reg_u, dly),
             ).fetchone()[0]
@@ -175,18 +177,32 @@ def compute_next_action(
             **base_extra,
         }
 
-    # 6. QUICK_CANDIDATE >= 4 -> promote-quick
-    if quick_cnt >= 4:
-        return {
-            "stage": "PROMOTE_QUICK",
-            "blocked_by_pending_tasks": False,
-            "count": quick_cnt,
-            "recommended_command": (
-                f"python -m wqb_harness.pipelines.harness_cli promote-quick --region {reg_u} --delay {dly} "
-                f"--out workspace/waves/promote_{reg_u}.json"
-            ),
-            **base_extra,
-        }
+    # 6. QUICK_CANDIDATE >= 4 -> promote-quick (only emit when promotable batches > 0)
+    if quick_by_delay:
+        from wqb_harness.pipelines.quick_promoter import promote_quick_candidates
+
+        for cand_dly_raw, cand_cnt in quick_by_delay:
+            if int(cand_cnt or 0) < 4:
+                continue
+            cand_dly = int(cand_dly_raw if cand_dly_raw is not None else dly)
+            promote_preview = promote_quick_candidates(
+                storage, region=reg_u, delay=cand_dly, cfg=full_cfg,
+            )
+            if len(promote_preview.get("batches") or []) >= 1:
+                return {
+                    "stage": "PROMOTE_QUICK",
+                    "blocked_by_pending_tasks": False,
+                    "count": int(cand_cnt),
+                    "promote_delay": cand_dly,
+                    "promotable_batches": len(promote_preview["batches"]),
+                    "recommended_command": (
+                        f"python -m wqb_harness.pipelines.harness_cli promote-quick --region {reg_u} --delay {cand_dly} "
+                        f"--carry-path workspace/waves/promote_carry_{reg_u}_D{cand_dly}.json "
+                        f"--out workspace/waves/promote_{reg_u}_D{cand_dly}.json"
+                    ),
+                    **base_extra,
+                }
+            base_extra["unpromotable_quick_summary"] = promote_preview.get("summary")
 
     # 7. Stuck high-potential parents -> Station 2 prepare-evolve
     if stuck_cnt > 0:

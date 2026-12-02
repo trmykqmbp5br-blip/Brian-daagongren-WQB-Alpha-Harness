@@ -25,9 +25,11 @@ from wqb_harness.core.local_corr import (
     multichannel_decay_prune,
 )
 from wqb_harness.core.models import SimResult
-from wqb_harness.core.storage import StorageManager
+from wqb_harness.core.op_compressor import measure_expression_complexity
+from wqb_harness.core.storage import StorageManager, compute_alpha_md5
 from wqb_harness.pipelines.payout_common import (
     EXACT_BATCH_SIZE,
+    load_carry_expressions,
     make_batch,
     normalize_margin_bps,
     save_carry_expressions,
@@ -36,6 +38,127 @@ from wqb_harness.pipelines.payout_common import (
 )
 
 logger = logging.getLogger("wqb_harness.quick_promoter")
+
+_HARD_STRUCTURAL_FAIL_CHECKS: frozenset[str] = frozenset({
+    "CONCENTRATED_WEIGHT",
+    "UNITS",
+    "HIGH_TURNOVER",
+    "LOW_TURNOVER",
+    "LOW_SUB_UNIVERSE_SHARPE",
+    "LOW_ROBUST_UNIVERSE_SHARPE",
+})
+
+
+def _parse_checks(raw: Any) -> list[dict[str, Any]]:
+    if isinstance(raw, list):
+        return [c for c in raw if isinstance(c, dict)]
+    if isinstance(raw, str) and raw.strip():
+        try:
+            data = json.loads(raw)
+            if isinstance(data, list):
+                return [c for c in data if isinstance(c, dict)]
+        except Exception:
+            return []
+    return []
+
+
+def translate_quick_to_full_readiness(
+    *,
+    expr: str,
+    cand_delay: int,
+    sharpe: float,
+    fitness: float,
+    margin_bps: float,
+    fail_cnt: int,
+    checks_raw: Any,
+    allow_ppa: bool,
+    is_single_dataset: bool,
+    min_margin: float,
+    qcfg: dict[str, Any],
+) -> tuple[bool, str]:
+    """Translate QUICK-mode metrics & checks into FULL-verification readiness.
+
+    - Hard structural FAILs (CONCENTRATED_WEIGHT, UNITS, HIGH/LOW_TURNOVER,
+      LOW_SUB/ROBUST_UNIVERSE_SHARPE) are vetoed for BOTH RA and PPA.
+    - ``allow_ppa=True`` only grants relaxed thresholds for D1 PPA-eligible expressions
+      (``ppa_calls <= 8 and field_count <= 3``).
+    - Otherwise applies delay-aware RA translation across Quick's PPA-inflated thresholds.
+    """
+    checks = _parse_checks(checks_raw)
+    fail_checks = [
+        c for c in checks if str(c.get("result") or "").strip().upper() == "FAIL"
+    ]
+    for c in fail_checks:
+        cname = str(c.get("name") or "").strip().upper()
+        if cname in _HARD_STRUCTURAL_FAIL_CHECKS:
+            return False, "hard_structural_fail"
+
+    if allow_ppa and int(cand_delay) == 1:
+        try:
+            cm = measure_expression_complexity(expr, delay=1)
+            if cm.ppa_calls <= 8 and cm.field_count <= 3:
+                min_ppa_sh = float(qcfg.get("promote_ppa_min_sharpe", 1.25))
+                min_ppa_fit = float(qcfg.get("promote_ppa_min_fitness", 0.70))
+                min_ppa_mgn = max(5.0, float(min_margin) * 0.5)
+                if sharpe >= min_ppa_sh and fitness >= min_ppa_fit and margin_bps >= min_ppa_mgn:
+                    return True, "ppa_eligible"
+                return False, "ra_or_margin"
+        except Exception:
+            pass
+
+    base_sh = float(
+        qcfg.get("promote_d0_ra_min_sharpe", 1.80)
+        if int(cand_delay) == 0
+        else qcfg.get("promote_ra_min_sharpe", 1.50)
+    )
+    base_fit = float(
+        qcfg.get("promote_d0_ra_min_fitness", 1.30)
+        if int(cand_delay) == 0
+        else qcfg.get("promote_ra_min_fitness", 1.00)
+    )
+    if margin_bps < float(min_margin) or sharpe < base_sh or fitness < base_fit:
+        return False, "ra_or_margin"
+
+    if not checks or int(fail_cnt or 0) == 0:
+        return True, "ra_strict"
+
+    translatable = {"LOW_SHARPE", "LOW_FITNESS", "LOW_2Y_SHARPE", "IS_LADDER_SHARPE"}
+    min_2y = float(qcfg.get("promote_min_2y_sharpe", 0.70))
+    disc = float(
+        qcfg.get("promote_ra_atom_limit_discount", 0.68)
+        if is_single_dataset
+        else qcfg.get("promote_ra_multi_limit_discount", 0.85)
+    )
+
+    has_numeric_translation = False
+    for c in fail_checks:
+        cname = str(c.get("name") or "").strip().upper()
+        if cname not in translatable:
+            return False, "ra_or_margin"
+        lim = c.get("limit")
+        val = c.get("value")
+        if cname == "LOW_SHARPE":
+            if lim is not None:
+                has_numeric_translation = True
+                if sharpe < max(base_sh, float(lim) * disc):
+                    return False, "ra_or_margin"
+        elif cname == "LOW_FITNESS":
+            if lim is not None:
+                has_numeric_translation = True
+                if fitness < max(base_fit, float(lim) * 0.85):
+                    return False, "ra_or_margin"
+            else:
+                return False, "ra_or_margin"
+        elif cname in {"LOW_2Y_SHARPE", "IS_LADDER_SHARPE"}:
+            if val is not None:
+                has_numeric_translation = True
+                if float(val) < min_2y:
+                    return False, "ra_or_margin"
+
+    if fail_checks and not has_numeric_translation:
+        return False, "ra_or_margin"
+
+    return True, "ra_translated"
 
 
 def _parse_pnl(raw: str | None) -> dict[str, float]:
@@ -54,81 +177,142 @@ def promote_quick_candidates(
     storage: StorageManager,
     *,
     region: str = "DEU",
-    delay: int = 1,
+    delay: int | None = 1,
     allow_ppa: bool = False,
     max_batches: int = 20,
     carry_path: str | Path | None = None,
+    coalesce_settings: bool | None = None,
     cfg: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Select, dead-filter, multichannel-prune, deduplicate, gate-check, and pack Quick candidates."""
     full_cfg = cfg if cfg is not None else load_settings()
     reg = region.upper()
-    dly = int(delay)
+    dly_filter = None if (delay is None or int(delay) < 0) else int(delay)
     qcfg = full_cfg.get("quick_mode") or {}
     reg_cfg = get_region_config(full_cfg, reg)
 
-    min_sh = float(qcfg.get("promote_ppa_min_sharpe", 1.25) if allow_ppa else qcfg.get("promote_ra_min_sharpe", 1.50))
-    min_fit = float(qcfg.get("promote_ppa_min_fitness", 0.70) if allow_ppa else qcfg.get("promote_ra_min_fitness", 1.00))
+    query_min_sh = min(
+        float(qcfg.get("promote_ppa_min_sharpe", 1.25)),
+        float(qcfg.get("promote_ra_min_sharpe", 1.50)),
+    )
+    query_min_fit = min(
+        float(qcfg.get("promote_ppa_min_fitness", 0.70)),
+        float(qcfg.get("promote_ra_min_fitness", 1.00)),
+    )
     min_margin = float(reg_cfg.get("margin_min_bps", 15.0))
     dedup_corr = float(qcfg.get("dedup_vs_existing_corr", 0.80))
+    seen_field_corr = float((full_cfg.get("correlation") or {}).get("self_corr_strict_seen_field", 0.40))
+    std_os_corr = float((full_cfg.get("correlation") or {}).get("self_corr_max", 0.60))
+    coalesce = bool(qcfg.get("coalesce_soft_settings", True)) if coalesce_settings is None else bool(coalesce_settings)
     gate_cfg = gate_config_from_cfg(full_cfg)
 
     with storage._connect() as conn:
-        rows = conn.execute(
-            """
+        sql = """
             SELECT alpha_id, expression, dataset_id, universe, delay,
                    neutralization, decay, truncation, max_trade,
                    sharpe, fitness, margin, fail_ra_count, pnl_json,
-                   long_count, short_count
+                   long_count, short_count, checks_json
             FROM alphas_record
-            WHERE region = ? AND delay = ?
+            WHERE region = ?
+        """
+        params: list[Any] = [reg]
+        if dly_filter is not None:
+            sql += " AND delay = ?"
+            params.append(dly_filter)
+        sql += """
               AND status IN ('QUICK_CANDIDATE', 'QUICK_SIMULATED')
               AND alpha_id IS NOT NULL
               AND COALESCE(sharpe, 0) >= ?
               AND COALESCE(fitness, 0) >= ?
             ORDER BY sharpe DESC, fitness DESC
-            """,
-            (reg, dly, min_sh, min_fit),
-        ).fetchall()
+        """
+        params.extend([query_min_sh, query_min_fit])
+        rows = conn.execute(sql, params).fetchall()
 
-        existing_rows = conn.execute(
+        trial_rows = conn.execute(
+            """
+            SELECT alpha_id, delay, pnl_json
+            FROM alphas_record
+            WHERE region = ? AND fail_ra_count = 0
+              AND status NOT IN ('QUICK_SIMULATED', 'QUICK_CANDIDATE', 'QUICK_PROMOTED', 'APPROVED')
+              AND alpha_id IS NOT NULL AND pnl_json IS NOT NULL
+            """,
+            (reg,),
+        ).fetchall()
+        approved_rows = conn.execute(
             """
             SELECT alpha_id, pnl_json
             FROM alphas_record
-            WHERE region = ? AND fail_ra_count = 0
-              AND status NOT IN ('QUICK_SIMULATED', 'QUICK_CANDIDATE')
+            WHERE region = ? AND status = 'APPROVED'
               AND alpha_id IS NOT NULL AND pnl_json IS NOT NULL
             """,
             (reg,),
         ).fetchall()
         os_rows = conn.execute("SELECT alpha_id, pnl_json FROM os_alphas_pnl WHERE region = ?", (reg,)).fetchall()
+        existing_full_md5s = {
+            str(r[0])
+            for r in conn.execute(
+                "SELECT md5_hash FROM alphas_record WHERE region = ? AND status NOT IN ('QUICK_SIMULATED', 'QUICK_CANDIDATE')",
+                (reg,),
+            ).fetchall()
+        }
 
-    existing_pnls: dict[str, dict[str, float]] = {}
-    for aid, pnl_raw in list(existing_rows) + list(os_rows):
+    same_delay_trial_pnls: dict[int, dict[str, dict[str, float]]] = {}
+    for aid, r_dly_val, pnl_raw in trial_rows:
         p = _parse_pnl(pnl_raw)
         if p:
-            existing_pnls[str(aid)] = p
+            d_key = int(r_dly_val if r_dly_val is not None else 1)
+            same_delay_trial_pnls.setdefault(d_key, {})[str(aid)] = p
 
-    filtered_out = {"ra_or_margin": 0, "dead_alpha": 0, "existing_corr": 0, "multichannel_pruned": 0, "gate": 0}
+    submitted_os_pnls: dict[str, dict[str, float]] = {}
+    for aid, pnl_raw in list(approved_rows) + list(os_rows):
+        p = _parse_pnl(pnl_raw)
+        if p:
+            submitted_os_pnls[str(aid)] = p
+
+    filtered_out = {
+        "ra_or_margin": 0,
+        "hard_structural_fail": 0,
+        "dead_alpha": 0,
+        "existing_corr": 0,
+        "multichannel_pruned": 0,
+        "gate": 0,
+    }
     pre_prune: list[tuple[dict[str, Any], SimResult]] = []
 
     for row in rows:
         (
             aid, expr, ds, univ, r_dly, neut, decay, trunc, max_tr,
-            sh, fit, mgn, fail_cnt, pnl_raw, l_cnt, s_cnt,
+            sh, fit, mgn, fail_cnt, pnl_raw, l_cnt, s_cnt, checks_raw,
         ) = row
+        cand_delay = int(r_dly if r_dly is not None else (dly_filter if dly_filter is not None else 1))
         mgn_bps = normalize_margin_bps(mgn)
-        if not allow_ppa:
-            if int(fail_cnt or 0) > 0 or mgn_bps < min_margin:
-                filtered_out["ra_or_margin"] += 1
-                continue
+        ds_str = str(ds or "quick_promoted")
+        is_single_ds = not any(tok in ds_str.lower() for tok in ("+", "ortho", "fusion"))
+
+        ready_ok, ready_reason = translate_quick_to_full_readiness(
+            expr=str(expr),
+            cand_delay=cand_delay,
+            sharpe=float(sh or 0.0),
+            fitness=float(fit or 0.0),
+            margin_bps=mgn_bps,
+            fail_cnt=int(fail_cnt or 0),
+            checks_raw=checks_raw,
+            allow_ppa=allow_ppa,
+            is_single_dataset=is_single_ds,
+            min_margin=min_margin,
+            qcfg=qcfg,
+        )
+        if not ready_ok:
+            filtered_out[ready_reason] = filtered_out.get(ready_reason, 0) + 1
+            continue
 
         pnl = _parse_pnl(pnl_raw)
         s = settings_from_dict(
             {
                 "region": reg,
                 "universe": str(univ or "TOP500"),
-                "delay": int(r_dly or dly),
+                "delay": cand_delay,
                 "neutralization": str(neut or "INDUSTRY"),
                 "decay": int(decay if decay is not None else 6),
                 "truncation": float(trunc if trunc is not None else 0.03),
@@ -153,25 +337,36 @@ def promote_quick_candidates(
             filtered_out["dead_alpha"] += 1
             continue
 
-        if pnl and existing_pnls:
-            stats = compute_local_self_corr_stats(pnl, existing_pnls, pnl_is_cumulative=True)
-            if float(stats["max_corr"]) > dedup_corr:
-                filtered_out["existing_corr"] += 1
-                continue
-
         gr = check_expression(
-            str(expr), storage=storage, region=reg, delay=int(r_dly or dly),
+            str(expr), storage=storage, region=reg, delay=cand_delay,
             universe=str(univ or "TOP500"), cfg=full_cfg, gate_cfg=gate_cfg,
         )
         if not gr.ok:
             filtered_out["gate"] += 1
             continue
 
+        f_allow = storage.check_fields_allowed(gr.used_fields, region=reg, delay=cand_delay) if gr.used_fields else {}
+        if pnl:
+            trial_pool = same_delay_trial_pnls.get(cand_delay, {})
+            if trial_pool:
+                t_stats = compute_local_self_corr_stats(pnl, trial_pool, pnl_is_cumulative=True)
+                if max(abs(float(t_stats["max_corr"])), abs(float(t_stats["min_corr"]))) > dedup_corr:
+                    filtered_out["existing_corr"] += 1
+                    continue
+            if submitted_os_pnls:
+                os_limit = seen_field_corr if f_allow.get("uses_same_delay_seen_field") else std_os_corr
+                o_stats = compute_local_self_corr_stats(pnl, submitted_os_pnls, pnl_is_cumulative=True)
+                if max(abs(float(o_stats["max_corr"])), abs(float(o_stats["min_corr"]))) > os_limit:
+                    filtered_out["existing_corr"] += 1
+                    continue
+
         item = {
             "alpha_id": str(aid),
             "expression": gr.repaired_expression or str(expr),
-            "dataset_id": str(ds or "quick_promoted"),
+            "dataset_id": ds_str,
             "settings": s,
+            "sharpe": float(sh or 0.0),
+            "fitness": float(fit or 0.0),
         }
         pre_prune.append((item, sim_obj))
 
@@ -186,12 +381,50 @@ def promote_quick_candidates(
     else:
         kept = [it for it, _ in pre_prune]
 
+    # Merge any prior carry-forward leftovers
+    if carry_path:
+        seen_expr_sigs = {(it["expression"], settings_signature(it["settings"])) for it in kept}
+        for c_item in load_carry_expressions(carry_path):
+            c_expr = str(c_item.get("expression") or "").strip()
+            c_raw_set = c_item.get("settings") or {}
+            if not c_expr or not isinstance(c_raw_set, dict):
+                continue
+            c_set = settings_from_dict({**c_raw_set, "simulation_mode": "FULL", "visualization": True})
+            if str(c_set.region).upper() != reg:
+                continue
+            if dly_filter is not None and int(c_set.delay) != dly_filter:
+                continue
+            if compute_alpha_md5(c_expr, c_set) in existing_full_md5s:
+                continue
+            gr_c = check_expression(
+                c_expr, storage=storage, region=reg, delay=int(c_set.delay),
+                universe=c_set.universe, cfg=full_cfg, gate_cfg=gate_cfg,
+            )
+            if not gr_c.ok:
+                continue
+            rep_c = gr_c.repaired_expression or c_expr
+            sig_key = (rep_c, settings_signature(c_set))
+            if sig_key in seen_expr_sigs:
+                continue
+            seen_expr_sigs.add(sig_key)
+            kept.append(
+                {
+                    "alpha_id": str(c_item.get("alpha_id") or ""),
+                    "expression": rep_c,
+                    "dataset_id": str(c_item.get("dataset_id") or "quick_promoted"),
+                    "settings": c_set,
+                    "sharpe": float(c_item.get("sharpe") or 0.0),
+                    "fitness": float(c_item.get("fitness") or 0.0),
+                }
+            )
+
     by_sig: dict[str, list[dict[str, Any]]] = {}
     for item in kept:
         by_sig.setdefault(settings_signature(item["settings"]), []).append(item)
 
     batches: list[dict[str, Any]] = []
-    remainder_items: list[dict[str, Any]] = []
+    pass1_leftovers: list[dict[str, Any]] = []
+    rule_base = "promote_quick_ppa" if allow_ppa else "promote_quick_ra"
     for _ssig, items in by_sig.items():
         n_full = (len(items) // EXACT_BATCH_SIZE) * EXACT_BATCH_SIZE
         for i in range(0, n_full, EXACT_BATCH_SIZE):
@@ -203,38 +436,95 @@ def promote_quick_candidates(
                     [c["expression"] for c in chunk],
                     chunk[0]["settings"],
                     chunk[0]["dataset_id"],
-                    rule="promote_quick_ppa" if allow_ppa else "promote_quick_ra",
-                    source_alpha_ids=[c["alpha_id"] for c in chunk],
-                    parent_alpha_ids_per_item=[[c["alpha_id"]] for c in chunk],
+                    rule=rule_base,
+                    source_alpha_ids=[c["alpha_id"] for c in chunk if c.get("alpha_id")],
+                    parent_alpha_ids_per_item=[[c["alpha_id"]] if c.get("alpha_id") else [] for c in chunk],
                 )
             )
         if n_full < len(items):
-            for c in items[n_full:]:
-                remainder_items.append(
-                    {
-                        "expression": c["expression"],
-                        "dataset_id": c["dataset_id"],
-                        "settings": c["settings"].model_dump(),
-                        "rule": "promote_quick_ppa" if allow_ppa else "promote_quick_ra",
-                    }
-                )
+            pass1_leftovers.extend(items[n_full:])
         if len(batches) >= int(max_batches):
             break
 
-    if carry_path and remainder_items:
+    coalesced_batches = 0
+    final_leftovers: list[dict[str, Any]] = []
+    if coalesce and len(pass1_leftovers) >= EXACT_BATCH_SIZE and len(batches) < int(max_batches):
+        by_hard: dict[tuple[str, int, str, str, str], list[dict[str, Any]]] = {}
+        for item in pass1_leftovers:
+            s = item["settings"]
+            hkey = (s.region, int(s.delay), s.universe, s.neutralization, s.max_trade)
+            by_hard.setdefault(hkey, []).append(item)
+
+        for _hkey, group in by_hard.items():
+            if len(group) < EXACT_BATCH_SIZE or len(batches) >= int(max_batches):
+                final_leftovers.extend(group)
+                continue
+            group_sorted = sorted(
+                group,
+                key=lambda c: (-float(c.get("sharpe") or 0.0), -float(c.get("fitness") or 0.0)),
+            )
+            leader_s = group_sorted[0]["settings"]
+            aligned_s = leader_s.model_copy(update={"simulation_mode": "FULL", "visualization": True})
+            deduped_group: list[dict[str, Any]] = []
+            seen_aligned_md5: set[str] = set()
+            for item in group_sorted:
+                md5 = compute_alpha_md5(item["expression"], aligned_s)
+                if md5 in existing_full_md5s or md5 in seen_aligned_md5:
+                    continue
+                seen_aligned_md5.add(md5)
+                deduped_group.append({**item, "settings": aligned_s})
+
+            n_full = (len(deduped_group) // EXACT_BATCH_SIZE) * EXACT_BATCH_SIZE
+            for i in range(0, n_full, EXACT_BATCH_SIZE):
+                if len(batches) >= int(max_batches):
+                    final_leftovers.extend(deduped_group[i:])
+                    break
+                chunk = deduped_group[i : i + EXACT_BATCH_SIZE]
+                batches.append(
+                    make_batch(
+                        [c["expression"] for c in chunk],
+                        aligned_s,
+                        chunk[0]["dataset_id"],
+                        rule="promote_quick_ppa" if allow_ppa else "promote_quick_coalesced",
+                        source_alpha_ids=[c["alpha_id"] for c in chunk if c.get("alpha_id")],
+                        parent_alpha_ids_per_item=[[c["alpha_id"]] if c.get("alpha_id") else [] for c in chunk],
+                    )
+                )
+                coalesced_batches += 1
+            if n_full < len(deduped_group) and len(batches) < int(max_batches):
+                final_leftovers.extend(deduped_group[n_full:])
+    else:
+        final_leftovers = pass1_leftovers
+
+    remainder_items: list[dict[str, Any]] = [
+        {
+            "alpha_id": c.get("alpha_id", ""),
+            "expression": c["expression"],
+            "dataset_id": c["dataset_id"],
+            "settings": c["settings"].model_dump(),
+            "sharpe": float(c.get("sharpe") or 0.0),
+            "fitness": float(c.get("fitness") or 0.0),
+            "rule": rule_base,
+        }
+        for c in final_leftovers
+    ]
+
+    if carry_path:
         save_carry_expressions(carry_path, remainder_items)
 
     return {
         "batches": batches,
         "summary": {
             "region": reg,
-            "delay": dly,
+            "delay": dly_filter if dly_filter is not None else "ALL",
             "tier": "PPA_RELAXED" if allow_ppa else "RA_STRICT",
             "scanned": len(rows),
             "kept_candidates": len(kept),
             "batches": len(batches),
+            "coalesced_batches": coalesced_batches,
             "total_sims": len(batches) * EXACT_BATCH_SIZE,
-            "remainder_dropped": len(remainder_items),
+            "carry_saved": len(remainder_items) if carry_path else 0,
+            "remainder_dropped": 0 if carry_path else len(remainder_items),
             "filtered_out": filtered_out,
         },
     }
@@ -244,15 +534,24 @@ def promote_quick_to_file(
     storage: StorageManager,
     *,
     region: str = "DEU",
-    delay: int = 1,
+    delay: int | None = 1,
     out_path: str | Path,
     allow_ppa: bool = False,
     max_batches: int = 20,
+    carry_path: str | Path | None = None,
+    coalesce_settings: bool | None = None,
     cfg: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Promote Quick candidates and write an Exact-4 FULL verification wave JSON."""
     res = promote_quick_candidates(
-        storage, region=region, delay=delay, allow_ppa=allow_ppa, max_batches=max_batches, cfg=cfg
+        storage,
+        region=region,
+        delay=delay,
+        allow_ppa=allow_ppa,
+        max_batches=max_batches,
+        carry_path=carry_path,
+        coalesce_settings=coalesce_settings,
+        cfg=cfg,
     )
     op = Path(out_path)
     op.parent.mkdir(parents=True, exist_ok=True)

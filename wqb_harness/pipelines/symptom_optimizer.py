@@ -15,7 +15,7 @@ from wqb_harness.core.ast_corrector import (
 )
 from wqb_harness.core.config import DEFAULT_DATA_DIR, get_region_config, load_settings
 from wqb_harness.core.gates import evaluate_ra_checks
-from wqb_harness.core.kb_store import KBStore
+from wqb_harness.core.kb_store import KBStore, normalize_symptom_code
 from wqb_harness.core.local_corr import compute_local_self_corr
 from wqb_harness.core.models import SimSettings
 from wqb_harness.core.optimization_guard import check_candidate_optimization_guard
@@ -31,6 +31,7 @@ _SYMPTOM_PRIORITY: list[str] = [
     "LOW_SUB_UNIVERSE_SHARPE",
     "LOW_ROBUST_UNIVERSE_SHARPE",
     "LOW_2Y_SHARPE",
+    "IS_LADDER_SHARPE",
     "HIGH_TURNOVER",
     "CONCENTRATED_WEIGHT",
     "PROD_CORRELATION",
@@ -131,8 +132,17 @@ def diagnose_alpha_symptoms(
     detected: set[str] = set()
 
     for name in failed_names:
-        if name in supported:
-            detected.add(name)
+        norm = normalize_symptom_code(name)
+        if norm in supported:
+            detected.add(norm)
+
+    for chk in checks or []:
+        if not isinstance(chk, dict):
+            continue
+        cname = normalize_symptom_code(str(chk.get("name") or ""))
+        cres = str(chk.get("result") or "").strip().upper()
+        if cname == "PROD_CORRELATION" and cres in {"FAIL", "WARNING"} and "PROD_CORRELATION" in supported:
+            detected.add("PROD_CORRELATION")
 
     prod_corr_val = alpha_row.get("prod_corr")
     if prod_corr_val is not None and float(prod_corr_val) >= 0.65 and "PROD_CORRELATION" in supported:
@@ -158,6 +168,97 @@ def diagnose_alpha_symptoms(
         if sym not in ordered:
             ordered.append(sym)
     return ordered[:2]
+
+
+def build_failure_attribution(
+    alpha_row: dict[str, Any],
+    region_cfg: dict[str, Any],
+    probe_profiles: dict[str, dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Build attribution-first diagnostic summary (failed checks, yearly stability, field probes)."""
+    raw_checks = alpha_row.get("checks_json")
+    checks: list[dict[str, Any]] = []
+    if isinstance(raw_checks, str) and raw_checks.strip():
+        try:
+            checks = json.loads(raw_checks) or []
+        except Exception:
+            checks = []
+    elif isinstance(raw_checks, list):
+        checks = raw_checks
+
+    failed_checks: list[dict[str, Any]] = []
+    for c in checks:
+        if not isinstance(c, dict):
+            continue
+        res = str(c.get("result") or "").strip().upper()
+        if res not in {"FAIL", "WARNING"}:
+            continue
+        val = c.get("value")
+        lim = c.get("limit")
+        gap: float | None = None
+        if isinstance(val, (int, float)) and isinstance(lim, (int, float)):
+            gap = round(float(val) - float(lim), 4)
+        failed_checks.append(
+            {
+                "name": str(c.get("name") or "").upper(),
+                "result": res,
+                "value": val,
+                "limit": lim,
+                "gap": gap,
+            }
+        )
+
+    raw_yearly = alpha_row.get("yearly_stats_json")
+    yearly: list[dict[str, Any]] = []
+    if isinstance(raw_yearly, str) and raw_yearly.strip():
+        try:
+            yearly = json.loads(raw_yearly) or []
+        except Exception:
+            yearly = []
+    elif isinstance(raw_yearly, list):
+        yearly = raw_yearly
+
+    sharpes_by_year: list[float] = []
+    for y in yearly:
+        if isinstance(y, dict) and y.get("sharpe") is not None:
+            try:
+                sharpes_by_year.append(float(y["sharpe"]))
+            except (TypeError, ValueError):
+                pass
+
+    yearly_summary = {
+        "years_count": len(sharpes_by_year),
+        "negative_sharpe_years": sum(1 for s in sharpes_by_year if s < 0.0),
+        "recent_2y_sharpe": round(sum(sharpes_by_year[-2:]) / len(sharpes_by_year[-2:]), 3) if sharpes_by_year[-2:] else None,
+        "early_sharpe": round(sum(sharpes_by_year[:-2]) / len(sharpes_by_year[:-2]), 3) if sharpes_by_year[:-2] else None,
+    }
+
+    field_diagnostics: list[dict[str, Any]] = []
+    if probe_profiles:
+        expr_str = str(alpha_row.get("canonical_expression") or alpha_row.get("expression") or "")
+        try:
+            from wqb_harness.core.ast_corrector import extract_identifiers
+            _, used_fields = extract_identifiers(expr_str)
+        except Exception:
+            used_fields = set()
+        for fid in sorted(used_fields):
+            prof = probe_profiles.get(fid)
+            if prof:
+                field_diagnostics.append(
+                    {
+                        "field_id": fid,
+                        "coverage": prof.get("coverage"),
+                        "update_frequency": prof.get("update_frequency"),
+                        "has_outliers": bool(prof.get("has_outliers", False)),
+                    }
+                )
+
+    return {
+        "failed_or_warning_checks": failed_checks,
+        "yearly_summary": yearly_summary,
+        "margin_min_bps": float(region_cfg.get("margin_min_bps", 10.0)),
+        "field_diagnostics": field_diagnostics,
+    }
 
 
 class SymptomOptimizerPipeline:
@@ -414,6 +515,12 @@ class SymptomOptimizerPipeline:
         allowed_pids = [p.prescription_id for p in prescriptions]
         blocked_sigs = [b.tactic_signature for b in kb_res.blockers]
         parent_expr_str = str(parent_row.get("canonical_expression") or parent_row["expression"])
+        probe_map = {
+            str(p["field_id"]): dict(p)
+            for p in self.storage.get_field_probe_profiles(region=reg_upper, dataset_id=dataset_id)
+            if p.get("field_id")
+        }
+        attribution = build_failure_attribution(parent_row, region_cfg, probe_map)
 
         env = self.exchange.create_envelope(
             task_type="symptom_optimization",
@@ -469,6 +576,7 @@ class SymptomOptimizerPipeline:
                     "fail_ra_count": int(parent_row.get("fail_ra_count", 0)),
                     "diagnosed_symptoms": symptoms or [primary_symptom],
                 },
+                "failure_attribution": attribution,
                 "prescriptions": [p.model_dump() for p in prescriptions],
                 "blockers": [b.model_dump() for b in kb_res.blockers],
                 "companion_fields_for_slot4": companion_fields,

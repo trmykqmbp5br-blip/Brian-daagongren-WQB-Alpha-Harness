@@ -65,13 +65,51 @@ def get_alpha_yearly_stats(http: BrainHttp, alpha_id: str, *, max_wait_s: float 
     return []
 
 
-def get_prod_corr(http: BrainHttp, alpha_id: str, *, max_wait_s: float = 1800) -> dict[str, Any]:
-    resp = http.poll(
-        API + "/alphas/" + alpha_id + "/correlations/prod",
-        max_wait_s=max_wait_s,
-        done=lambda r: bool((r.text or "").strip()),
-    )
-    return resp.json() if (resp.text or "").strip() else {}
+def get_prod_corr(
+    http: BrainHttp,
+    alpha_id: str,
+    *,
+    max_wait_s: float = 120.0,
+    max_retries: int = 5,
+    retry_delay_s: float = 20.0,
+) -> Any:
+    """Fetch production correlation with transient-empty retries (matching platform_functions 5x20s)."""
+    import time
+
+    elapsed = 0.0
+    last_payload: Any = {}
+    sleep_fn = getattr(http, "_sleep", None) or time.sleep
+
+    for attempt in range(max(1, int(max_retries))):
+        remaining = max(1.0, float(max_wait_s) - elapsed)
+        resp = http.poll(
+            API + "/alphas/" + alpha_id + "/correlations/prod",
+            max_wait_s=remaining,
+            done=lambda r: bool((r.text or "").strip()) and float((getattr(r, "headers", None) or {}).get("Retry-After", 0) or 0) <= 0,
+        )
+        raw_text = (getattr(resp, "text", "") or "").strip()
+        status_code = int(getattr(resp, "status_code", 200) or 200)
+        payload: Any = resp.json() if raw_text else {}
+        last_payload = payload
+
+        is_transient_empty = False
+        if not raw_text or status_code == 202:
+            is_transient_empty = True
+        elif isinstance(payload, dict):
+            schema = payload.get("schema") if isinstance(payload.get("schema"), dict) else {}
+            records = payload.get("records")
+            if payload.get("max") is None and schema.get("max") is None and not records:
+                is_transient_empty = True
+
+        if not is_transient_empty:
+            return payload
+        if attempt + 1 >= int(max_retries) or elapsed >= float(max_wait_s):
+            break
+        wait_s = min(float(retry_delay_s), max(0.0, float(max_wait_s) - elapsed))
+        if wait_s > 0:
+            sleep_fn(wait_s)
+            elapsed += wait_s
+    return last_payload
 
 
 def set_alpha_properties(

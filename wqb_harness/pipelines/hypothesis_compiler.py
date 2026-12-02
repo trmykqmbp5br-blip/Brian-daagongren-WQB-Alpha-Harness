@@ -107,7 +107,7 @@ def validate_fields(
         all_fields.append(str(spec["crowding_field"]))
 
     # 90-day ban check via StorageManager (returns dict with allowed/banned_fields)
-    ban_res = storage.check_fields_allowed(all_fields, region)
+    ban_res = storage.check_fields_allowed(all_fields, region, delay=delay)
     if not ban_res.get("allowed", True) or ban_res.get("banned_fields"):
         raise SpecValidationError(
             f"Field(s) blocked by 90-day submitted_field_usage ban: {sorted(ban_res.get('banned_fields') or [])}"
@@ -539,7 +539,7 @@ def prepare_hypothesis_task(
             f"No complete cached fields for {reg_u}/D{dly}/{univ_u}/{dataset_id}. Run sync-fields first."
         )
 
-    ban_res = storage.check_fields_allowed([str(f["id"]) for f in fields if f.get("id")], reg_u)
+    ban_res = storage.check_fields_allowed([str(f["id"]) for f in fields if f.get("id")], reg_u, delay=dly)
     banned_set = set(ban_res.get("banned_fields") or [])
     eligible_fields = [f for f in fields if str(f.get("id") or "") not in banned_set][: int(field_limit)]
 

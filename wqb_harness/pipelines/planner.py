@@ -87,7 +87,13 @@ class Planner:
                 ) is not None:
                     self._set_daemon_state("last_kb_sync", now_utc.isoformat())
         if self._recent("last_distill", "distill_interval_h", 24):
-            if self.scheduler.enqueue("distill", {"region": "USA"}, pool="llm", priority=20, dedup_key="distill:" + datetime.now().strftime("%Y-%m-%d")) is not None:
+            undist_now = self.scheduler.storage.fetch_undistilled_breakthroughs()
+            if undist_now:
+                d_reg = str(undist_now[0]["region"]).upper()
+            else:
+                cand_targets = list(self.cfg.get("radar", {}).get("candidate_targets", []) or [])
+                d_reg = str(cand_targets[0]).split("/")[0].upper() if cand_targets else "DEU"
+            if self.scheduler.enqueue("distill", {"region": d_reg}, pool="llm", priority=20, dedup_key=f"distill:{d_reg}:" + datetime.now().strftime("%Y-%m-%d")) is not None:
                 self._set_daemon_state("last_distill", datetime.now(timezone.utc).isoformat())
         if self._recent("last_radar", "radar_interval_h", 6):
             if self.scheduler.enqueue("radar", {}, pool="misc", priority=40, dedup_key="radar") is not None:

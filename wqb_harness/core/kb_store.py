@@ -52,6 +52,34 @@ _PLAYBOOK_HEADER_RE = re.compile(r"^###\s+\[([^\]]+)\]\s+([A-Z0-9_]+)\s*\|\s*(.+
 _BLOCKER_HEADER_RE = re.compile(r"^###\s+\[([^\]]+)\]\s+([^/]+?)\s*/\s*([A-Z0-9_]+)\s*\|\s*(.+?)\s*$")
 _KV_RE = re.compile(r"^-\s+\*\*([^*]+)\*\*:\s*(.*)$")
 
+CANONICAL_SYMPTOM_MAP: dict[str, str] = {
+    "HIGH_PROD_CORR": "PROD_CORRELATION",
+    "PROD_CORR": "PROD_CORRELATION",
+    "PC_HIGH": "PROD_CORRELATION",
+    "PROD_CORRELATION": "PROD_CORRELATION",
+    "HIGH_SELF_CORR": "SELF_CORRELATION",
+    "SELF_CORR": "SELF_CORRELATION",
+    "SELF_CORRELATION": "SELF_CORRELATION",
+    "IS_LADDER_SHARPE": "IS_LADDER_SHARPE",
+    "LOW_IS_LADDER_SHARPE": "IS_LADDER_SHARPE",
+    "SUB_UNIVERSE_SHARPE": "LOW_SUB_UNIVERSE_SHARPE",
+    "ROBUST_UNIVERSE_SHARPE": "LOW_ROBUST_UNIVERSE_SHARPE",
+    "WEIGHT_CONCENTRATION": "CONCENTRATED_WEIGHT",
+}
+
+SYMPTOM_COMPAT_ALIASES: dict[str, tuple[str, ...]] = {
+    "PROD_CORRELATION": ("PROD_CORRELATION", "HIGH_PROD_CORR"),
+    "SELF_CORRELATION": ("SELF_CORRELATION", "HIGH_SELF_CORR"),
+    "IS_LADDER_SHARPE": ("IS_LADDER_SHARPE", "LOW_2Y_SHARPE"),
+    "LOW_2Y_SHARPE": ("LOW_2Y_SHARPE", "IS_LADDER_SHARPE"),
+}
+
+
+def normalize_symptom_code(symptom: str) -> str:
+    """Normalize symptom aliases (e.g., HIGH_PROD_CORR -> PROD_CORRELATION)."""
+    raw = str(symptom or "").strip().upper()
+    return CANONICAL_SYMPTOM_MAP.get(raw, raw)
+
 
 class PlaybookEntry(BaseModel):
     """Structured prescription from Layer 1 Markdown playbook or Layer 2 FTS5 community hit."""
@@ -376,10 +404,10 @@ class KBStore:
             return []
         rules = parse_blocker_markdown(path.read_text(encoding="utf-8"))
         out: list[BlockerRule] = []
-        sym_upper = symptom.upper() if symptom else None
+        sym_upper = normalize_symptom_code(symptom) if symptom else None
         cat_lower = category.strip().lower() if category else None
         for r in rules:
-            if sym_upper and r.symptom.upper() != sym_upper:
+            if sym_upper and normalize_symptom_code(r.symptom) != sym_upper:
                 continue
             if cat_lower and cat_lower not in {"all", "general"}:
                 if r.category.strip().lower() not in {cat_lower, "all", "general", ""}:
@@ -723,7 +751,8 @@ class KBStore:
         max_total = int(kb_cfg.get("max_total_prescriptions_in_task", 5))
 
         reg_upper = region.upper()
-        sym_upper = symptom.upper()
+        sym_upper = normalize_symptom_code(symptom)
+        accepted_syms = SYMPTOM_COMPAT_ALIASES.get(sym_upper, (sym_upper,))
         cat_clean = (category or "general").strip()
 
         candidate_files: list[Path] = []
@@ -739,19 +768,27 @@ class KBStore:
                 candidate_files.append(p)
 
         layer1_matches: list[PlaybookEntry] = []
+        secondary_matches: list[PlaybookEntry] = []
         seen_ids: set[str] = set()
         for fpath in candidate_files:
             for entry in self.load_playbook_file(fpath):
-                if entry.symptom.upper() != sym_upper:
+                entry_sym = normalize_symptom_code(entry.symptom)
+                if entry_sym != sym_upper and entry.symptom.upper() not in accepted_syms:
                     continue
                 if entry.prescription_id in seen_ids:
                     continue
                 seen_ids.add(entry.prescription_id)
-                layer1_matches.append(entry)
+                if entry_sym == sym_upper:
+                    layer1_matches.append(entry)
+                else:
+                    secondary_matches.append(entry)
                 if len(layer1_matches) >= l1_max:
                     break
             if len(layer1_matches) >= l1_max:
                 break
+
+        if len(layer1_matches) < l1_max and secondary_matches:
+            layer1_matches.extend(secondary_matches[: l1_max - len(layer1_matches)])
 
         if not layer1_matches and sym_upper == "PROD_CORRELATION":
             layer1_matches.extend([
@@ -778,6 +815,35 @@ class KBStore:
                     operator_pattern="trade_when(abs(ts_zscore({x}, 63)) > 0.4, quantile({x}, driver='cauchy'), nan)",
                     evidence="通过改变有效持仓股票集合与尾部压缩分布，显著压低与平台生产库的重叠度",
                     boundary="若换手偏低需调低门控阈值至 0.25，避免样本覆写不足",
+                    source="layer1",
+                    score=1.0,
+                ),
+            ])
+        elif not layer1_matches and sym_upper == "IS_LADDER_SHARPE":
+            layer1_matches.extend([
+                PlaybookEntry(
+                    prescription_id="DT-WQR-015",
+                    symptom="IS_LADDER_SHARPE",
+                    title="单库ATOM提纯与滚动高斯分位抗阶梯衰减",
+                    region="GLOBAL",
+                    category="ALL",
+                    tactic_signature="wqr_isladder_atom_ts_quantile_126",
+                    operator_pattern="ts_quantile({x}, 126, driver=\"gaussian\")",
+                    evidence="消除跨年度量纲漂移并保持单数据集ATOM身份以享受IS Ladder宽免",
+                    boundary="保持单数据集；需至少半年连续历史数据支撑滚动分位",
+                    source="layer1",
+                    score=1.0,
+                ),
+                PlaybookEntry(
+                    prescription_id="DT-WQR-016",
+                    symptom="IS_LADDER_SHARPE",
+                    title="子行业内衰减平滑稳定近2年阶梯收益",
+                    region="GLOBAL",
+                    category="ALL",
+                    tactic_signature="wqr_isladder_group_rank_decay",
+                    operator_pattern="group_rank(ts_decay_linear(ts_rank({x}, 63), 10), subindustry)",
+                    evidence="通过63日时序排位叠加10日线性衰减与子行业截面归一化抑制近2年回撤",
+                    boundary="若settings.neutralization已为SUBINDUSTRY可改用industry",
                     source="layer1",
                     score=1.0,
                 ),

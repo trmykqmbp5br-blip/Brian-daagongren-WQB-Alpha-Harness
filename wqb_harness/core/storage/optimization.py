@@ -64,7 +64,8 @@ class OptimizationMixin:
         if unaudited_only:
             sql += (
                 " AND status NOT IN ('BLUE', 'SUBMITTED', 'APPROVED', 'REJECTED', "
-                "'REJECTED_BY_USER', 'ERROR', 'PENDING_REVIEW', 'QUICK_SIMULATED', 'QUICK_CANDIDATE') "
+                "'REJECTED_BY_USER', 'ERROR', 'PENDING_REVIEW', 'QUICK_SIMULATED', 'QUICK_CANDIDATE', 'QUICK_PROMOTED') "
+                "AND (long_count IS NULL OR COALESCE(long_count, 0) + COALESCE(short_count, 0) >= 50) "
                 "AND review_json IS NULL"
             )
         sql += " ORDER BY COALESCE(sharpe, -999999.0) DESC, id ASC"
@@ -127,6 +128,8 @@ class OptimizationMixin:
         with self._connect() as conn:
             top_rows = conn.execute(
                 "SELECT * FROM alphas_record WHERE region = ? AND sharpe IS NOT NULL "
+                "AND status NOT IN ('REJECTED', 'ERROR', 'QUICK_PROMOTED') "
+                "AND (long_count IS NULL OR COALESCE(long_count, 0) + COALESCE(short_count, 0) >= 50) "
                 "ORDER BY sharpe DESC LIMIT ?",
                 (region.upper(), int(top_k)),
             ).fetchall()
@@ -136,12 +139,16 @@ class OptimizationMixin:
                 placeholders = ",".join("?" for _ in top_ids)
                 rand_rows = conn.execute(
                     f"SELECT * FROM alphas_record WHERE region = ? AND sharpe IS NOT NULL "
+                    f"AND status NOT IN ('REJECTED', 'ERROR', 'QUICK_PROMOTED') "
+                    f"AND (long_count IS NULL OR COALESCE(long_count, 0) + COALESCE(short_count, 0) >= 50) "
                     f"AND id NOT IN ({placeholders}) ORDER BY RANDOM() LIMIT ?",
                     [region.upper(), *top_ids, int(random_k)],
                 ).fetchall()
             else:
                 rand_rows = conn.execute(
                     "SELECT * FROM alphas_record WHERE region = ? AND sharpe IS NOT NULL "
+                    "AND status NOT IN ('REJECTED', 'ERROR', 'QUICK_PROMOTED') "
+                    "AND (long_count IS NULL OR COALESCE(long_count, 0) + COALESCE(short_count, 0) >= 50) "
                     "ORDER BY RANDOM() LIMIT ?",
                     (region.upper(), int(random_k)),
                 ).fetchall()

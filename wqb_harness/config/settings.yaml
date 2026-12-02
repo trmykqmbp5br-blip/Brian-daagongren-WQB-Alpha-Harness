@@ -31,8 +31,16 @@ simulation:
 quick_mode:                            # Quick Mode（无限额度初筛 -> promote-quick -> Full 正式验证）
   candidate_min_sharpe: 1.25           # QUICK_CANDIDATE 标记门槛（宽松，兼容后续 RA 或 PPA 晋级）
   candidate_min_fitness: 0.70
+  candidate_d0_min_sharpe: 1.65        # D0 QUICK_CANDIDATE 门槛
+  candidate_d0_min_fitness: 1.00
   promote_ra_min_sharpe: 1.50          # promote-quick 默认 RA 严格档
   promote_ra_min_fitness: 1.00
+  promote_d0_ra_min_sharpe: 1.80       # D0 RA 门槛
+  promote_d0_ra_min_fitness: 1.30
+  promote_ra_atom_limit_discount: 0.68 # Quick PPA 主题高门槛 -> FULL ATOM 门槛折算系数
+  promote_ra_multi_limit_discount: 0.85
+  promote_min_2y_sharpe: 0.70          # 拒绝近2年严重塌缩候选
+  coalesce_soft_settings: true         # 软设置(decay/truncation)余数归并凑满 Exact-4
   promote_ppa_min_sharpe: 1.25         # promote-quick --allow-ppa 宽松档（不卡 Quick RA FAIL）
   promote_ppa_min_fitness: 0.70
   dedup_vs_existing_corr: 0.80         # 与已有 FULL/OS 因子日增量 SelfCorr 超过此值则跳过晋级
@@ -127,6 +135,7 @@ correlation:
 
 anti_overfit_and_dedup:
   submitted_field_ban_days: 90         # 滚动 90 天内已提交字段全角色硬禁
+  max_fields_for_direct_ban: 4         # 超过 4 字段的多库融合不整组硬封禁，改为按字段数稀释+降为 seen_fields
   max_duplicates_per_batch: 2          # 单批命中历史 MD5 超过此值直接截断并抛错
   max_variants_per_family: 48          # T15 单家族最大变体数
   rank_sign_min_sharpe_ratio: 0.50     # rank(alpha) 和 sign(alpha) 的 Sharpe 不得低于原值的 50%
@@ -161,6 +170,7 @@ ra_strict_check_names:
   - "LOW_SUB_UNIVERSE_SHARPE"
   - "LOW_ROBUST_UNIVERSE_SHARPE"
   - "LOW_2Y_SHARPE"
+  - "IS_LADDER_SHARPE"
   - "LOW_GLB_AMER_SHARPE"
   - "LOW_GLB_EMEA_SHARPE"
   - "LOW_GLB_APAC_SHARPE"
@@ -298,12 +308,14 @@ symptom_optimizer:
   parent_rank_by: "portfolio_score"         # T06: portfolio_score | sharpe（旧行为）
   min_parent_sharpe: 0.80              # 触发查库优化的母本最低 Sharpe
   max_rounds_per_parent: 2             # 单母本最多允许查库优化 2 轮，防陷入局部过拟合
+  evolve_max_rounds_per_parent: 1      # Station 2 默认每父限 1 轮（仅当通过 DeltaGate 时才允许第 2 轮）
   convergent_slots: 3                  # Exact-4 中 3 个槽位严格按知识库处方收敛修改
   exploration_slots: 1                 # Exact-4 中 1 个槽位用于受控探索
   supported_symptoms:
     - "LOW_SUB_UNIVERSE_SHARPE"
     - "LOW_ROBUST_UNIVERSE_SHARPE"
     - "LOW_2Y_SHARPE"
+    - "IS_LADDER_SHARPE"
     - "HIGH_TURNOVER"
     - "LOW_MARGIN"
     - "CONCENTRATED_WEIGHT"

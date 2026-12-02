@@ -872,6 +872,7 @@ class WQBAdapter:
                         field_ids=sorted(fields),
                         alpha_id=alpha_id,
                         submitted_at=submitted_at,
+                        delay=delay,
                     )
                 synced_count += 1
 

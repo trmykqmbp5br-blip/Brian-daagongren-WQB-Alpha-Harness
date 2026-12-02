@@ -210,7 +210,7 @@ def check_expression(
                     bare = _find_bare_vector_fields(repaired_for_fields, vector_fields)
                     if bare:
                         errors.append("bare VECTOR field(s) must be wrapped in vec_*(): " + ", ".join(sorted(bare)))
-            allowed = storage.check_fields_allowed(used_fields, region=region)
+            allowed = storage.check_fields_allowed(used_fields, region=region, delay=delay)
             if not allowed.get("allowed", True):
                 errors.append("; ".join(allowed.get("reasons") or ["90-day field ban"]))
         except Exception as exc:  # pragma: no cover - defensive

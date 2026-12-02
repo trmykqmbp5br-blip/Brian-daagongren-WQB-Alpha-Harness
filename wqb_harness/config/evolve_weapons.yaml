@@ -12,42 +12,42 @@ default:
   weapons:
     - id: decrowd_gaussian
       tactic_signature: "quantile(multiply(CORE,1-k*rank(ts_backfill(crowd,63))),gaussian)"
-      symptoms: [SELF_CORRELATION, CONCENTRATED_WEIGHT, LOW_SUB_UNIVERSE_SHARPE, LOW_ROBUST_UNIVERSE_SHARPE]
+      symptoms: [PROD_CORRELATION, SELF_CORRELATION, CONCENTRATED_WEIGHT, LOW_SUB_UNIVERSE_SHARPE, LOW_ROBUST_UNIVERSE_SHARPE]
       template: "quantile(multiply({core}, subtract(1.0, multiply({k}, {crowd}))), driver='gaussian')"
       ks: ["0.7", "0.85", "1.0"]
       decays: [6]
       exploration: false
     - id: gaussian_pc
       tactic_signature: "quantile(CORE,driver=gaussian)"
-      symptoms: [SELF_CORRELATION, LOW_SUB_UNIVERSE_SHARPE, LOW_ROBUST_UNIVERSE_SHARPE]
+      symptoms: [PROD_CORRELATION, SELF_CORRELATION, LOW_SUB_UNIVERSE_SHARPE, LOW_ROBUST_UNIVERSE_SHARPE, IS_LADDER_SHARPE]
       template: "quantile({core}, driver='gaussian')"
       ks: [""]
       decays: [6]
       exploration: false
     - id: cauchy_pc
       tactic_signature: "quantile(CORE,driver=cauchy)"
-      symptoms: [SELF_CORRELATION, CONCENTRATED_WEIGHT, LOW_SUB_UNIVERSE_SHARPE]
+      symptoms: [PROD_CORRELATION, SELF_CORRELATION, CONCENTRATED_WEIGHT, LOW_SUB_UNIVERSE_SHARPE]
       template: "quantile({core}, driver='cauchy')"
       ks: [""]
       decays: [6]
       exploration: false
     - id: uniform_pc
       tactic_signature: "quantile(CORE,driver=uniform)"
-      symptoms: [SELF_CORRELATION, CONCENTRATED_WEIGHT, LOW_ROBUST_UNIVERSE_SHARPE]
+      symptoms: [PROD_CORRELATION, SELF_CORRELATION, CONCENTRATED_WEIGHT, LOW_ROBUST_UNIVERSE_SHARPE]
       template: "quantile({core}, driver='uniform')"
       ks: [""]
       decays: [6]
       exploration: false
     - id: winsorize_clean
       tactic_signature: "winsorize(CORE,std=3)"
-      symptoms: [SELF_CORRELATION, CONCENTRATED_WEIGHT, LOW_SUB_UNIVERSE_SHARPE, LOW_ROBUST_UNIVERSE_SHARPE]
+      symptoms: [PROD_CORRELATION, SELF_CORRELATION, CONCENTRATED_WEIGHT, LOW_SUB_UNIVERSE_SHARPE, LOW_ROBUST_UNIVERSE_SHARPE]
       template: "winsorize({core}, std=3)"
       ks: [""]
       decays: [6]
       exploration: false
     - id: sparse_gate
       tactic_signature: "trade_when(rank(crowd)<0.8,CORE,nan)"
-      symptoms: [SELF_CORRELATION, CONCENTRATED_WEIGHT]
+      symptoms: [PROD_CORRELATION, SELF_CORRELATION, CONCENTRATED_WEIGHT]
       template: "trade_when(less({crowd}, 0.80), {core}, nan)"
       ks: [""]
       decays: [6]
@@ -61,7 +61,7 @@ default:
       exploration: false
     - id: weak_sharpe_decay
       tactic_signature: "decay(CORE,3)"
-      symptoms: [WEAK_SHARPE_WITH_POTENTIAL, LOW_2Y_SHARPE]
+      symptoms: [WEAK_SHARPE_WITH_POTENTIAL, LOW_2Y_SHARPE, IS_LADDER_SHARPE]
       template: "{core}"
       ks: [""]
       decays: [3, 10]

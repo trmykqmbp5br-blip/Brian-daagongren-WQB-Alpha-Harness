@@ -385,10 +385,12 @@ def _build_parser(default_max_sims: int) -> argparse.ArgumentParser:
 
     p_pq = sub.add_parser("promote-quick", parents=[common], help="Promote QUICK_CANDIDATE alphas into FULL Exact-4 verification wave")
     p_pq.add_argument("--region", default="DEU")
-    p_pq.add_argument("--delay", type=int, default=1)
+    p_pq.add_argument("--delay", type=int, default=1, help="Target delay (0, 1, or -1 for all delays in region)")
     p_pq.add_argument("--out", required=True)
     p_pq.add_argument("--max-batches", type=int, default=20)
-    p_pq.add_argument("--allow-ppa", action="store_true", help="Relaxed Sharpe>=1.25 / Fitness>=0.70 (ignores Quick RA FAIL for PowerPool)")
+    p_pq.add_argument("--carry-path", default=None, help="Optional carry-forward JSON for <4 remainders")
+    p_pq.add_argument("--no-coalesce-settings", action="store_true", help="Disable soft (decay/truncation) coalescing")
+    p_pq.add_argument("--allow-ppa", action="store_true", help="Relaxed Sharpe>=1.25 / Fitness>=0.70 (D1 PPA-eligible only)")
 
     p_rp = sub.add_parser("rank-payout", parents=[common], help="Rank VF/PC/OS payout & select orthogonal portfolio")
     p_rp.add_argument("--region", default="DEU")
@@ -934,10 +936,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command == "promote-quick":
             from wqb_harness.pipelines.quick_promoter import promote_quick_to_file
             st = StorageManager(db_path=_resolve_db_path(args), config=cfg)
+            dly_arg = None if int(args.delay) < 0 else int(args.delay)
             result = promote_quick_to_file(
-                st, region=args.region, delay=int(args.delay), out_path=args.out,
+                st,
+                region=args.region,
+                delay=dly_arg,
+                out_path=args.out,
                 allow_ppa=bool(getattr(args, "allow_ppa", False)),
-                max_batches=int(args.max_batches), cfg=cfg,
+                max_batches=int(args.max_batches),
+                carry_path=getattr(args, "carry_path", None),
+                coalesce_settings=(False if getattr(args, "no_coalesce_settings", False) else None),
+                cfg=cfg,
             )
             print(json.dumps(result["summary"], ensure_ascii=False, indent=2))
             return 0

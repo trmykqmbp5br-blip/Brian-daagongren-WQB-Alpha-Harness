@@ -36,23 +36,25 @@ Or `prepare-seeds` -> `ingest-seeds` -> `compile-seeds` -> `run-wave`.
 ```
 > **Lesson 61**: D1 `PURE_ATOM` / `PYRAMID_RA` requires `ops > 8 or fields > 3`; `PPA` requires `delay=1, ppa_calls <= 8, fields <= 3`.
 
-## Step 5 — Cognitive Station 2: KB + ProdCorr Evolution -> DeltaGate
+## Step 5 — Cognitive Station 2: Attribution-First KB + ProdCorr Evolution -> DeltaGate
 ```powershell
 & "d:\Brian 打工人\.venv\Scripts\python.exe" -m wqb_harness.pipelines.harness_cli prepare-evolve --region DEU --delay 1
-# Solve evolve_task_*.json (3 convergent citing prescription_id + 1 exploration, obey blockers) -> ingest-evolve --out wave_evolve.json
+# Inspect failure_attribution -> solve evolve_task_*.json (3 convergent citing prescription_id + 1 exploration, 1 round/parent cap, Stage-A structural guard) -> ingest-evolve --out wave_evolve.json
 & "d:\Brian 打工人\.venv\Scripts\python.exe" -m wqb_harness.pipelines.harness_cli run-wave --wave wave_evolve.json
 ```
 
 ## Step 6 — Promote FULL (`PROMISING`) & Cognitive Station 3 (`FinalAuditor` -> `PENDING_REVIEW`)
 ```powershell
-& "d:\Brian 打工人\.venv\Scripts\python.exe" -m wqb_harness.pipelines.harness_cli promote-quick --region DEU --delay 1 --out wave_full.json
+& "d:\Brian 打工人\.venv\Scripts\python.exe" -m wqb_harness.pipelines.harness_cli promote-quick --region DEU --delay -1 --carry-path workspace/waves/promote_carry.json --out wave_full.json
 & "d:\Brian 打工人\.venv\Scripts\python.exe" -m wqb_harness.pipelines.harness_cli run-wave --wave wave_full.json
 & "d:\Brian 打工人\.venv\Scripts\python.exe" -m wqb_harness.pipelines.harness_cli prepare-audit --region DEU --dataset <DATASET>
 # Solve audit_task_*.json (two-sided debate + 3-part platform_description) -> ingest-audit
 ```
+> Supports `--delay -1` (all delays, including D0), RA check-aware translation, soft-setting coalescing, and `--carry-path` leftovers; consumed QUICK sources transition to `QUICK_PROMOTED`.
 
 ## Step 7 — Cognitive Station 4 (`DeltaDistiller`), Rank & Authorized Submit
 ```powershell
+# Mandatory whenever next-action / handoff shows undistilled_breakthroughs_count > 0:
 & "d:\Brian 打工人\.venv\Scripts\python.exe" -m wqb_harness.pipelines.harness_cli prepare-distill --region DEU
 # Solve distill_task_*.json -> ingest-distill
 & "d:\Brian 打工人\.venv\Scripts\python.exe" -m wqb_harness.pipelines.harness_cli rank-payout --region DEU --require-audited --top-n 8

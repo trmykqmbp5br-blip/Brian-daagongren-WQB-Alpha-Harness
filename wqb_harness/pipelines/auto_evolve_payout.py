@@ -24,8 +24,12 @@ from wqb_harness.core.expression_gate import (
     check_expression,
     gate_config_from_cfg,
 )
+from wqb_harness.core.gates import is_dead_or_invalid_alpha
+from wqb_harness.core.kb_store import normalize_symptom_code
 from wqb_harness.core.local_corr import compute_local_self_corr_stats
+from wqb_harness.core.models import SimResult
 from wqb_harness.core.op_compressor import compress_expression
+from wqb_harness.core.optimization_guard import check_candidate_optimization_guard
 from wqb_harness.core.storage import StorageManager, compute_alpha_md5
 from wqb_harness.pipelines.payout_common import (
     EXACT_BATCH_SIZE,
@@ -56,15 +60,15 @@ def _diagnose_symptoms(row: dict[str, Any]) -> list[str]:
         try:
             for chk in json.loads(checks_raw) or []:
                 if isinstance(chk, dict) and str(chk.get("result", "")).upper() in {"FAIL", "WARNING"}:
-                    name = str(chk.get("name", "")).upper()
+                    name = normalize_symptom_code(str(chk.get("name", "")))
                     if name and name not in symptoms:
                         symptoms.append(name)
         except Exception:
             pass
     pc = row.get("prod_corr")
-    if pc is None or float(pc) >= 0.58:
-        if "SELF_CORRELATION" not in symptoms:
-            symptoms.append("SELF_CORRELATION")
+    if pc is not None and float(pc) >= 0.58:
+        if "PROD_CORRELATION" not in symptoms:
+            symptoms.append("PROD_CORRELATION")
     tvr = float(row.get("turnover") or 0.0)
     if tvr > 0.15 and "HIGH_TURNOVER" not in symptoms:
         symptoms.append("HIGH_TURNOVER")
@@ -119,6 +123,8 @@ def rule_a_reverse(
             WHERE region = ? AND delay = ?
               AND sharpe <= -1.20 AND fitness <= -0.50
               AND alpha_id IS NOT NULL
+              AND status NOT IN ('REJECTED', 'ERROR', 'QUICK_PROMOTED')
+              AND (long_count IS NULL OR COALESCE(long_count, 0) + COALESCE(short_count, 0) >= 50)
               AND expression NOT LIKE 'reverse(%'
             ORDER BY sharpe ASC
             LIMIT 40
@@ -209,6 +215,8 @@ def rule_b_ortho_pairs(
             FROM alphas_record
             WHERE region = ? AND delay = ? AND sharpe >= 0.90
               AND alpha_id IS NOT NULL
+              AND status NOT IN ('REJECTED', 'ERROR', 'QUICK_PROMOTED')
+              AND (long_count IS NULL OR COALESCE(long_count, 0) + COALESCE(short_count, 0) >= 50)
               AND LENGTH(expression) <= 140
             ORDER BY sharpe DESC
             LIMIT 60
@@ -409,6 +417,8 @@ def rule_c_kb_matrix(
             FROM alphas_record
             WHERE region = ? AND delay = ?
               AND alpha_id IS NOT NULL
+              AND status NOT IN ('REJECTED', 'ERROR', 'QUICK_PROMOTED')
+              AND (long_count IS NULL OR COALESCE(long_count, 0) + COALESCE(short_count, 0) >= 50)
               AND COALESCE(sharpe, 0) >= 1.50
               AND (fail_ra_count > 0 OR prod_corr IS NULL OR prod_corr >= 0.58)
             ORDER BY sharpe DESC
@@ -752,7 +762,7 @@ def evolve_to_file(
 # Station 2 Embedded AI Contract: prepare-evolve / ingest-evolve
 # ---------------------------------------------------------------------------
 from pydantic import BaseModel, Field, model_validator
-from wqb_harness.pipelines.symptom_optimizer import OptimizationSlot, diagnose_alpha_symptoms
+from wqb_harness.pipelines.symptom_optimizer import OptimizationSlot, build_failure_attribution, diagnose_alpha_symptoms
 
 
 class EvolvePairDecision(BaseModel):
@@ -823,7 +833,7 @@ def prepare_evolve_task(
         {
             "dataset_id": c["dataset_id"],
             "expression": c["expressions"][0],
-            "settings": settings_to_dict(c["settings"]),
+            "settings": c["settings"].model_dump() if hasattr(c["settings"], "model_dump") else dict(c["settings"]),
             "parent_alpha_ids": list(c.get("parent_alpha_ids") or []),
             "rule": c["rule"],
         }
@@ -853,22 +863,28 @@ def prepare_evolve_task(
             "pair_id": f"pair_{idx}",
             "dataset_id": c["dataset_id"],
             "proposed_expression": c["expressions"][0],
-            "settings": settings_to_dict(c["settings"]),
+            "settings": c["settings"].model_dump() if hasattr(c["settings"], "model_dump") else dict(c["settings"]),
             "parent_alpha_ids": list(c.get("parent_alpha_ids") or []),
             "rule": c["rule"],
         }
         for idx, c in enumerate(rule_b[:12], 1)
     ]
 
-    # 3. High-Sharpe mothers + KB prescriptions & blockers
+    # 3. High-Sharpe mothers + KB prescriptions & blockers (attribution-first, dead-filtered, 1-round cap)
+    opt_cfg = full_cfg.get("symptom_optimizer") or {}
+    max_evolve_rounds = int(opt_cfg.get("evolve_max_rounds_per_parent", 1))
+    max_hard_rounds = int(opt_cfg.get("max_rounds_per_parent", 2))
     with storage._connect() as conn:
         mother_rows = conn.execute(
             """
             SELECT alpha_id, expression, canonical_expression, dataset_id, family_id,
                    universe, delay, neutralization, decay, truncation, sharpe, fitness,
-                   turnover, margin, prod_corr, self_corr, fail_ra_count, checks_json
+                   turnover, margin, prod_corr, self_corr, fail_ra_count, checks_json,
+                   yearly_stats_json, long_count, short_count, pnl_json
             FROM alphas_record
             WHERE region = ? AND delay = ? AND alpha_id IS NOT NULL
+              AND status NOT IN ('REJECTED', 'ERROR', 'QUICK_PROMOTED')
+              AND (long_count IS NULL OR COALESCE(long_count, 0) + COALESCE(short_count, 0) >= 50)
               AND COALESCE(sharpe, 0) >= 1.40
               AND (fail_ra_count > 0 OR prod_corr IS NULL OR prod_corr >= 0.58)
             ORDER BY sharpe DESC
@@ -879,11 +895,51 @@ def prepare_evolve_task(
 
     mothers_payload: list[dict[str, Any]] = []
     fam_counts: dict[str, int] = {}
+    probe_cache_by_ds: dict[str, dict[str, dict[str, Any]]] = {}
     for row in mother_rows:
         if len(mothers_payload) >= int(max_parents):
             break
         r_dict = dict(row)
+        aid_s = str(r_dict["alpha_id"])
         ds_s = str(r_dict.get("dataset_id") or "deu")
+
+        sim_chk = SimResult(
+            alpha_id=aid_s,
+            expression=str(r_dict.get("canonical_expression") or r_dict.get("expression") or ""),
+            settings=settings_from_dict({
+                "region": reg_u,
+                "universe": str(r_dict.get("universe") or "TOP500"),
+                "delay": int(r_dict.get("delay") or dly),
+                "neutralization": str(r_dict.get("neutralization") or "INDUSTRY"),
+                "decay": int(r_dict.get("decay") or 6),
+                "truncation": float(r_dict.get("truncation") if r_dict.get("truncation") is not None else 0.03),
+            }),
+            sharpe=float(r_dict.get("sharpe") or 0.0),
+            fitness=float(r_dict.get("fitness") or 0.0),
+            margin_bps=normalize_margin_bps(r_dict.get("margin")),
+            long_count=int(r_dict["long_count"]) if r_dict.get("long_count") is not None else None,
+            short_count=int(r_dict["short_count"]) if r_dict.get("short_count") is not None else None,
+            pnl_series=_parse_pnl_json(r_dict.get("pnl_json")) or None,
+        )
+        is_dead, _ = is_dead_or_invalid_alpha(sim_chk, full_cfg)
+        if is_dead:
+            continue
+
+        rounds_done = storage.count_optimization_rounds(aid_s)
+        if rounds_done >= max_hard_rounds:
+            continue
+        if rounds_done >= max_evolve_rounds:
+            with storage._connect() as conn:
+                dg_cnt = int(
+                    conn.execute(
+                        "SELECT COUNT(*) FROM optimization_runs WHERE parent_alpha_id = ? AND delta_gate_passed = 1",
+                        (aid_s,),
+                    ).fetchone()[0]
+                    or 0
+                )
+            if dg_cnt == 0:
+                continue
+
         fam_key = str(r_dict.get("family_id") or ds_s or "default_family")
         if fam_counts.get(fam_key, 0) >= 2:
             continue
@@ -898,13 +954,17 @@ def prepare_evolve_task(
             query_hint=str(r_dict.get("canonical_expression") or r_dict.get("expression") or ""),
         )
         prescriptions = list(kb_res.prescriptions)
-        if not prescriptions:
-            prescriptions = list(
-                kb_store.retrieve_for_symptom(region=reg_u, category=ds_s, symptom="LOW_SUB_UNIVERSE_SHARPE").prescriptions
-            )
+        if ds_s not in probe_cache_by_ds:
+            probe_cache_by_ds[ds_s] = {
+                str(p["field_id"]): dict(p)
+                for p in storage.get_field_probe_profiles(region=reg_u, dataset_id=ds_s)
+                if p.get("field_id")
+            }
+        attribution = build_failure_attribution(r_dict, region_cfg, probe_cache_by_ds[ds_s])
+
         mothers_payload.append(
             {
-                "alpha_id": str(r_dict["alpha_id"]),
+                "alpha_id": aid_s,
                 "dataset_id": ds_s,
                 "family_id": fam_key,
                 "expression": str(r_dict.get("canonical_expression") or r_dict.get("expression") or ""),
@@ -928,6 +988,8 @@ def prepare_evolve_task(
                 },
                 "diagnosed_symptoms": symptoms or [primary_sym],
                 "primary_symptom": primary_sym,
+                "failure_attribution": attribution,
+                "round_number": rounds_done + 1,
                 "allowed_prescription_ids": [p.prescription_id for p in prescriptions],
                 "blocked_tactic_signatures": [b.tactic_signature for b in kb_res.blockers],
                 "prescriptions": [p.model_dump() for p in prescriptions],
@@ -971,7 +1033,9 @@ def prepare_evolve_task(
         },
         instructions=[
             "Review payload.rule_b_candidates: approve economically sound pairs or provide custom_expression.",
+            "Attribution first: inspect each mother's failure_attribution (failed checks, yearly_summary, field_diagnostics) before designing repairs.",
             "For EVERY mother in payload.mothers, design EXACTLY 4 slots: slots 1-3 slot_type='convergent' citing allowed_prescription_ids; slot 4 slot_type='exploration' with prescription_id=null.",
+            "Stage A anti-overfit rule: do NOT perform pure numeric parameter fine-tuning unless parent Sharpe > 1.40 & Fitness > 0.90; apply structural upgrades.",
             "NEVER use any tactic_signature listed in a mother's blocked_tactic_signatures.",
             "For PROD_CORRELATION symptoms, strip crowded fields and apply orthogonalization / sparse gating + CROWDING or STATISTICAL neutralization.",
             "Echo envelope_sha256 and return strict JSON matching output_schema.",
@@ -1135,6 +1199,35 @@ def ingest_evolve_task(
                     f"Parent {presc.parent_alpha_id} slot {slot.slot_index} failed expression_gate: {'; '.join(gr.errors)}"
                 )
             rep_expr = gr.repaired_expression or slot.expression
+
+            mother_ds = str(mother["dataset_id"])
+            escaped_ds = set(ctx.get("atom_escape_datasets") or [])
+            primary_sym = normalize_symptom_code(str(mother.get("primary_symptom") or ""))
+            ds_fields: list[str] | None = None
+            if mother_ds not in escaped_ds and primary_sym != "PROD_CORRELATION" and "+" not in mother_ds:
+                with storage._connect() as conn:
+                    f_rows = conn.execute(
+                        "SELECT field_id FROM datafields_cache WHERE region = ? AND delay = ? AND dataset_id = ?",
+                        (reg_u, dly, mother_ds),
+                    ).fetchall()
+                if f_rows:
+                    ds_fields = [str(r[0]) for r in f_rows if r[0]]
+            guard_ok, guard_errs, _ = check_candidate_optimization_guard(
+                parent_expr=str(mother["expression"]),
+                child_expr=rep_expr,
+                stage="optimize",
+                parent_sharpe=(mother.get("metrics") or {}).get("sharpe"),
+                parent_fitness=(mother.get("metrics") or {}).get("fitness"),
+                allowed_dataset_fields=ds_fields,
+                atom_single_dataset_lock=(False if mother_ds in escaped_ds else None),
+                require_core_field_retention=(primary_sym != "PROD_CORRELATION"),
+                cfg=full_cfg,
+            )
+            if not guard_ok:
+                raise TaskResultValidationError(
+                    f"Parent {presc.parent_alpha_id} slot {slot.slot_index} failed anti-overfit optimization_guard: {'; '.join(guard_errs)}"
+                )
+
             md5 = compute_alpha_md5(rep_expr, s_obj)
             if md5 in existing_md5s:
                 raise TaskResultValidationError(

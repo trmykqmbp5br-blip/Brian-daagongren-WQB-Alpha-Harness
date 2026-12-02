@@ -523,7 +523,20 @@ def record_results(
             counters["dead_filtered"] += 1
 
         if is_quick:
-            if not is_dead and sh >= cand_sh and fit >= cand_fit:
+            cand_dly = int(getattr(res.settings, "delay", 1))
+            if cand_dly == 0:
+                eff_cand_sh = float(quick_cfg.get("candidate_d0_min_sharpe", 1.65))
+                eff_cand_fit = float(quick_cfg.get("candidate_d0_min_fitness", 1.00))
+            else:
+                eff_cand_sh = cand_sh
+                eff_cand_fit = cand_fit
+            has_hard_fail = any(
+                isinstance(c, dict)
+                and str(c.get("name") or "").strip().upper() in {"CONCENTRATED_WEIGHT", "UNITS"}
+                and str(c.get("result") or "").strip().upper() == "FAIL"
+                for c in (res.checks or [])
+            )
+            if not is_dead and not has_hard_fail and sh >= eff_cand_sh and fit >= eff_cand_fit:
                 status = "QUICK_CANDIDATE"
                 tier = 1
                 counters["quick_candidates"] += 1
@@ -561,6 +574,14 @@ def record_results(
             slot_type=slot_type,
             dsr=dsr_val,
         )
+        if not is_quick and item_pids and (rule_name or "").startswith("promote_quick"):
+            with storage._connect() as conn:
+                conn.execute(
+                    f"UPDATE alphas_record SET status = 'QUICK_PROMOTED' "
+                    f"WHERE alpha_id IN ({','.join('?' for _ in item_pids)}) "
+                    f"AND status IN ('QUICK_CANDIDATE', 'QUICK_SIMULATED')",
+                    list(item_pids),
+                )
         if not is_quick and res.alpha_id and res.pnl_series:
             reg_key = res.settings.region.upper()
             if reg_key not in baseline_cache:

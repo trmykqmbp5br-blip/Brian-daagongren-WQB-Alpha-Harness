@@ -195,7 +195,7 @@ class SeedGeneratorPipeline:
         all_fields = self.adapter.get_datafields(region_upper, int(delay), universe_upper, dataset_id)
         summary.total_fields_fetched = len(all_fields)
 
-        tiers = self.storage.get_submitted_field_tiers(region_upper)
+        tiers = self.storage.get_submitted_field_tiers(region_upper, delay=int(delay))
         banned_90d: set[str] = set(tiers["banned_90d"])
         heavy_field_ids: set[str] = set(tiers["heavy_fields"].keys())
 
@@ -311,7 +311,7 @@ class SeedGeneratorPipeline:
                         _bump_drop("no_fields_used")
                         continue
 
-                    field_check = self.storage.check_fields_allowed(used_fields, region_upper)
+                    field_check = self.storage.check_fields_allowed(used_fields, region_upper, delay=int(delay))
                     if not field_check["allowed"]:
                         summary.banned_90d_rejected_count += 1
                         _bump_drop("banned_90d")

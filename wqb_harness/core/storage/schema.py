@@ -325,6 +325,10 @@ _COLUMN_MIGRATIONS: dict[str, tuple[tuple[str, str], ...]] = {
             "ALTER TABLE blocker_streaks ADD COLUMN distinct_parents_json TEXT NOT NULL DEFAULT '[]'",
         ),
     ),
+    "submitted_field_usage": (
+        ("delay", "ALTER TABLE submitted_field_usage ADD COLUMN delay INTEGER"),
+        ("alpha_field_count", "ALTER TABLE submitted_field_usage ADD COLUMN alpha_field_count INTEGER"),
+    ),
 }
 
 
