@@ -1,5 +1,6 @@
-# Ad-hoc probe scripts under scripts/ (scratch, never imported by the package).
+# Ad-hoc probe scripts and their JSON dumps under scripts/ (scratch, not source).
 scripts/_*.py
+scripts/_*.json
 
 # One-off review / patch guides handed to the agent. Local scratch, not source.
 Wqb Harness *.md
