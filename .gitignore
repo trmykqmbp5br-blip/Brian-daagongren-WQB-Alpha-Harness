@@ -18,7 +18,11 @@ wqb_harness/tests/fixtures/live/**/raw_unscrubbed/
 .env
 
 # Knowledge base is local-only; never upload to git.
-wqb_harness/kb/
+# EXCEPT kb/rules/, which holds the on-demand rule handbooks AGENTS.md points at -
+# those must travel with the code or the pointer dangles.
+wqb_harness/kb/*
+!wqb_harness/kb/rules/
+!wqb_harness/kb/rules/**
 
 # transient sync temp dir
 .tmp.driveupload/
@@ -33,6 +37,7 @@ wqb_harness/data/sim_options_snapshot.json
 wqb_harness/data/operators_registry.json
 wqb_harness/data/HANDOFF.md
 HANDOFF.md
+wqb_harness/_archive/
 wqb_harness/_author_*.py
 wqb_harness/_author_results*.json
 wqb_harness/_tmp_*.py

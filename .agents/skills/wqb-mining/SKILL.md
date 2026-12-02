@@ -34,7 +34,8 @@ Or `prepare-seeds` -> `ingest-seeds` -> `compile-seeds` -> `run-wave`.
 & "d:\Brian 打工人\.venv\Scripts\python.exe" -m wqb_harness.pipelines.harness_cli settings-sweep --region DEU --delay 1 --dataset <DATASET> --axis universe --state-file sweep_state.json --out sweep_univ.json
 & "d:\Brian 打工人\.venv\Scripts\python.exe" -m wqb_harness.pipelines.harness_cli compress-expr --delay 1 --expr "<EXPR>"
 ```
-> **Lesson 61**: D1 `PURE_ATOM` / `PYRAMID_RA` requires `ops > 8 or fields > 3`; `PPA` requires `delay=1, ppa_calls <= 8, fields <= 3`.
+> **Lesson 61 (PPA force-route trap)**: a D1 alpha with `unique_ops <= 8` AND `non_group_fields <= 3` is routed to Power Pool by the platform no matter which channel you request, and returns **HTTP 403** once the daily PPA quota is spent. So `PURE_ATOM` / `PYRAMID_RA` need `unique_ops > 8` or `non_group_fields > 3`; `PPA` needs `delay=1, unique_ops <= 8, non_group_fields <= 3`.
+> **Counting**: these are UNIQUE operator counts, not call counts. `ts_backfill` / `group_backfill` are exempt; `market/sector/industry/subindustry/country/exchange` are exempt from the field cap. The platform's own `operatorCount` field is the *call* count (incl. exempt ops) — do not use it as the unique-op figure.
 
 ## Step 5 — Cognitive Station 2: Attribution-First KB + ProdCorr Evolution -> DeltaGate
 ```powershell
@@ -50,7 +51,7 @@ Or `prepare-seeds` -> `ingest-seeds` -> `compile-seeds` -> `run-wave`.
 & "d:\Brian 打工人\.venv\Scripts\python.exe" -m wqb_harness.pipelines.harness_cli prepare-audit --region DEU --dataset <DATASET>
 # Solve audit_task_*.json (two-sided debate + 3-part platform_description) -> ingest-audit
 ```
-> Supports `--delay -1` (all delays, including D0), RA check-aware translation, soft-setting coalescing, and `--carry-path` leftovers; consumed QUICK sources transition to `QUICK_PROMOTED`.
+> `--delay -1` means **no delay filter at all** (promotes every delay in the region: D0, D1, D2, …), not merely "including D0". Omit `--delay` or pass a concrete value to restrict to one delay. Also supports RA check-aware translation, soft-setting coalescing, and `--carry-path` leftovers; consumed QUICK sources transition to `QUICK_PROMOTED`.
 
 ## Step 7 — Cognitive Station 4 (`DeltaDistiller`), Rank & Authorized Submit
 ```powershell
@@ -62,3 +63,34 @@ Or `prepare-seeds` -> `ingest-seeds` -> `compile-seeds` -> `run-wave`.
 & "d:\Brian 打工人\.venv\Scripts\python.exe" -m wqb_harness.pipelines.harness_cli handoff --region DEU --delay 1 --write HANDOFF.md
 ```
 Never submit without explicit user authorization (`--i-authorize-submit`).
+
+## Step 8 — Ops Toolkit (quota / ledger / payout / replacement)
+All read-only unless noted; none of these can submit.
+
+```powershell
+# Quota: reconcile the local simulation ledger with the platform activity buckets
+& "d:\Brian 打工人\.venv\Scripts\python.exe" -m wqb_harness.pipelines.harness_cli sync-quota --region DEU
+
+# A1: today's submission slots — ACCOUNT-WIDE 4 Regular + 1 Super per US-Eastern day
+& "d:\Brian 打工人\.venv\Scripts\python.exe" -m wqb_harness.pipelines.harness_cli submit-ledger [--region DEU] [--json]
+
+# A6: allocate the 100,000 Osmosis points across live alphas
+& "d:\Brian 打工人\.venv\Scripts\python.exe" -m wqb_harness.pipelines.harness_cli osmosis-plan --region USA [--total 100000] [--write-report osmosis.md]
+
+# B: re-check live alphas for ProdCorr drift AND N-period VF decline
+& "d:\Brian 打工人\.venv\Scripts\python.exe" -m wqb_harness.pipelines.harness_cli replace-radar --region USA [--write-back] [--json]
+
+# Payout ranking + orthogonal portfolio (MWIS on abs(corr))
+& "d:\Brian 打工人\.venv\Scripts\python.exe" -m wqb_harness.pipelines.harness_cli rank-payout --region DEU --require-audited --top-n 8
+& "d:\Brian 打工人\.venv\Scripts\python.exe" -m wqb_harness.pipelines.harness_cli portfolio-health --region DEU
+```
+> `rank-payout` / `portfolio-health` omit `--max-pair-corr` by default so `family_strategy.self_corr_hard_max` in `settings.yaml` governs; pass it only to override.
+
+## Step 9 — Submission switches (all fail-closed by default)
+| Flag | Effect |
+|:--|:--|
+| `--i-authorize-submit` | Required for any live POST. Without it the CLI refuses (exit 2). |
+| `--authorize-extra-slot` | Overrides the 5th+ regular submission of a platform day; logs a warning. |
+| `--bypass-genius-gate` | Skips the Genius Net-Impact veto (use only when margin evidence genuinely cannot be obtained). |
+| `--skip-pc-check` | Skips the local ProdCorr gate — **NOT recommended**: freshness (TTL ≤ 24h) and `pc_hard_max` are the A2 safeguards. |
+| `--dry-run` | Runs the full preflight and prints the plan; no platform POST. |
