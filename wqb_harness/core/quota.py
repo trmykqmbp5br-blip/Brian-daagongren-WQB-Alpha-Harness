@@ -3,11 +3,33 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
 logger = logging.getLogger(__name__)
+
+# P0-3: on Windows the IANA database is NOT shipped with CPython - ``ZoneInfo("America/
+# New_York")`` raises ZoneInfoNotFoundError unless the ``tzdata`` wheel is installed.
+# The old ``except Exception: tz = timezone.utc`` swallowed that and silently computed
+# the platform day in UTC, i.e. rolled the ledger over 5 hours early every day.
+TZ_FALLBACK_WARNING = (
+    "quota reset timezone %r is unavailable (install the 'tzdata' package!) - "
+    "falling back to UTC. The daily quota/submission day WILL roll over at the wrong "
+    "time; platform-day accounting is untrustworthy until this is fixed."
+)
+
+
+def _resolve_zone(name: str, *, context: str = "quota") -> Any:
+    """Return the configured ZoneInfo, warning LOUDLY (once) when it is unavailable."""
+    try:
+        return ZoneInfo(name)
+    except Exception:
+        if not getattr(_resolve_zone, "_warned", False):
+            logger.error("[%s] %s", context, TZ_FALLBACK_WARNING % (name,))
+            _resolve_zone._warned = True  # type: ignore[attr-defined]
+        return timezone.utc
 
 
 def _first_header(norm: dict[str, Any], *names: str) -> Any:
@@ -76,9 +98,15 @@ def _server_reset_seconds_from_headers(headers: Any) -> float | None:
     if raw is None:
         return None
     try:
-        return max(0.0, float(raw))
+        value = float(raw)
     except (TypeError, ValueError):
         return None
+    if value > 1e9:
+        # Some deployments return an absolute Unix-epoch reset instant instead of a
+        # relative delta. Treating 1.7e9 as "seconds from now" would push the snapshot
+        # decades into the future and make a stale count look authoritative forever.
+        return max(0.0, value - time.time())
+    return max(0.0, value)
 
 
 
@@ -98,6 +126,9 @@ class QuotaGuard:
         self._tz_name = str(quota_cfg.get("reset_timezone", "America/New_York"))
         self._reset_offset_hours = float(quota_cfg.get("reset_offset_hours", 0.0))
         self._now = now_fn or (lambda: datetime.now(timezone.utc))
+        # Fail LOUD at construction: a UTC fallback here is invisible until the ledger
+        # is five hours out of phase, which is far too late to notice.
+        self._tz = _resolve_zone(self._tz_name, context="QuotaGuard")
 
     # ------------------------------------------------------------------
     # Platform-reported usage day (KB 43058251853847 / MY27687)
@@ -223,11 +254,7 @@ class QuotaGuard:
 
     def _next_window_boundary(self, moment: datetime) -> datetime | None:
         """Return the next quota-day boundary (midnight in the reset timezone)."""
-        try:
-            tz = ZoneInfo(self._tz_name)
-        except Exception:
-            tz = timezone.utc
-        local = moment.astimezone(tz)
+        local = moment.astimezone(self._tz)
         nxt = (local + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
         if self._reset_offset_hours:
             nxt = nxt - timedelta(hours=self._reset_offset_hours)
@@ -260,15 +287,10 @@ class QuotaGuard:
         which is 13:00 / 12:00 Beijing respectively and matches the date buckets the
         platform returns from ``activities/simulations`` (BUG-06).
         """
-        try:
-            tz = ZoneInfo(self._tz_name)
-        except Exception:
-            logger.warning("Unknown quota reset_timezone %r; falling back to UTC", self._tz_name)
-            tz = timezone.utc
         now = self._now()
         if now.tzinfo is None:
             now = now.replace(tzinfo=timezone.utc)
-        shifted = now.astimezone(tz)
+        shifted = now.astimezone(self._tz)
         if self._reset_offset_hours:
             shifted = shifted + timedelta(hours=self._reset_offset_hours)
         return shifted.strftime("%Y-%m-%d")
@@ -280,9 +302,16 @@ class QuotaGuard:
             row = conn.execute("SELECT * FROM quota_ledger WHERE quota_date = ?", (date,)).fetchone()
         return row
 
-    def try_reserve(self, n: int = 4, *, kind: str = "audit") -> bool:
-        """Atomically reserve n sims if spent+reserved+n <= effective limit."""
+    def try_reserve(self, n: int = 2, *, kind: str = "audit") -> bool:
+        """Atomically reserve n sims if spent+reserved+n <= effective limit.
+
+        P1-5: the local ledger drifts (children of a cancelled multi-sim still count,
+        the activity endpoint lags), so the authoritative header snapshot from the last
+        POST is enforced too. When the platform says 3 sims remain, a 10-sim batch must
+        not be reserved just because the local counter still looks healthy.
+        """
         date = self.today()
+        reserve = max(1, int(n))
         with self.storage._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             row = self._row(conn, date)
@@ -290,29 +319,39 @@ class QuotaGuard:
             reserved = int(row["sims_reserved"])
             exhausted = bool(row["exhausted"])
             cap = self.limit if kind in {"audit", "optimize"} else int(self.limit * (1.0 - self.reserve_ratio))
-            if exhausted or self.limit <= 0 or spent + reserved + n > cap:
+            server = self.server_remaining()
+            if server is not None and server < reserve:
+                logger.info(
+                    "quota reserve refused: platform reports %d remaining, batch needs %d",
+                    server,
+                    reserve,
+                )
+                return False
+            if exhausted or self.limit <= 0 or spent + reserved + reserve > cap:
                 return False
             conn.execute(
                 "UPDATE quota_ledger SET sims_reserved = sims_reserved + ? WHERE quota_date = ?",
-                (n, date),
+                (reserve, date),
             )
             return True
 
-    def commit(self, n: int = 4) -> None:
+    def commit(self, n: int = 2) -> None:
         date = self.today()
+        amount = max(1, int(n))
         with self.storage._connect() as conn:
             conn.execute(
                 "UPDATE quota_ledger SET sims_reserved = MAX(0, sims_reserved - ?), "
                 "sims_spent = sims_spent + ? WHERE quota_date = ?",
-                (n, n, date),
+                (amount, amount, date),
             )
 
-    def release(self, n: int = 4) -> None:
+    def release(self, n: int = 2) -> None:
         date = self.today()
+        amount = max(1, int(n))
         with self.storage._connect() as conn:
             conn.execute(
                 "UPDATE quota_ledger SET sims_reserved = MAX(0, sims_reserved - ?) WHERE quota_date = ?",
-                (n, date),
+                (amount, date),
             )
 
     def mark_exhausted(self, reason: str) -> None:

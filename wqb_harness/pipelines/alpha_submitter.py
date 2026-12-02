@@ -4,7 +4,8 @@
 submission entrypoint and fails CLOSED unless:
   1. Explicit user authorization is passed (`authorized=True` / `--i-authorize-submit`).
   2. Preflight checks pass: FULL mode (not QUICK_*), not already APPROVED,
-     `fail_ra_count == 0`, `prod_corr < 0.70`, and `expression_gate` (<=20 total ops,
+     `fail_ra_count == 0`, a FRESH `prod_corr` below `family_strategy.pc_hard_max`,
+     and `expression_gate` (<=20 total ops,
      <=12 distinct ops, 90-day ban, no bare VECTOR, no stacked weapons).
   3. Post-submit verification confirms platform `ACTIVE` via `verify_alpha`,
      updates local DB status to `APPROVED`, and records 90-day `submitted_field_usage`.
@@ -23,8 +24,10 @@ from wqb_harness.core.brain_api import (
     submit_alpha_request,
 )
 from wqb_harness.core.config import load_settings
+from wqb_harness.core.corr_policy import is_prod_corr_fresh, pc_hard_max
 from wqb_harness.core.expression_gate import check_expression, gate_config_from_cfg
 from wqb_harness.core.gates import evaluate_genius_net_impact
+from wqb_harness.core.quota import QuotaGuard
 from wqb_harness.core.storage import StorageManager
 from wqb_harness.pipelines.payout_common import extract_fields, normalize_margin_bps
 from wqb_harness.pipelines.verify_active import parse_alpha_detail, verify_alpha
@@ -67,7 +70,7 @@ def preflight_check_alpha(
         row = conn.execute(
             """
             SELECT expression, region, delay, universe, status, fail_ra_count, prod_corr,
-                   checks_json, review_json, slot_type, turnover, margin, self_corr
+                   checks_json, review_json, slot_type, turnover, margin, self_corr, prod_corr_at
             FROM alphas_record
             WHERE alpha_id = ?
             LIMIT 1
@@ -80,7 +83,10 @@ def preflight_check_alpha(
             return True, [], None
         return False, [f"alpha_id '{alpha_id}' not found in local alphas_record"], None
 
-    expr, region, delay, univ, status, fail_cnt, pc, checks_raw, review_raw, slot_type, turnover_raw, margin_raw, self_corr_raw = row
+    (
+        expr, region, delay, univ, status, fail_cnt, pc, checks_raw, review_raw,
+        slot_type, turnover_raw, margin_raw, self_corr_raw, pc_at,
+    ) = row
     row_dict = {
         "expression": str(expr or ""),
         "turnover": turnover_raw,
@@ -92,6 +98,9 @@ def preflight_check_alpha(
         "status": str(status or ""),
         "fail_ra_count": fail_cnt,
         "prod_corr": pc,
+        # A2: a ProdCorr from another day is not evidence (KB 44790178030487).
+        "prod_corr_at": pc_at,
+        "prod_corr_fresh": is_prod_corr_fresh(pc, pc_at, full_cfg),
         "review_json": review_raw,
         "slot_type": str(slot_type or "RA").upper(),
     }
@@ -101,14 +110,19 @@ def preflight_check_alpha(
     daily_regular_cap = int((full_cfg.get("submit") or {}).get("daily_regular_slots", 4))
     used_regular = 0
     try:
-        used_regular = storage.submission_slots_used(region=row_dict["region"], slot_kind="REGULAR")
+        # P0-1: the allowance is ACCOUNT-WIDE and the day is the platform's US-Eastern
+        # day. Counting per-region on a UTC date is how 8 submissions fit into "4 slots".
+        used_regular = storage.submission_slots_used(
+            quota_date=QuotaGuard(storage, full_cfg).today(), slot_kind="REGULAR"
+        )
     except Exception:  # pragma: no cover - storage without the ledger
         used_regular = 0
     over_cap = daily_regular_cap > 0 and used_regular >= daily_regular_cap
     if over_cap and not authorize_extra_slot:
         errors.append(
             f"daily submission slots exhausted: {used_regular}/{daily_regular_cap} "
-            "regular slots already used today (pass --authorize-extra-slot to override)"
+            "account-wide regular slots already used today "
+            "(pass --authorize-extra-slot to override)"
         )
     elif over_cap and authorize_extra_slot:
         # Explicit human authorization wins, but it is surfaced, not silent.
@@ -126,8 +140,18 @@ def preflight_check_alpha(
         errors.append("alpha is already APPROVED/submitted")
     if not skip_local_checks and int(fail_cnt or 0) > 0:
         errors.append(f"fail_ra_count={fail_cnt} > 0")
-    if not skip_pc_check and (pc is None or float(pc) >= 0.70):
-        errors.append(f"prod_corr={pc} is missing or >= 0.70")
+    pc_ceiling = pc_hard_max(full_cfg)
+    if not skip_pc_check and not row_dict["prod_corr_fresh"]:
+        # A2: an expired -- or never stamped -- ProdCorr is not proof, even when the
+        # number itself looks good. The platform re-measures, so must we.
+        detail = "missing" if pc is None else f"{float(pc):.4f} measured at {pc_at}"
+        errors.append(
+            f"prod_corr is stale or missing ({detail}); re-measure within "
+            f"{full_cfg.get('correlation', {}).get('prod_corr_ttl_hours', 24)}h "
+            "before submitting (prodcorr-daemon --once re-queues it)"
+        )
+    elif not skip_pc_check and float(pc) >= pc_ceiling:
+        errors.append(f"prod_corr={float(pc):.4f} >= pc_hard_max {pc_ceiling:.2f}")
 
     if checks_raw and not skip_local_checks:
         try:
@@ -184,6 +208,7 @@ def preflight_check_alpha(
             turnover=_normalize_turnover(row_dict.get("turnover")),
             prod_corr=float(pc) if pc is not None else None,
             self_corr=(float(row_dict["self_corr"]) if row_dict.get("self_corr") is not None else None),
+            pc_hard_max=pc_ceiling,
         )
         row_dict["genius_net_impact"] = genius_res
         if not genius_res.get("passed", True):
@@ -245,6 +270,28 @@ def submit_authorized_alphas(
 
     full_cfg = cfg if cfg is not None else load_settings()
     outcomes: list[SubmitOutcome] = []
+    try:
+        # P0-1: one US-Eastern day for every ledger write in this call. The old code
+        # let submit.py fall back to the UTC date, so between 08:00 and 13:00 Beijing
+        # the CLI and the ledger disagreed about which day it was.
+        quota_day: str | None = QuotaGuard(storage, full_cfg).today()
+    except Exception:  # pragma: no cover - storage without the ledger
+        quota_day = None
+
+    def _ledger(aid_s: str, region: str, outcome: str, *, http_status: int | None = None,
+                notes: str | None = None) -> None:
+        try:
+            storage.record_submission(
+                alpha_id=aid_s,
+                region=region or "",
+                slot_kind="REGULAR",
+                outcome=outcome,
+                quota_date=quota_day,
+                http_status=http_status,
+                notes=notes,
+            )
+        except Exception as ledger_exc:  # pragma: no cover - defensive
+            logger.warning("[submit-alpha] ledger write failed for %s: %s", aid_s, ledger_exc)
 
     for aid in alpha_ids:
         aid_s = str(aid).strip()
@@ -350,16 +397,7 @@ def submit_authorized_alphas(
                 "AMBIGUOUS: verify on the platform before retrying; this consumed a slot"
             )
             if not dry_run and row_dict is not None:
-                try:
-                    storage.record_submission(
-                        alpha_id=aid_s,
-                        region=row_dict.get("region") or "",
-                        slot_kind="REGULAR",
-                        outcome="AMBIGUOUS",
-                        notes=str(exc)[:200],
-                    )
-                except Exception as ledger_exc:  # pragma: no cover - defensive
-                    logger.warning("[submit-alpha] ledger write failed for %s: %s", aid_s, ledger_exc)
+                _ledger(aid_s, str(row_dict.get("region") or ""), "AMBIGUOUS", notes=str(exc)[:200])
             outcomes.append(outcome)
             continue
 
@@ -378,16 +416,12 @@ def submit_authorized_alphas(
                         (aid_s,),
                     )
                 # A1: book the consumed regular submission slot.
-                try:
-                    storage.record_submission(
-                        alpha_id=aid_s,
-                        region=(row_dict or {}).get("region") or "",
-                        slot_kind="REGULAR",
-                        outcome="SUBMITTED",
-                        http_status=http_status,
-                    )
-                except Exception as ledger_exc:  # pragma: no cover - defensive
-                    logger.warning("[submit-alpha] ledger write failed for %s: %s", aid_s, ledger_exc)
+                _ledger(
+                    aid_s,
+                    str((row_dict or {}).get("region") or ""),
+                    "SUBMITTED",
+                    http_status=http_status,
+                )
                 if row_dict and row_dict["expression"]:
                     fields = sorted(extract_fields(row_dict["expression"]))
                     if fields:
@@ -400,35 +434,42 @@ def submit_authorized_alphas(
                         )
                         outcome.recorded_fields = fields
             else:
+                # P0-1: the platform answered 200/201 but the alpha is not verifiably
+                # ACTIVE. The POST may have consumed a slot, so booking NOTHING here is
+                # exactly the double-spend hole A5 exists to close.
+                outcome.platform_status = "AMBIGUOUS"
                 outcome.notes.extend(v.notes)
+                outcome.notes.append(
+                    "AMBIGUOUS: platform returned a success status but verify_alpha did not "
+                    "confirm ACTIVE; this consumed a slot - re-check before retrying"
+                )
+                _ledger(
+                    aid_s,
+                    str((row_dict or {}).get("region") or ""),
+                    "AMBIGUOUS",
+                    http_status=http_status,
+                    notes=f"unverified after HTTP {http_status}: {v.platform_status}",
+                )
         elif http_status in (409, 429) or http_status >= 500:
             # The platform refused or errored without telling us the outcome: the slot
             # may or may not be consumed, so record it as AMBIGUOUS (A5).
             outcome.platform_status = "AMBIGUOUS"
             outcome.errors.append(f"POST /alphas/{aid_s}/submit returned HTTP {http_status}")
-            try:
-                storage.record_submission(
-                    alpha_id=aid_s,
-                    region=(row_dict or {}).get("region") or "",
-                    slot_kind="REGULAR",
-                    outcome="AMBIGUOUS",
-                    http_status=http_status,
-                    notes=f"http {http_status}",
-                )
-            except Exception as ledger_exc:  # pragma: no cover - defensive
-                logger.warning("[submit-alpha] ledger write failed for %s: %s", aid_s, ledger_exc)
+            _ledger(
+                aid_s,
+                str((row_dict or {}).get("region") or ""),
+                "AMBIGUOUS",
+                http_status=http_status,
+                notes=f"http {http_status}",
+            )
         else:
             outcome.errors.append(f"POST /alphas/{aid_s}/submit returned HTTP {http_status}")
-            try:
-                storage.record_submission(
-                    alpha_id=aid_s,
-                    region=(row_dict or {}).get("region") or "",
-                    slot_kind="REGULAR",
-                    outcome="FAILED",
-                    http_status=http_status,
-                )
-            except Exception as ledger_exc:  # pragma: no cover - defensive
-                logger.warning("[submit-alpha] ledger write failed for %s: %s", aid_s, ledger_exc)
+            _ledger(
+                aid_s,
+                str((row_dict or {}).get("region") or ""),
+                "FAILED",
+                http_status=http_status,
+            )
 
         outcomes.append(outcome)
 

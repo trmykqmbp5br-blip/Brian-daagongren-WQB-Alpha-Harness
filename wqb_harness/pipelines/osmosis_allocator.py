@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from wqb_harness.core.config import load_settings
+from wqb_harness.core.corr_policy import pc_hard_max
 from wqb_harness.core.gates import largest_remainder_allocate
 from wqb_harness.core.op_compressor import measure_expression_complexity
 from wqb_harness.core.storage import StorageManager
@@ -55,6 +56,12 @@ def score_osmosis_targets(
         ).fetchall()
 
     scores: dict[str, float] = {}
+    # P1-4: the platform hard ceiling comes from family_strategy.pc_hard_max, so the
+    # Osmosis weighting cannot silently disagree with the submission gate.
+    ceiling = pc_hard_max(full_cfg)
+    # An unmeasured ProdCorr is MISSING EVIDENCE, not a perfect 0.0. Paying it the full
+    # correlation weight favours exactly the alphas nobody has vetted yet.
+    pc_missing_discount = float(osm_cfg.get("pc_missing_discount", 0.5))
     for aid, expr, sh, fit, mgn, pc, tvr in rows:
         quality = max(0.0, float(sh or 0.0)) * max(0.0, float(fit or 0.0))
         if quality <= 0.0:
@@ -67,8 +74,18 @@ def score_osmosis_targets(
         except Exception:
             ops = 1
         op_eff = 1.0 / max(1.0, float(ops) / 8.0)
-        pc_term = 1.0 if pc is None else min(1.0, max(0.0, (0.70 - float(pc)) / 0.70))
+        if pc is None:
+            pc_term = max(0.0, min(1.0, pc_missing_discount))
+        elif ceiling > 0.0:
+            pc_term = min(1.0, max(0.0, (ceiling - float(pc)) / ceiling))
+        else:  # pragma: no cover - misconfiguration
+            pc_term = 0.0
+        # P1-4: turnover arrives as a FRACTION (0.15) on the platform but can be stored as
+        # a PERCENT (15.0). Without normalization a 15% alpha scored 0.40/15 = 0.027 and
+        # its Osmosis weight collapsed to almost nothing.
         tvr = float(tvr or 0.0)
+        if tvr > 2.0:
+            tvr = tvr / 100.0
         tvr_term = 1.0 if tvr <= 0.0 else min(1.0, max(0.0, 0.40 / tvr))
         scores[str(aid)] = round(
             quality * (0.40 + 0.60 * cushion) * op_eff * pc_term * tvr_term, 6

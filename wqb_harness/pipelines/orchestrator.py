@@ -14,7 +14,10 @@ import argparse
 from pathlib import Path
 from typing import Any
 
+from datetime import datetime, timedelta, timezone
+
 from wqb_harness.core.config import DEFAULT_REPORTS_DIR, load_settings
+from wqb_harness.core.corr_policy import pc_hard_max, pc_ttl_hours
 from wqb_harness.core.kb_store import KBStore
 from wqb_harness.core.llm_client import BaseLLMClient
 from wqb_harness.core.storage import StorageManager
@@ -68,6 +71,12 @@ def compute_next_action(
     if not ds_sel:
         ds_sel = "fundamental6" if reg_u == "USA" else "model109"
 
+    # P1-3: "ready for ranking" means PC below the configured ceiling AND still fresh,
+    # matching what rank_payout/submit-alpha will actually accept.
+    pc_ceiling = pc_hard_max(full_cfg)
+    pc_cutoff = (
+        datetime.now(timezone.utc) - timedelta(hours=pc_ttl_hours(full_cfg))
+    ).isoformat()
     handoff = build_handoff_summary(storage, region=reg_u, delay=dly, cfg=full_cfg)
     active_slot = "PURE_ATOM" if handoff.get("atom_recovery_priority") else "PYRAMID_RA"
 
@@ -77,9 +86,10 @@ def compute_next_action(
                 """
                 SELECT COUNT(*) FROM alphas_record
                 WHERE region = ? AND delay = ? AND status = 'PENDING_REVIEW'
-                  AND review_json IS NOT NULL AND prod_corr IS NOT NULL AND prod_corr < 0.70
+                  AND review_json IS NOT NULL AND prod_corr IS NOT NULL AND prod_corr < ?
+                  AND prod_corr_at IS NOT NULL AND prod_corr_at >= ?
                 """,
-                (reg_u, dly),
+                (reg_u, dly, pc_ceiling, pc_cutoff),
             ).fetchone()[0]
             or 0
         )

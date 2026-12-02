@@ -13,6 +13,9 @@ dependencies = [
     "pyyaml>=6.0.1",
     "requests>=2.31.0",
     "tqdm>=4.66.0",
+    # P0-3: Windows CPython ships no IANA database, so ZoneInfo("America/New_York")
+    # raises and the quota day silently degrades to UTC. tzdata is the official wheel.
+    "tzdata>=2024.1",
 ]
 
 [dependency-groups]

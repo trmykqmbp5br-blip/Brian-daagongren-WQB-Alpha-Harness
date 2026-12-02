@@ -4,9 +4,25 @@ Implements deterministic, PnL-preserving AST rewrites from ZX39697's post
 ("如何白嫖低OP avg？一份OP无损压缩清单") and AlphaForge Lesson 61's PPA
 auto-routing boundary check (`distinct_ops <= 8 and fields <= 3` on Delay-1 EQUITY).
 
-Never invents fields or alters signal direction; tracks BOTH:
-  - `distinct_ops`: WQB Genius `operatorCount` (exempting `ts_backfill`/`group_backfill`)
-  - `ppa_calls`: WQB PowerPool total call count (exempting `ts_backfill`/`group_backfill`, cap <= 8)
+Never invents fields or alters signal direction.
+
+Three DIFFERENT counts exist and must not be conflated (audit finding #1):
+
+  - `total_calls`         : every operator OCCURRENCE, incl. `ts_backfill`/`group_backfill`.
+                            The platform's own `operatorCount` field is THIS number
+                            (KB 44865497657367: "平台显示原生 operatorCount 为 9" while the
+                            exempted count was 8 because one `ts_backfill` was present).
+  - `distinct_ops`        : distinct operator NAMES, backfill included (AST estimate).
+  - `genius_distinct_ops` : distinct operator NAMES with backfill EXEMPT. This is the value
+                            the admission rules actually use:
+                              * Power Pool / PPA entry: "唯一算子数量 <= 8"
+                                (KB 42973293006231 official docs, 44529018842775,
+                                45243923553815)
+                              * Lesson 61 forced-route trap: "唯一算子 <= 8 且 字段 <= 3"
+                                (KB 45027857179415)
+  - `ppa_calls`           : backfill-exempt CALL count. NOT an admission rule - the old
+                            code used it as the PPA ceiling and so rejected legal
+                            expressions that reuse few operators many times.
 """
 from __future__ import annotations
 
@@ -25,17 +41,21 @@ from wqb_harness.core.ast_corrector import (
 )
 
 _EXEMPT_BACKFILL_OPS: frozenset[str] = frozenset({"ts_backfill", "group_backfill"})
+# KB 42973293006231: the <= 3 field cap excludes these grouping identifiers.
+_GROUP_FIELD_NAMES: frozenset[str] = frozenset(
+    {"market", "sector", "industry", "subindustry", "country", "exchange"}
+)
 _MONOTONIC_WRAPPERS: frozenset[str] = frozenset({"rank", "group_rank", "ts_rank", "quantile"})
 _REDUNDANT_INNER_SCALE_OPS: frozenset[str] = frozenset({"rank", "zscore", "scale", "normalize"})
 
 
 @dataclass(frozen=True)
 class ComplexityMetrics:
-    distinct_ops: int
-    genius_distinct_ops: int
-    total_calls: int
-    ppa_calls: int
-    field_count: int
+    distinct_ops: int            # distinct op names, backfill included
+    genius_distinct_ops: int     # distinct op names, backfill EXEMPT  <- admission rule
+    total_calls: int             # every op occurrence  == platform operatorCount
+    ppa_calls: int               # backfill-exempt CALL count (routing probe only)
+    field_count: int             # non-group fields (group identifiers excluded)
     ppa_eligible: bool
     ppa_forced_route: bool
 
@@ -93,7 +113,13 @@ def _collect_op_counts(tree: ast.AST) -> tuple[set[str], int, int]:
 
 
 def measure_expression_complexity(expr: str, *, delay: int = 1) -> ComplexityMetrics:
-    """Measure Genius distinct OP, PPA call count, and forced-PPA routing status."""
+    """Measure unique operators, total calls, non-group field count, and PPA routing.
+
+    The three counts returned are deliberately kept separate: the platform's
+    ``operatorCount`` equals ``total_calls``, while the PPA admission rule ("唯一算子数量
+    <= 8") reads ``genius_distinct_ops``. Conflating them (the pre-audit behaviour)
+    both mis-measured Genius diversity and over-rejected legal PPA expressions.
+    """
     repaired, _ = repair_expression(expr)
     tree, _ = _parse_fastexpr(repaired)
     ops, total_calls, backfill_calls = _collect_op_counts(tree)
@@ -101,10 +127,17 @@ def measure_expression_complexity(expr: str, *, delay: int = 1) -> ComplexityMet
     distinct_ops = estimate_operator_count(repaired)
     genius_distinct = len(ops - _EXEMPT_BACKFILL_OPS)
     ppa_calls = max(0, total_calls - backfill_calls)
-    field_count = len(fields)
+    # KB 42973293006231 / 44529018842775: "唯一数据字段数量 <= 3（不含分组字段）".
+    # extract_identifiers already drops market/sector/industry/subindustry/country/exchange;
+    # this is a belt-and-braces filter so a future refactor cannot reintroduce them.
+    field_count = len(
+        {str(f) for f in fields if str(f).strip().lower() not in _GROUP_FIELD_NAMES}
+    )
     is_d1 = int(delay) == 1
-    ppa_eligible = is_d1 and ppa_calls <= 8 and field_count <= 3
-    # AlphaForge Lesson 61: Delay-1 equity alphas with <=8 distinct ops & <=3 fields auto-route to PPA
+    # PPA admission is UNIQUE OPERATOR COUNT <= 8 (not call count) and <= 3 non-group fields.
+    ppa_eligible = is_d1 and genius_distinct <= 8 and field_count <= 3
+    # AlphaForge Lesson 61: Delay-1 equity alphas with <=8 unique ops & <=3 fields are
+    # routed to PPA by the platform regardless of the requested channel.
     ppa_forced_route = is_d1 and genius_distinct <= 8 and field_count <= 3
     return ComplexityMetrics(
         distinct_ops=distinct_ops,
@@ -146,10 +179,18 @@ def _ast_equal(a: ast.AST, b: ast.AST) -> bool:
 class _LosslessSimplifier(ast.NodeTransformer):
     """Single-pass AST transformer applying ZX39697 lossless simplifications."""
 
-    def __init__(self, existing_ops: set[str], *, preserve_ppa_cap: bool, ppa_calls: int) -> None:
+    def __init__(
+        self,
+        existing_ops: set[str],
+        *,
+        preserve_ppa_cap: bool,
+        ppa_calls: int,
+        genius_distinct: int = 0,
+    ) -> None:
         self.existing_ops = set(existing_ops)
         self.preserve_ppa_cap = preserve_ppa_cap
         self.ppa_calls = ppa_calls
+        self.genius_distinct = int(genius_distinct)  # diagnostic only (see _can_add_call)
         self.rules: list[str] = []
 
     def _note(self, rule: str) -> None:
@@ -157,6 +198,15 @@ class _LosslessSimplifier(ast.NodeTransformer):
             self.rules.append(rule)
 
     def _can_add_call(self, delta_calls: int = 1) -> bool:
+        """Refuse a rewrite that would grow the operator CALL count past 8.
+
+        This is intentionally STRICTER than the platform: PPA admission is a
+        unique-operator cap (see ``measure_expression_complexity``), but the platform's
+        own ``operatorCount`` - and therefore the Genius average-operator figure - is the
+        call count (KB 44865497657367). Keeping the rewrite budget at the call level
+        preserves the tie-breaker position the compressor was tuned for; relaxing it is
+        a scoring experiment, not an admission fix.
+        """
         if not self.preserve_ppa_cap:
             return True
         if self.ppa_calls <= 8 and (self.ppa_calls + delta_calls) > 8:
@@ -341,6 +391,7 @@ def compress_expression(
             ops,
             preserve_ppa_cap=preserve_ppa_cap,
             ppa_calls=ppa_calls,
+            genius_distinct=len(ops - _EXEMPT_BACKFILL_OPS),
         )
         new_tree = simplifier.visit(tree)
         ast.fix_missing_locations(new_tree)

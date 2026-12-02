@@ -10,8 +10,10 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from wqb_harness.core.config import load_settings
+from wqb_harness.core.corr_policy import pc_hard_max
 from wqb_harness.core.quota import QuotaGuard
 from wqb_harness.core.storage import StorageManager
+from wqb_harness.core.batch_policy import batch_bounds, describe_batch_policy
 from wqb_harness.pipelines.payout_common import normalize_margin_bps
 
 
@@ -33,8 +35,15 @@ def build_mining_brief(
     remaining_quota = quota.remaining_today()
 
     gate_cfg = full_cfg.get("expression_gate") or {}
+    # P1-3: Tier A / Tier B counts follow family_strategy.pc_hard_max instead of a
+    # duplicated 0.70 literal (which drifted from the submission gate).
+    pc_ceiling = pc_hard_max(full_cfg)
+    batch_min, batch_default, batch_max = batch_bounds(full_cfg, reg)
     guardrails = {
-        "exact_batch_size": int((full_cfg.get("simulation") or {}).get("exact_batch_size", 4)),
+        "batch_min_size": batch_min,
+        "batch_size": batch_default,
+        "batch_max_size": batch_max,
+        "batch_policy": describe_batch_policy(full_cfg, reg),
         "max_total_operators": int(gate_cfg.get("max_total_operators", 20)),
         "max_distinct_operators": int(gate_cfg.get("max_distinct_operators", 12)),
         "max_group_backfill": int(gate_cfg.get("max_group_backfill", 2)),
@@ -42,6 +51,7 @@ def build_mining_brief(
         "forbid_stacked_weapons": bool(gate_cfg.get("forbid_stacked_weapons", True)),
         "forbid_bare_vector": bool(gate_cfg.get("forbid_bare_vector", True)),
         "submitted_field_ban_days": int((full_cfg.get("anti_overfit_and_dedup") or {}).get("submitted_field_ban_days", 90)),
+        "pc_ceiling": pc_ceiling,
     }
 
     ban_days = guardrails["submitted_field_ban_days"]
@@ -53,14 +63,14 @@ def build_mining_brief(
             SELECT
                 COUNT(*),
                 SUM(CASE WHEN fail_ra_count = 0 AND status NOT IN ('QUICK_SIMULATED', 'QUICK_CANDIDATE') THEN 1 ELSE 0 END),
-                SUM(CASE WHEN fail_ra_count = 0 AND status NOT IN ('QUICK_SIMULATED', 'QUICK_CANDIDATE') AND prod_corr IS NOT NULL AND prod_corr < 0.70 THEN 1 ELSE 0 END),
+                SUM(CASE WHEN fail_ra_count = 0 AND status NOT IN ('QUICK_SIMULATED', 'QUICK_CANDIDATE') AND prod_corr IS NOT NULL AND prod_corr < ? THEN 1 ELSE 0 END),
                 SUM(CASE WHEN fail_ra_count = 0 AND status NOT IN ('QUICK_SIMULATED', 'QUICK_CANDIDATE') AND prod_corr IS NULL AND COALESCE(sharpe, 0) >= 1.60 THEN 1 ELSE 0 END),
                 SUM(CASE WHEN status = 'QUICK_CANDIDATE' THEN 1 ELSE 0 END),
                 SUM(CASE WHEN status = 'QUICK_SIMULATED' THEN 1 ELSE 0 END)
             FROM alphas_record
             WHERE region = ? AND delay = ?
             """,
-            (reg, dly),
+            (pc_ceiling, reg, dly),
         ).fetchone()
 
         tier_a_rows = conn.execute(
@@ -69,11 +79,11 @@ def build_mining_brief(
             FROM alphas_record
             WHERE region = ? AND delay = ? AND fail_ra_count = 0
               AND status NOT IN ('QUICK_SIMULATED', 'QUICK_CANDIDATE')
-              AND alpha_id IS NOT NULL AND prod_corr IS NOT NULL AND prod_corr < 0.70
+              AND alpha_id IS NOT NULL AND prod_corr IS NOT NULL AND prod_corr < ?
             ORDER BY sharpe DESC
             LIMIT 5
             """,
-            (reg, dly),
+            (reg, dly, pc_ceiling),
         ).fetchall()
 
         tier_b_rows = conn.execute(
@@ -215,12 +225,12 @@ def format_mining_brief_md(brief: dict[str, Any]) -> str:
         "",
         f"- **Quota (FULL mode)**: `{q['remaining_today']}` / `{q['daily_sim_limit']}` remaining today | **Default Mode**: `{brief.get('default_sim_mode', 'QUICK')}` (QUICK = unlimited daily quota)",
         f"- **DB Pool**: `{c['total_sims']}` sims | `{c['zero_fail']}` FULL ZERO-FAIL | "
-        f"`{c['tier_a']}` Tier A (PC<0.70) | `{c['tier_b_pending_pc']}` Tier B (pending PC) | "
+        f"`{c['tier_a']}` Tier A (PC<{g['pc_ceiling']:.2f}) | `{c['tier_b_pending_pc']}` Tier B (pending PC) | "
         f"`{c['quick_candidates']}` Quick Candidates (`{c['quick_simulated']}` Quick Sim) | "
         f"`{c['banned_fields_90d']}` banned fields (90d)",
         "",
         "## Hard Guardrails (Enforced by expression_gate)",
-        f"- `exact_batch_size`: `{g['exact_batch_size']}` | `max_total_operators`: `{g['max_total_operators']}` | "
+        f"- `batch_size`: `{g['batch_policy']}` | `max_total_operators`: `{g['max_total_operators']}` | "
         f"`max_distinct_operators`: `{g['max_distinct_operators']}`",
         f"- `max_group_backfill`: `{g['max_group_backfill']}` | `max_expression_chars`: `{g['max_expression_chars']}` | "
         f"`forbid_stacked_weapons`: `{g['forbid_stacked_weapons']}` | `forbid_bare_vector`: `{g['forbid_bare_vector']}`",
@@ -228,7 +238,7 @@ def format_mining_brief_md(brief: dict[str, Any]) -> str:
     ]
 
     if brief["top_tier_a"]:
-        lines.append("## Top Tier A (Verified PC < 0.70)")
+        lines.append(f"## Top Tier A (Verified PC < {g['pc_ceiling']:.2f})")
         lines.append("| Alpha ID | Dataset | Sharpe | Fitness | Margin(bps) | ProdCorr |")
         lines.append("| :--- | :--- | :---: | :---: | :---: | :---: |")
         for r in brief["top_tier_a"]:

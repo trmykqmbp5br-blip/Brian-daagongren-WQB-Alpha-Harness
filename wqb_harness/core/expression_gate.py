@@ -280,9 +280,14 @@ def check_expression(
             elif eff_slot == "PPA":
                 if int(delay) != 1:
                     errors.append(f"PPA slot requires delay=1, got delay={delay}")
-                if cm.ppa_calls > 8 or cm.field_count > 3:
+                # KB 42973293006231 / 44529018842775 / 45243923553815: Power Pool entry is
+                # "唯一算子数量 <= 8 且 唯一非分组字段 <= 3" - a UNIQUE-operator cap, not a
+                # call cap. Judging by call count rejected expressions such as
+                # add(add(..., rank(a)), rank(b)) that are perfectly legal on the platform.
+                if cm.genius_distinct_ops > 8 or cm.field_count > 3:
                     errors.append(
-                        f"PPA slot requires ppa_calls <= 8 and field_count <= 3 (got ppa_calls={cm.ppa_calls}, fields={cm.field_count})"
+                        "PPA slot requires unique_ops <= 8 and non_group_fields <= 3 "
+                        f"(got unique_ops={cm.genius_distinct_ops}, fields={cm.field_count})"
                     )
         except Exception:
             pass

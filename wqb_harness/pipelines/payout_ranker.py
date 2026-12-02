@@ -1,6 +1,6 @@
 """VF / PC / OS Expected Payout Ranker & Greedy Orthogonal Portfolio Selector.
 
-Recommends ONLY Tier A alphas (ZERO-FAIL + officially verified ProdCorr < 0.70);
+Recommends ONLY Tier A alphas (ZERO-FAIL + fresh ProdCorr below family_strategy.pc_hard_max);
 unverified Tier B alphas are reported separately in `tier_b_pending_pc`.
 All pairwise SelfCorr calculations strictly use daily incremental returns (`.diff()`).
 """
@@ -21,6 +21,7 @@ from wqb_harness.core.corr_policy import (
     pc_ideal_max as pc_ideal_max_fn,
     pc_ttl_hours,
     self_corr_hard_max as self_corr_hard_max_fn,
+    self_corr_strict_max as self_corr_strict_max_fn,
 )
 from wqb_harness.core.gates import (
     compute_value_factor_diversity,
@@ -350,11 +351,12 @@ def _build_report(
     corr_df: pd.DataFrame,
     tier_b_pending: Sequence[dict[str, Any]],
     portfolio_health: dict[str, Any] | None = None,
+    pc_ceiling: float = 0.70,
 ) -> str:
     lines: list[str] = [
         f"# {region} Model Payout Ranking & Orthogonal Portfolio",
         "",
-        f"- **Tier A (ZERO-FAIL + Verified ProdCorr < 0.70)**: `{tier_a_count}`",
+        f"- **Tier A (ZERO-FAIL + fresh ProdCorr < {pc_ceiling:.2f})**: `{tier_a_count}`",
         f"- **Tier B (ZERO-FAIL, ProdCorr Pending)**: `{tier_b_count}`",
         f"- **Orthogonal Portfolio Rule**: Tier A only, pairwise daily-increment `SelfCorr <= {max_pair_corr:.2f}`",
         "- **Safety**: All candidates remain `PENDING_REVIEW` (never auto-submitted or auto-blued).",
@@ -443,6 +445,10 @@ def rank_payout(
     # settings.yaml actually governs behaviour, and so the PC band matches the score.
     pc_hard_cfg = pc_hard_max_cfg_fn(full_cfg)
     pc_ideal_max_cfg = pc_ideal_max_fn(full_cfg)
+    # P1-3: the SELF_CORR_VETO threshold is the family_strategy admission ceiling, so the
+    # demotion logic and the portfolio selector cannot disagree about what "too correlated"
+    # means. max_pair_corr=None is what makes the YAML value take effect.
+    self_corr_strict_threshold = self_corr_strict_max_fn(full_cfg)
     if max_pair_corr is None:
         max_pair_corr = self_corr_hard_max_fn(full_cfg)
 
@@ -559,6 +565,8 @@ def rank_payout(
             turnover=float(tvr) if tvr is not None else None,
             prod_corr=pc_for_gate,
             self_corr=float(stored_sc) if stored_sc is not None else os_corr,
+            pc_hard_max=pc_hard_cfg,
+            self_corr_hard_max=self_corr_strict_threshold,
         )
         # BUG-01: the Genius Net-Impact gate must actually VETO, not just be recorded.
         genius_vetoes = (
@@ -650,7 +658,8 @@ def rank_payout(
     health = _compute_selected_portfolio_health(selected, os_pnls, reg, rolling_years=4)
 
     report = _build_report(
-        reg, len(tier_a), len(tier_b), max_pair_corr, selected, corr_a, tier_b, portfolio_health=health
+        reg, len(tier_a), len(tier_b), max_pair_corr, selected, corr_a, tier_b,
+        portfolio_health=health, pc_ceiling=pc_hard_cfg,
     )
     return {
         "region": reg,

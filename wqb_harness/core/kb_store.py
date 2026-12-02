@@ -931,7 +931,7 @@ class KBStore:
         cat_clean = (category or "general").strip() or "general"
 
         if slot_u == "PPA":
-            slot_rule = "PPA: delay=1, ppa_calls<=8, fields<=3"
+            slot_rule = "PPA: delay=1, unique_ops<=8, non_group_fields<=3"
         elif slot_u in {"PURE_ATOM", "PYRAMID_RA"}:
             slot_rule = f"{slot_u}: D1 requires ops>8 or fields>3 (Lesson 61); keep <=20 total ops, <=2 group_backfill"
         else:

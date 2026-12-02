@@ -338,7 +338,7 @@ def _build_parser(default_max_sims: int) -> argparse.ArgumentParser:
     # 8. Account Pyramid Radar & Zero-AI 6-Step Field Prober (Phase B)
     p_rad = sub.add_parser("radar", parents=[common], help="Scan Pyramid multiplier gaps & active competitions")
 
-    p_prb = sub.add_parser("probe-fields", parents=[common], help="Run zero-AI 6-step Exact-4 datafield probes")
+    p_prb = sub.add_parser("probe-fields", parents=[common], help="Run zero-AI 6-step datafield probes")
     p_prb.add_argument("--region", required=True)
     p_prb.add_argument("--delay", type=int, default=1)
     p_prb.add_argument("--universe", required=True)
@@ -348,12 +348,12 @@ def _build_parser(default_max_sims: int) -> argparse.ArgumentParser:
     p_prb.add_argument("--max-sims", type=int, default=8)
 
     # 9. Payout workflow modules (process reengineering handover)
-    p_rw = sub.add_parser("run-wave", parents=[common], help="Run Exact-4 wave JSON with multi-slot workers")
+    p_rw = sub.add_parser("run-wave", parents=[common], help="Run wave JSON with multi-slot workers")
     p_rw.add_argument("--wave", action="append", required=True, help="Wave JSON path (repeatable)")
     p_rw.add_argument("--slots", type=int, default=4)
-    p_rw.add_argument("--max-sims", type=int, default=None, help="Hard budget, positive multiple of 4 (optional in QUICK mode)")
+    p_rw.add_argument("--max-sims", type=int, default=None, help="Hard simulation budget in sims, any positive int (optional in QUICK mode)")
     p_rw.add_argument("--global-slots", type=int, default=None, help="Cross-process sim slot cap")
-    p_rw.add_argument("--carry-path", default=None, help="Carry-forward file for <4 leftovers")
+    p_rw.add_argument("--carry-path", default=None, help="Carry-forward file for sub-minimum leftovers")
     p_rw.add_argument("--sim-mode", choices=["QUICK", "FULL"], default=None, help="Override simulationMode (QUICK|FULL)")
     p_rw.add_argument("--require-seal", action="store_true", help="Reject unsealed/hand-written wave JSON")
     p_rw.add_argument("--allow-unsealed-wave", action="store_true", help="Explicitly allow unsealed wave JSON in live mode")
@@ -367,14 +367,14 @@ def _build_parser(default_max_sims: int) -> argparse.ArgumentParser:
     p_pcd.add_argument("--prune-corr", type=float, default=0.85, help="Local daily SelfCorr pre-pruning threshold")
     p_pcd.add_argument("--backfill", action="store_true", help="Opt-in one-time PC backfill (default off)")
 
-    p_cs = sub.add_parser("compile-spec", parents=[common], help="Compile a lightweight hypothesis Spec into Exact-4 waves")
+    p_cs = sub.add_parser("compile-spec", parents=[common], help="Compile a lightweight hypothesis Spec into waves")
     p_cs.add_argument("--spec", required=True)
     p_cs.add_argument("--out", required=True)
     p_cs.add_argument("--sim-mode", choices=["QUICK", "FULL"], default=None, help="Override simulationMode (default from settings.yaml)")
     p_cs.add_argument("--require-envelope", action="store_true", help="Require envelope_sha256 provenance on spec")
     p_cs.add_argument("--allow-unsealed-spec", action="store_true", help="Explicitly allow spec without envelope_sha256 in live mode")
 
-    p_ep = sub.add_parser("evolve-payout", parents=[common], help="Generate next-gen Exact-4 evolution wave from DB")
+    p_ep = sub.add_parser("evolve-payout", parents=[common], help="Generate next-gen evolution wave from DB")
     p_ep.add_argument("--region", default="DEU")
     p_ep.add_argument("--out", required=True)
     p_ep.add_argument("--max-batches", type=int, default=60)
@@ -383,18 +383,18 @@ def _build_parser(default_max_sims: int) -> argparse.ArgumentParser:
     p_ep.add_argument("--review-out", default=None, help="AI review summary JSON path")
     p_ep.add_argument("--sim-mode", choices=["QUICK", "FULL"], default=None, help="Override simulationMode (default from settings.yaml)")
 
-    p_pq = sub.add_parser("promote-quick", parents=[common], help="Promote QUICK_CANDIDATE alphas into FULL Exact-4 verification wave")
+    p_pq = sub.add_parser("promote-quick", parents=[common], help="Promote QUICK_CANDIDATE alphas into a FULL verification wave")
     p_pq.add_argument("--region", default="DEU")
     p_pq.add_argument("--delay", type=int, default=1, help="Target delay (0, 1, or -1 for all delays in region)")
     p_pq.add_argument("--out", required=True)
     p_pq.add_argument("--max-batches", type=int, default=20)
-    p_pq.add_argument("--carry-path", default=None, help="Optional carry-forward JSON for <4 remainders")
+    p_pq.add_argument("--carry-path", default=None, help="Optional carry-forward JSON for sub-minimum remainders")
     p_pq.add_argument("--no-coalesce-settings", action="store_true", help="Disable soft (decay/truncation) coalescing")
     p_pq.add_argument("--allow-ppa", action="store_true", help="Relaxed Sharpe>=1.25 / Fitness>=0.70 (D1 PPA-eligible only)")
 
     p_rp = sub.add_parser("rank-payout", parents=[common], help="Rank VF/PC/OS payout & select orthogonal portfolio")
     p_rp.add_argument("--region", default="DEU")
-    p_rp.add_argument("--max-pair-corr", type=float, default=0.50)
+    p_rp.add_argument("--max-pair-corr", type=float, default=None, help="Override family_strategy.self_corr_hard_max")
     p_rp.add_argument("--top-n", type=int, default=8)
     p_rp.add_argument("--write-report", default=None)
     p_rp.add_argument("--require-audited", action="store_true", help="Only rank FinalAuditor-verified alphas")
@@ -412,7 +412,7 @@ def _build_parser(default_max_sims: int) -> argparse.ArgumentParser:
     p_ce.add_argument("--no-preserve-ppa", action="store_true", help="Allow add->double-subtract even if PPA calls > 8")
     p_ce.add_argument("--json", action="store_true")
 
-    p_sw = sub.add_parser("settings-sweep", parents=[common], help="ZX39697 Stage-1 PnL dedup & single-axis Exact-4 sweep")
+    p_sw = sub.add_parser("settings-sweep", parents=[common], help="ZX39697 Stage-1 PnL dedup & single-axis sweep")
     p_sw.add_argument("--region", default="DEU")
     p_sw.add_argument("--delay", type=int, default=1)
     p_sw.add_argument("--dataset", default=None)
@@ -423,7 +423,7 @@ def _build_parser(default_max_sims: int) -> argparse.ArgumentParser:
 
     p_ph = sub.add_parser("portfolio-health", parents=[common], help="Report ZX39697 rho_bar, Combined Sharpe & VF diversity")
     p_ph.add_argument("--region", default="DEU")
-    p_ph.add_argument("--max-pair-corr", type=float, default=0.50)
+    p_ph.add_argument("--max-pair-corr", type=float, default=None, help="Override family_strategy.self_corr_hard_max")
     p_ph.add_argument("--top-n", type=int, default=8)
     p_ph.add_argument("--json", action="store_true")
 
@@ -472,7 +472,7 @@ def _build_parser(default_max_sims: int) -> argparse.ArgumentParser:
     p_mb.add_argument("--field-limit", type=int, default=80)
     p_mb.add_argument("--json", action="store_true")
 
-    p_cse = sub.add_parser("compile-seeds", parents=[common], help="Compile PENDING seed_signals into Exact-4 Wave JSON")
+    p_cse = sub.add_parser("compile-seeds", parents=[common], help="Compile PENDING seed_signals into Wave JSON")
     p_cse.add_argument("--region", default="DEU")
     p_cse.add_argument("--delay", type=int, default=1)
     p_cse.add_argument("--universe", default="TOP500")
@@ -978,7 +978,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             st = StorageManager(db_path=_resolve_db_path(args), config=cfg)
             rank_payout_to_file(
                 st, region=args.region, cfg=cfg,
-                max_pair_corr=float(args.max_pair_corr), top_n=int(args.top_n),
+                max_pair_corr=(
+                    float(args.max_pair_corr) if args.max_pair_corr is not None else None
+                ),
+                top_n=int(args.top_n),
                 write_report=args.write_report,
                 require_audited=bool(getattr(args, "require_audited", False)),
             )
@@ -1051,7 +1054,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 region=args.region,
                 cfg=cfg,
                 top_n=int(args.top_n),
-                max_pair_corr=float(args.max_pair_corr),
+                max_pair_corr=(
+                    float(args.max_pair_corr) if args.max_pair_corr is not None else None
+                ),
             )
             payload = {
                 "region": res["region"],
@@ -1126,21 +1131,27 @@ def main(argv: Sequence[str] | None = None) -> int:
             rows = st.submit_ledger_rows(
                 region=args.region, quota_date=day, limit=200
             )
-            used_regular = st.submission_slots_used(region=args.region or "", quota_date=day)
+            # P0-1: the 4+1 allowance is ACCOUNT-WIDE per US-Eastern day, so the count
+            # is never filtered by region unless the operator asks for a breakdown.
+            used_regular = st.submission_slots_used(quota_date=day, slot_kind="REGULAR")
+            used_super = st.submission_slots_used(quota_date=day, slot_kind="SUPER")
             payload = {
                 "quota_date": day,
                 "regular_used": used_regular,
                 "regular_cap": int((cfg.get("submit") or {}).get("daily_regular_slots", 4)),
+                "super_used": used_super,
                 "super_cap": int((cfg.get("submit") or {}).get("daily_super_slots", 1)),
+                "region_filter": args.region,
                 "rows": rows,
             }
             if bool(getattr(args, "json", False)):
                 print(json.dumps(payload, ensure_ascii=False, indent=2))
             else:
+                scope = f" (row filter: {args.region.upper()})" if args.region else ""
                 print(
-                    f"# Submission Slots {day}\n"
+                    f"# Submission Slots {day} — account-wide{scope}\n"
                     f"- regular: {used_regular}/{payload['regular_cap']}"
-                    f" | super: 0/{payload['super_cap']}"
+                    f" | super: {used_super}/{payload['super_cap']}"
                 )
                 for row in rows:
                     print(

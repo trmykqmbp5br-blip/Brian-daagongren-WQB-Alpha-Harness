@@ -1,4 +1,6 @@
 """Continuous 300s-locked ProdCorr Audit Daemon with:
+  0. A2 TTL re-queue: a ProdCorr older than ``correlation.prod_corr_ttl_hours`` (24h)
+     goes back in the queue below untested candidates, so nothing is stranded in Tier B
   1. FailureCooldown persistence (avoids hammering transient failing IDs)
   2. Opt-in known ProdCorr backfill from config/known_prodcorr.json
   3. Local daily-increment SelfCorr > prune_corr_threshold (default 0.85) pre-pruning
@@ -10,11 +12,12 @@ import json
 import logging
 import sqlite3
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 from wqb_harness.core.config import DEFAULT_DATA_DIR, PACKAGE_ROOT, load_settings
+from wqb_harness.core.corr_policy import pc_hard_max, pc_ttl_hours
 from wqb_harness.core.local_corr import (
     compute_local_self_corr_stats,
     evaluate_local_corr_dual_mode,
@@ -144,7 +147,7 @@ def _parse_pnl(raw: str | None) -> dict[str, float]:
 
 
 def _load_checked_reference_pnls(
-    db_path: Path, region: str
+    db_path: Path, region: str, *, pc_ceiling: float = 0.70
 ) -> tuple[dict[str, dict[str, float]], dict[str, tuple[float, dict[str, float]]]]:
     failed_pnls: dict[str, dict[str, float]] = {}
     passed_info: dict[str, tuple[float, dict[str, float]]] = {}
@@ -170,7 +173,7 @@ def _load_checked_reference_pnls(
         pnl = _parse_pnl(pnl_raw)
         if not pnl:
             continue
-        if float(pc) >= 0.70:
+        if float(pc) >= float(pc_ceiling):
             failed_pnls[str(aid)] = pnl
         else:
             passed_info[str(aid)] = (float(sh or 0.0), pnl)
@@ -333,6 +336,11 @@ def run_daemon(
             crowded_fields = dict(json.loads(crowded_fields_path.read_text(encoding="utf-8")))
         except (OSError, ValueError):
             crowded_fields = {}
+    # A2: a ProdCorr snapshot is only evidence for one TTL window (default 24h). The
+    # old query was ``AND prod_corr IS NULL``, so once a value aged out of Tier A in
+    # payout_ranker it was never re-measured and the alpha was stuck in Tier B forever.
+    ttl_hours = pc_ttl_hours(cfg)
+    ceiling = pc_hard_max(cfg)
     family_rep_only = bool(pc_cfg.get("family_representative_only", True))
     local_corr_mode = str(pc_cfg.get("local_corr_mode", "SELF_ONLY")).upper()
     max_ppac_corr = float(pc_cfg.get("max_ppac_corr", 0.50))
@@ -349,11 +357,17 @@ def run_daemon(
     results: list[dict[str, Any]] = []
 
     while checked < int(max_checks):
-        failed_pnls, passed_info = _load_checked_reference_pnls(resolved_db, region)
+        failed_pnls, passed_info = _load_checked_reference_pnls(
+            resolved_db, region, pc_ceiling=ceiling
+        )
         reg_os_pnls = storage.get_os_pnls(region) if local_corr_mode == "PPA_AND_SELF" else {}
         ppa_os_pnls = storage.get_ppa_pnls(region) if local_corr_mode == "PPA_AND_SELF" else {}
         checked_families = _load_checked_families(resolved_db, region) if family_rep_only else set()
         checked_datasets = _load_checked_datasets(resolved_db, region) if family_rep_only else set()
+        # A2: re-queue candidates whose ProdCorr is missing, unstamped, or older than
+        # the TTL. Untested candidates sort ahead of expired-but-high-quality ones so a
+        # fresh idea never waits behind a re-measurement.
+        cutoff = (datetime.now(timezone.utc) - timedelta(hours=float(ttl_hours))).isoformat()
         con = sqlite3.connect(str(resolved_db))
         try:
             rows = con.execute(
@@ -363,18 +377,22 @@ def run_daemon(
                 WHERE region = ?
                   AND fail_ra_count = 0
                   AND status NOT IN ('QUICK_SIMULATED', 'QUICK_CANDIDATE', 'QUICK_PROMOTED')
-                  AND prod_corr IS NULL
+                  AND (
+                      prod_corr IS NULL
+                      OR prod_corr_at IS NULL
+                      OR prod_corr_at < ?
+                  )
                   AND alpha_id IS NOT NULL
                   AND COALESCE(sharpe, 0) >= ?
                   AND COALESCE(fitness, 0) >= ?
-                ORDER BY (
+                ORDER BY (prod_corr IS NOT NULL) ASC, (
                     COALESCE(sharpe, 0) * 0.45
                     + COALESCE(fitness, 0) * 0.40
                     + MIN(CASE WHEN ABS(COALESCE(margin, 0)) < 1.0 THEN COALESCE(margin, 0) * 10000.0 ELSE COALESCE(margin, 0) END, 45.0) * 0.015
                 ) DESC
                 LIMIT 50
                 """,
-                (region.upper(), float(min_sharpe), float(min_fitness)),
+                (region.upper(), cutoff, float(min_sharpe), float(min_fitness)),
             ).fetchall()
         finally:
             con.close()
@@ -475,7 +493,7 @@ def run_daemon(
             finally:
                 con.close()
             checked += 1
-            if pc < 0.70:
+            if pc < ceiling:
                 passed_70 += 1
                 if pc < 0.55:
                     passed_55 += 1

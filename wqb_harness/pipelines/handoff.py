@@ -132,7 +132,9 @@ def build_handoff_summary(
                 """
                 SELECT batch_hash, location_url, status, created_at
                 FROM inflight_batches
-                WHERE status NOT IN ('DONE', 'COMPLETED', 'FAILED', 'CANCELLED')
+                WHERE status NOT IN (
+                    'DONE', 'COMPLETED', 'FAILED', 'CANCELLED', 'CANCELLED_TIMEOUT'
+                )
                 ORDER BY created_at DESC
                 LIMIT 20
                 """
@@ -154,19 +156,21 @@ def build_handoff_summary(
         {
             "slot": "PPA",
             "priority": "NORMAL",
-            "constraint": "delay=1, ppa_calls<=8, fields<=3",
+            "constraint": "delay=1, unique_ops<=8, non_group_fields<=3 (KB 42973293006231)",
             "os_ppa_count": os_counts["ppa"],
         },
         {
             "slot": "PURE_ATOM",
             "priority": "ATOM_RECOVERY_PRIORITY" if atom_recovery_priority else "NORMAL",
-            "constraint": "ops>8 or fields>3 on D1 (Lesson 61)",
+            # Lesson 61 (KB 45027857179415): violating this force-routes the alpha to PPA
+            # and yields HTTP 403 once the daily PPA quota is spent.
+            "constraint": "unique_ops>8 or non_group_fields>3 on D1 (Lesson 61 / else HTTP 403)",
             "S_A": scores_30d["S_A"],
         },
         {
             "slot": "PYRAMID_RA",
             "priority": "NORMAL",
-            "constraint": "ops>8 or fields>3 on D1; multi-dataset pyramid",
+            "constraint": "unique_ops>8 or non_group_fields>3 on D1 (else HTTP 403); multi-dataset pyramid",
             "S_P": scores_30d["S_P"],
         },
         {
