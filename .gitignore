@@ -1,3 +1,7 @@
+# One-off review / patch guides handed to the agent. Local scratch, not source.
+Wqb Harness *.md
+wqb_harness *代码审查修复方案*.md
+
 .venv/
 __pycache__/
 *.pyc
