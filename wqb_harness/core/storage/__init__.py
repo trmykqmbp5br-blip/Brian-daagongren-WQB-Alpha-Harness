@@ -24,9 +24,10 @@ from .optimization import OptimizationMixin
 from .cache import CacheMixin
 from .jobs import JobsMixin
 from .probe import ProbeMixin
+from .submit import SubmitLedgerMixin
 
 
-class StorageManager(AlphasMixin, FieldsMixin, OsPnlMixin, OfficialLimitsMixin, ReviewMixin, SeedsMixin, OptimizationMixin, CacheMixin, JobsMixin, ProbeMixin, StorageMixinBase):
+class StorageManager(AlphasMixin, FieldsMixin, OsPnlMixin, OfficialLimitsMixin, ReviewMixin, SeedsMixin, OptimizationMixin, CacheMixin, JobsMixin, ProbeMixin, SubmitLedgerMixin, StorageMixinBase):
     """SQLite persistence layer."""
 
 

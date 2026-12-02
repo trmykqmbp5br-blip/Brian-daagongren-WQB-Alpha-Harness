@@ -15,6 +15,11 @@ from wqb_harness.core.backup import backup_sqlite
 from .schema import compute_alpha_md5, DuplicateBatchError, _parse_iso_datetime, _normalize_now
 
 
+def _now_iso() -> str:
+    """UTC ISO-8601 timestamp used for correlation observation stamps (A2)."""
+    return datetime.now(timezone.utc).isoformat()
+
+
 class AlphasMixin:
     """Mixin providing alphas storage operations."""
 
@@ -56,6 +61,10 @@ class AlphasMixin:
         )
         eff_family_id = family_id or self._family_for(tier, dataset_id, seed_id, eff_parent_id, canonical)
         eff_slot_type = str(slot_type or "RA").upper()
+        # A2: stamp only the correlation values that actually arrive in THIS write, so an
+        # observation time can never be refreshed without a new measurement.
+        self_corr_at_val = _now_iso() if self_corr is not None else None
+        prod_corr_at_val = _now_iso() if prod_corr is not None else None
 
         sql = """
         INSERT INTO alphas_record (
@@ -63,9 +72,10 @@ class AlphasMixin:
             region, universe, delay, neutralization, decay, truncation, max_trade,
             dataset_id, seed_id, parent_alpha_id, parent_alpha_ids_json,
             sharpe, fitness, turnover, margin, long_count, short_count,
-            fail_ra_count, self_corr, prod_corr, status, checks_json, yearly_stats_json,
+            fail_ra_count, self_corr, prod_corr, self_corr_at, prod_corr_at,
+            status, checks_json, yearly_stats_json,
             tier, review_json, rank_sign_ratio, pnl_json, family_id, template_id, slot_type, dsr
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(md5_hash) DO UPDATE SET
             alpha_id = COALESCE(excluded.alpha_id, alphas_record.alpha_id),
             sharpe = COALESCE(excluded.sharpe, alphas_record.sharpe),
@@ -77,6 +87,8 @@ class AlphasMixin:
             fail_ra_count = excluded.fail_ra_count,
             self_corr = COALESCE(excluded.self_corr, alphas_record.self_corr),
             prod_corr = COALESCE(excluded.prod_corr, alphas_record.prod_corr),
+            self_corr_at = COALESCE(excluded.self_corr_at, alphas_record.self_corr_at),
+            prod_corr_at = COALESCE(excluded.prod_corr_at, alphas_record.prod_corr_at),
             status = excluded.status,
             checks_json = COALESCE(excluded.checks_json, alphas_record.checks_json),
             yearly_stats_json = COALESCE(excluded.yearly_stats_json, alphas_record.yearly_stats_json),
@@ -115,6 +127,8 @@ class AlphasMixin:
             int(fail_ra_count),
             self_corr,
             prod_corr,
+            self_corr_at_val,
+            prod_corr_at_val,
             status,
             checks_json,
             yearly_json,

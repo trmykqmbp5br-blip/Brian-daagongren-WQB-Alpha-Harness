@@ -42,6 +42,8 @@ CREATE TABLE IF NOT EXISTS alphas_record (
     fail_ra_count INTEGER DEFAULT 0,
     self_corr REAL,
     prod_corr REAL,
+    self_corr_at TIMESTAMP,
+    prod_corr_at TIMESTAMP,
     status TEXT NOT NULL DEFAULT 'SIMULATED',
     checks_json TEXT,
     yearly_stats_json TEXT,
@@ -247,6 +249,22 @@ CREATE TABLE IF NOT EXISTS daemon_state (
     key TEXT PRIMARY KEY, value TEXT, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
+-- 14b. A1: daily submission-slot ledger (4 regular + 1 Super per US-Eastern day)
+CREATE TABLE IF NOT EXISTS submit_ledger (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    quota_date TEXT NOT NULL,
+    alpha_id TEXT NOT NULL,
+    region TEXT NOT NULL DEFAULT '',
+    slot_kind TEXT NOT NULL DEFAULT 'REGULAR',
+    outcome TEXT NOT NULL DEFAULT 'SUBMITTED',
+    http_status INTEGER,
+    notes TEXT,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_submit_ledger_day ON submit_ledger(quota_date, region, slot_kind);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_submit_ledger_alpha_day
+    ON submit_ledger(quota_date, alpha_id, slot_kind);
+
 -- 12. T10: daily simulation quota ledger
 CREATE TABLE IF NOT EXISTS quota_ledger (
     quota_date TEXT PRIMARY KEY,
@@ -294,6 +312,7 @@ _TABLE_NAMES: tuple[str, ...] = (
     "job_queue",
     "daemon_state",
     "quota_ledger",
+    "submit_ledger",
     "review_decisions",
     "notifications",
 )
@@ -302,6 +321,11 @@ _TABLE_NAMES: tuple[str, ...] = (
 _COLUMN_MIGRATIONS: dict[str, tuple[tuple[str, str], ...]] = {
     "alphas_record": (
         ("tier", "ALTER TABLE alphas_record ADD COLUMN tier INTEGER NOT NULL DEFAULT 0"),
+        # A2: ProdCorr/SelfCorr are SNAPSHOTS, not permanent facts. Without a timestamp
+        # an alpha optimised yesterday keeps scoring on a stale PC (KB 44790178030487:
+        # "相关性测一次就记账，不要复测；隔天的值一律作废").
+        ("prod_corr_at", "ALTER TABLE alphas_record ADD COLUMN prod_corr_at TIMESTAMP"),
+        ("self_corr_at", "ALTER TABLE alphas_record ADD COLUMN self_corr_at TIMESTAMP"),
         ("review_json", "ALTER TABLE alphas_record ADD COLUMN review_json TEXT"),
         ("rank_sign_ratio", "ALTER TABLE alphas_record ADD COLUMN rank_sign_ratio REAL"),
         ("parent_alpha_ids_json", "ALTER TABLE alphas_record ADD COLUMN parent_alpha_ids_json TEXT"),
