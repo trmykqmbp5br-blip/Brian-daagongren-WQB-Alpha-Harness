@@ -165,11 +165,6 @@ def check_expression(
     if len(expr) > gc.max_expression_chars:
         errors.append("expression length %d > %d" % (len(expr), gc.max_expression_chars))
 
-    fastplus_fields: dict[str, list[str]] = {}
-    if gc.use_fastplus:
-        fp_errors, fastplus_fields = _fastplus_precheck(expr)
-        errors.extend(fp_errors)
-
     gb = count_group_backfill(expr)
     if gb > gc.max_group_backfill:
         errors.append("group_backfill count %d > %d" % (gb, gc.max_group_backfill))
@@ -193,6 +188,12 @@ def check_expression(
             from wqb_harness.core.operator_contracts import validate_operator_contracts
             repaired, _repairs = repair_expression(expr)
             repaired_for_fields = repaired
+            # fastplus has dated operator signatures (e.g. ts_backfill only takes a
+            # positional window). Run it on the project-normalized expression so
+            # supported keyword forms (lookback=63) are not false-rejected.
+            if gc.use_fastplus:
+                fp_errors, _fp_fields = _fastplus_precheck(repaired)
+                errors.extend(fp_errors)
             used_operators, used_fields = extract_identifiers(repaired)
             bad_groups = _find_misused_group_fields(repaired_for_fields)
             if bad_groups:
@@ -232,6 +233,9 @@ def check_expression(
                 errors.append("distinct operator count %d > %d" % (distinct_ops, gc.max_distinct_operators))
         except SyntaxError:
             pass
+        if gc.use_fastplus:
+            fp_errors, _fp_fields = _fastplus_precheck(expr)
+            errors.extend(fp_errors)
 
     eff_slot = str(slot_type or gc.slot_type or "").strip().upper()
     if eff_slot and not any("SyntaxError" in e or "AST" in e for e in errors):
