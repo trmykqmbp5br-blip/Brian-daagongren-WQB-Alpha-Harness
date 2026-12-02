@@ -24,7 +24,7 @@ from wqb_harness.core.brain_api import (
     submit_alpha_request,
 )
 from wqb_harness.core.config import load_settings
-from wqb_harness.core.corr_policy import is_prod_corr_fresh, pc_hard_max
+from wqb_harness.core.corr_policy import is_prod_corr_fresh, pc_hard_max, self_corr_hard_max
 from wqb_harness.core.expression_gate import check_expression, gate_config_from_cfg
 from wqb_harness.core.gates import evaluate_genius_net_impact
 from wqb_harness.core.quota import QuotaGuard
@@ -141,6 +141,7 @@ def preflight_check_alpha(
     if not skip_local_checks and int(fail_cnt or 0) > 0:
         errors.append(f"fail_ra_count={fail_cnt} > 0")
     pc_ceiling = pc_hard_max(full_cfg)
+    self_corr_ceiling = self_corr_hard_max(full_cfg)
     if not skip_pc_check and not row_dict["prod_corr_fresh"]:
         # A2: an expired -- or never stamped -- ProdCorr is not proof, even when the
         # number itself looks good. The platform re-measures, so must we.
@@ -209,6 +210,9 @@ def preflight_check_alpha(
             prod_corr=float(pc) if pc is not None else None,
             self_corr=(float(row_dict["self_corr"]) if row_dict.get("self_corr") is not None else None),
             pc_hard_max=pc_ceiling,
+            # Bug 4 fix: omitting this fell back to the 0.70 default, so the submitter
+            # silently accepted anything the ranker had already rejected at 0.50.
+            self_corr_hard_max=self_corr_ceiling,
         )
         row_dict["genius_net_impact"] = genius_res
         if not genius_res.get("passed", True):

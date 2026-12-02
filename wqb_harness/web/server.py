@@ -38,6 +38,11 @@ from wqb_harness.core.kb_sync import KBSyncManager
 from wqb_harness.core.storage import StorageManager
 from wqb_harness.core.task_exchange import TaskExchange
 from wqb_harness.core.wqb_adapter import WQBAdapter
+
+# Bug 2 fix: the module used ``logger.warning(...)`` in the auto-auth and dataset
+# catalogue failure paths without ever defining a logger, so any such failure turned
+# into a second NameError and the endpoint returned 500 instead of a diagnostic.
+logger = logging.getLogger("wqb_harness.web_server")
 from wqb_harness.pipelines.account_radar import AccountRadarPipeline
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"

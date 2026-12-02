@@ -13,7 +13,7 @@ from wqb_harness.core.ast_corrector import (
     load_operator_whitelist,
     repair_and_validate,
 )
-from wqb_harness.core.batch_policy import MIN_BATCH_SIZE, resolve_batch_size
+from wqb_harness.core.batch_policy import MIN_BATCH_SIZE, chunk_expressions, resolve_batch_size
 from wqb_harness.core.config import DEFAULT_DATA_DIR, get_region_config, load_settings
 from wqb_harness.core.gates import evaluate_ra_checks
 from wqb_harness.core.kb_store import KBStore, normalize_symptom_code
@@ -730,18 +730,25 @@ class SymptomOptimizerPipeline:
 
         budget.spend(needed_sims)
         sim_results = []
-        # A 3+1 (4-slot) or 6+2 (8-slot) prescription is ONE batch: the business slot
-        # layout has nothing to do with the transport batch size, so an 8-slot mother is
-        # sent as one request instead of being chopped into two 4-expression calls.
+        # A 3+1 (4-slot) or 6+2 (8-slot) prescription is a BUSINESS unit; the transport
+        # unit is the region batch window. Split through chunk_expressions so a window
+        # like GLB's 5 turns 8 slots into 5+3 instead of 5+... or, worse, a stray
+        # single-expression batch that the adapter refuses outright.
         batch_size = min(
             resolve_batch_size(self.cfg, region_upper),
             max(MIN_BATCH_SIZE, needed_sims),
         )
-        for offset in range(0, needed_sims, batch_size):
+        groups, leftover = chunk_expressions(
+            repaired_exprs, batch_size, min_size=MIN_BATCH_SIZE
+        )
+        if leftover:
+            raise RuntimeError(
+                f"slot layout produced a sub-minimum batch ({len(leftover)} expression(s)); "
+                f"refusing to simulate a single alpha (batch window floor={MIN_BATCH_SIZE})"
+            )
+        for group in groups:
             sim_results.extend(
-                self.adapter.submit_multi_simulation(
-                    repaired_exprs[offset : offset + batch_size], shared_settings
-                )
+                self.adapter.submit_multi_simulation(group, shared_settings)
             )
 
         strict_names = set(self.cfg.get("ra_strict_check_names", []))

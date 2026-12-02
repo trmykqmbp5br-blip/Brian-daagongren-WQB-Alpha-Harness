@@ -1143,6 +1143,9 @@ def ingest_evolve_task(
             }
         )
 
+    # Bug 1 fix: ``min_batch_size`` lived only in build_evolve_wave, so this function
+    # raised NameError the moment a single Rule A/B candidate existed. Scope it here.
+    min_batch_size = batch_bounds(full_cfg, reg_u)[0]
     ab_buckets: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for it in ab_items:
         md5 = compute_alpha_md5(it["expr"], it["settings"])
@@ -1156,6 +1159,11 @@ def ingest_evolve_task(
         ab_groups, ab_tail = chunk_expressions(
             list(range(len(items))), ab_size, min_size=min_batch_size
         )
+        if ab_tail:
+            logger.warning(
+                "[ingest-evolve] %s: %d expression(s) below min_batch_size=%d were not packed",
+                r_label, len(ab_tail), min_batch_size,
+            )
         for idx_group in ab_groups:
             if len(batches) >= int(max_batches):
                 break
@@ -1269,21 +1277,41 @@ def ingest_evolve_task(
             )
 
         r_label = f"C_ai_{mother.get('primary_symptom', 'opt')}"
-        batches.append(
-            make_batch(
-                slot_exprs,
-                s_obj,
-                str(mother["dataset_id"]),
-                rule=r_label,
-                producer="ingest_evolve",
-                envelope_id=envelope.task_id,
-                envelope_sha256=envelope.envelope_sha256,
-                source_alpha_ids=[presc.parent_alpha_id],
-                parent_alpha_ids_per_item=[[presc.parent_alpha_id] for _ in slot_exprs],
-                optimization_meta_per_item=slot_metas,
-            )
+        # Bug 3 fix: one mother's slot set is a BUSINESS unit (3+1 / 6+2), not a
+        # transport unit. GLB caps a task at 5 expressions, so a GLB 6+2 (8 slots)
+        # used to emit an 8-expression batch that load_wave_batches and the adapter
+        # both reject. Split at the region size and keep the three parallel lists in
+        # lock-step.
+        c_min, c_default, c_max = batch_bounds(full_cfg, s_obj.region)
+        c_size = max(c_min, min(c_default, c_max))
+        c_groups, c_tail = chunk_expressions(
+            list(range(len(slot_exprs))), c_size, min_size=c_min
         )
-        rule_counts[r_label] = rule_counts.get(r_label, 0) + 1
+        for idx_group in c_groups:
+            if len(batches) >= int(max_batches):
+                break
+            sub_exprs = [slot_exprs[j] for j in idx_group]
+            sub_metas = [slot_metas[j] for j in idx_group]
+            batches.append(
+                make_batch(
+                    sub_exprs,
+                    s_obj,
+                    str(mother["dataset_id"]),
+                    rule=r_label,
+                    producer="ingest_evolve",
+                    envelope_id=envelope.task_id,
+                    envelope_sha256=envelope.envelope_sha256,
+                    source_alpha_ids=[presc.parent_alpha_id],
+                    parent_alpha_ids_per_item=[[presc.parent_alpha_id] for _ in sub_exprs],
+                    optimization_meta_per_item=sub_metas,
+                )
+            )
+            rule_counts[r_label] = rule_counts.get(r_label, 0) + 1
+        if c_tail:
+            logger.warning(
+                "[ingest-evolve] parent %s: %d slot(s) below min_batch_size=%d were not packed",
+                presc.parent_alpha_id, len(c_tail), c_min,
+            )
 
     op = Path(out_wave_path)
     op.parent.mkdir(parents=True, exist_ok=True)

@@ -445,12 +445,14 @@ def rank_payout(
     # settings.yaml actually governs behaviour, and so the PC band matches the score.
     pc_hard_cfg = pc_hard_max_cfg_fn(full_cfg)
     pc_ideal_max_cfg = pc_ideal_max_fn(full_cfg)
-    # P1-3: the SELF_CORR_VETO threshold is the family_strategy admission ceiling, so the
-    # demotion logic and the portfolio selector cannot disagree about what "too correlated"
-    # means. max_pair_corr=None is what makes the YAML value take effect.
-    self_corr_strict_threshold = self_corr_strict_max_fn(full_cfg)
+    # P1-3: the SELF_CORR_VETO threshold is the family_strategy ADMISSION ceiling
+    # (self_corr_hard_max, 0.50), never the informational strict line (0.45). Wiring the
+    # strict line into the hard veto demoted perfectly admissible candidates sitting
+    # between 0.45 and 0.50, and it made ranking disagree with submission.
+    self_corr_hard_cfg = self_corr_hard_max_fn(full_cfg)
+    self_corr_strict_hint = self_corr_strict_max_fn(full_cfg)  # report/warning only
     if max_pair_corr is None:
-        max_pair_corr = self_corr_hard_max_fn(full_cfg)
+        max_pair_corr = self_corr_hard_cfg
 
     with storage._connect() as conn:
         os_rows = conn.execute("SELECT alpha_id, pnl_json FROM os_alphas_pnl WHERE region = ?", (reg,)).fetchall()
@@ -566,7 +568,7 @@ def rank_payout(
             prod_corr=pc_for_gate,
             self_corr=float(stored_sc) if stored_sc is not None else os_corr,
             pc_hard_max=pc_hard_cfg,
-            self_corr_hard_max=self_corr_strict_threshold,
+            self_corr_hard_max=self_corr_hard_cfg,
         )
         # BUG-01: the Genius Net-Impact gate must actually VETO, not just be recorded.
         genius_vetoes = (
@@ -594,6 +596,20 @@ def rank_payout(
         if genius_vetoes:
             demote_reasons.extend(genius_vetoes)
         demote_reason = "; ".join(demote_reasons)
+
+        # The strict line is a HINT, not a gate: report it so the operator can see the
+        # candidate is inside the advisory band, but never demote on it alone.
+        warnings: list[str] = []
+        self_corr_seen = float(stored_sc) if stored_sc is not None else os_corr
+        if (
+            self_corr_seen is not None
+            and self_corr_hard_cfg > self_corr_strict_hint
+            and self_corr_strict_hint <= float(self_corr_seen) < self_corr_hard_cfg
+        ):
+            warnings.append(
+                f"self_corr_in_strict_band:{float(self_corr_seen):.4f}"
+                f" (advisory {self_corr_strict_hint:.2f}, hard {self_corr_hard_cfg:.2f})"
+            )
 
         pyr = pyramid_multiplier_for(reg, full_cfg, delay=dly_int)
         score = compute_payout_score(
@@ -632,6 +648,7 @@ def rank_payout(
             "investability_sharpe": ev["investability_sharpe"],
             "demote_reason": demote_reason,
             "demote_reasons": list(demote_reasons),
+            "warnings": list(warnings),
             "payout_score": score,
             "genius_net_impact": genius_ni,
             "genius_vetoes": list(genius_vetoes),

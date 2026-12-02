@@ -73,13 +73,16 @@ class DryRunWQBAdapter(WQBAdapter):
     def submit_multi_simulation(
         self, expressions: list[str], shared_settings: SimSettings, **_kwargs: Any
     ) -> list[SimResult]:
-        from wqb_harness.core.batch_policy import MIN_BATCH_SIZE, resolve_batch_size
+        from wqb_harness.core.batch_policy import batch_bounds
 
         region = getattr(shared_settings, "region", "") or "DEU"
-        max_size = resolve_batch_size(self.cfg, region)
-        if not (MIN_BATCH_SIZE <= len(expressions) <= max_size):
+        # Validate against the same (min, max) window the live adapter enforces - the
+        # default batch size is a packing target, not the ceiling, so a dry run must
+        # accept 3 expressions on a 10-wide region exactly like the real adapter.
+        min_size, _default_size, max_size = batch_bounds(self.cfg, region)
+        if not (min_size <= len(expressions) <= max_size):
             raise ValueError(
-                f"DryRunWQBAdapter requires {MIN_BATCH_SIZE}..{max_size} expressions "
+                f"DryRunWQBAdapter requires {min_size}..{max_size} expressions "
                 f"for {region}, got {len(expressions)}"
             )
         results: list[SimResult] = []
@@ -135,7 +138,15 @@ class DryRunWQBAdapter(WQBAdapter):
     def check_prod_correlation(self, alpha_id: str) -> float:
         return 0.32
 
-    def mark_alpha_blue(self, alpha_id: str, description: str) -> bool:
+    def mark_alpha_blue(
+        self,
+        alpha_id: str,
+        description: str,
+        *,
+        i_authorize_color_write: bool = False,
+    ) -> bool:
+        # Mirror the live signature: a test written against WQBAdapter must not blow up
+        # with TypeError just because it ran against the offline adapter.
         return True
 
 

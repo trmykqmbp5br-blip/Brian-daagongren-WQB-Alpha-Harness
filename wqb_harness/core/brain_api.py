@@ -260,11 +260,17 @@ def get_daily_simulation_activity(
     *,
     start_date: str,
 ) -> dict[str, int]:
-    """Fetch official daily simulation counts from /users/self/activities/simulations (Post 43058251853847)."""
+    """Fetch official daily simulation counts from /users/self/activities/simulations.
+
+    Post 43058251853847. The filter key literally contains ``>=``, and requests
+    percent-encodes it to ``date%3E%3D``, which the platform rejects with HTTP 400 -
+    so the query string is built by hand and passed as a raw URL. This endpoint is the
+    only authoritative source for the usage day, which is why sync-quota depends on it.
+    """
+    since = str(start_date)[:10]
     resp = http.request(
         "GET",
-        API + "/users/self/activities/simulations",
-        params={"date>=": str(start_date)[:10]},
+        f"{API}/users/self/activities/simulations?date>={since}",
     )
     payload = resp.json() if (getattr(resp, "text", "") or "").strip() else {}
     if not isinstance(payload, dict):

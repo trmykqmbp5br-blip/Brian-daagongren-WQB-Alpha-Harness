@@ -110,12 +110,23 @@ def chunk_expressions(
     *,
     min_size: int = MIN_BATCH_SIZE,
 ) -> tuple[list[list[str]], list[str]]:
-    """Split expressions into full batches plus a sub-minimum remainder."""
+    """Split expressions into legal batches plus a sub-minimum remainder.
+
+    Invariants (both are hard redlines - a single-simulation batch is refused by the
+    adapter and by ``load_wave_batches``):
+
+      * every returned batch has ``len >= min_size``
+      * nothing is dropped except a genuine tail shorter than ``min_size``, which is
+        returned as the remainder so the caller can carry it forward
+    """
     exprs = list(expressions)
     if not exprs:
         return [], []
-    step = max(1, int(size))
     floor = max(1, int(min_size))
+    # ``size`` below the floor cannot produce legal batches on its own: clamp it up.
+    # (Without this, size=1/floor=2 emitted length-1 batches - the exact case Bug 5
+    # flagged - even though the infinite-loop half of that bug was already fixed.)
+    step = max(floor, int(size))
     batches: list[list[str]] = []
     idx = 0
     while idx < len(exprs):
@@ -125,9 +136,14 @@ def chunk_expressions(
         take = min(step, left)
         tail = left - take
         if 0 < tail < floor:
-            # Never emit a sub-minimum batch: hand one expression from THIS batch to
-            # the tail so the leftover grows into a legal batch (11 -> 9 + 2, not 10 + 1).
-            take -= floor - tail
+            # Never emit a sub-minimum batch: hand expressions from THIS batch to the
+            # tail so the leftover grows into a legal batch (11 -> 9 + 2, not 10 + 1).
+            # The borrow is only taken when the donor batch still clears ``floor``
+            # afterwards; otherwise (size < 2*floor) borrowing would itself create a
+            # single-expression batch - or, with take reaching 0, spin forever.
+            borrow = floor - tail
+            if take - borrow >= floor:
+                take -= borrow
         batches.append(exprs[idx : idx + take])
         idx += take
     return batches, []
