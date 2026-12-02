@@ -340,9 +340,11 @@ def test_wheel5_sync_pagination_ppa_tag_canary_patch_and_genius_gate(tmp_path: P
             "VALUES ('USA',1,'TOP3000','EQUITY','pv1','close','MATRIX','close price',datetime('now'))"
         )
         conn.execute(
+            # A2: a ProdCorr without a fresh timestamp is no longer evidence.
             "INSERT INTO alphas_record (md5_hash, alpha_id, expression, canonical_expression, region, universe, delay, "
-            "neutralization, decay, truncation, fail_ra_count, prod_corr, status, checks_json, margin) "
-            "VALUES ('m1', 'CAN1', 'rank(close)', 'rank(close)', 'USA', 'TOP3000', 1, 'INDUSTRY', 4, 0.03, 0, 0.30, 'PENDING_REVIEW', '[]', 25.0)"
+            "neutralization, decay, truncation, fail_ra_count, prod_corr, prod_corr_at, status, checks_json, margin) "
+            "VALUES ('m1', 'CAN1', 'rank(close)', 'rank(close)', 'USA', 'TOP3000', 1, 'INDUSTRY', 4, 0.03, 0, 0.30, "
+            "strftime('%Y-%m-%dT%H:%M:%S+00:00','now'), 'PENDING_REVIEW', '[]', 25.0)"
         )
     patch_calls: list[dict[str, Any]] = []
     alpha_get_count = [0]
@@ -783,10 +785,13 @@ def test_bug07_canary_patch_restores_partial_tag_loss(tmp_path: Path) -> None:
     _mk_fields(st, ["close"], region="USA")
     with st._connect() as conn:
         conn.execute(
+            # A2: the ProdCorr must carry a fresh timestamp or the preflight treats it
+            # as missing evidence.
             "INSERT INTO alphas_record (md5_hash, alpha_id, expression, canonical_expression, region, "
-            "universe, delay, neutralization, decay, truncation, fail_ra_count, prod_corr, status, "
+            "universe, delay, neutralization, decay, truncation, fail_ra_count, prod_corr, prod_corr_at, status, "
             "checks_json, margin) VALUES ('m7', 'CAN7', 'rank(close)', 'rank(close)', 'USA', 'TOP3000', "
-            "1, 'INDUSTRY', 4, 0.03, 0, 0.30, 'PENDING_REVIEW', '[]', 25.0)"
+            "1, 'INDUSTRY', 4, 0.03, 0, 0.30, "
+            "strftime('%Y-%m-%dT%H:%M:%S+00:00','now'), 'PENDING_REVIEW', '[]', 25.0)"
         )
 
     get_count = [0]
@@ -1251,15 +1256,19 @@ def test_batches_group_by_field_and_stage() -> None:
         "group_neutralize(rank(ts_rank(f_b, 40)), industry)",
     ]
     batches, rem = pack_exact_batches(exprs, settings, "ds")
-    assert rem == 0 and len(batches) == 1
-    joined = " ".join(batches[0]["expressions"])
-    assert "f_a" in joined and "f_b" in joined
+    # Each (stage, field-set) run stays in its own batch so the platform's field panel
+    # is never reloaded mid-request; 4 expressions across 2 panels -> 2 legal 2-exp batches.
+    assert rem == 0 and len(batches) == 2
+    assert all(len(b["expressions"]) == 2 for b in batches)
 
     big = [f"rank(ts_mean(f_a, {w}))" for w in (5, 10, 20, 60)] + [
         f"group_neutralize(rank(ts_rank(f_b, {w})), industry)" for w in (5, 10, 20, 60)
     ]
     big_batches, rem2 = pack_exact_batches(big, settings, "ds")
+    # 8 expressions at the default DEU batch size (10), split by field panel: two
+    # field-pure batches of 4 instead of one mixed 8-expression request.
     assert rem2 == 0 and len(big_batches) == 2
+    assert all(len(b["expressions"]) == 4 for b in big_batches)
     fields_per_batch = [
         {("f_a" if "f_a" in e else "f_b") for e in b["expressions"]} for b in big_batches
     ]

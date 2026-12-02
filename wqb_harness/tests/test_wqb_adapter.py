@@ -1,4 +1,4 @@
-"""Unit tests for Task 1: WQBAdapter, Exact-4 guard, and ProdCorrLock."""
+"""Unit tests for Task 1: WQBAdapter, batch-window guard, and ProdCorrLock."""
 from __future__ import annotations
 
 import json
@@ -52,18 +52,27 @@ class _FakeSession:
         return self.routes[("PATCH", url)]
 
 
-def test_exact_4_batch_size_rejects_3_and_5(tmp_path: Path) -> None:
+def test_batch_window_rejects_single_sim_and_oversize(tmp_path: Path) -> None:
+    """Elastic window: 2..10 legal, 1 (single sim) and 11 refused."""
     adapter = WQBAdapter(data_dir=tmp_path, session=_FakeSession({}), legacy_root=tmp_path)
     settings = SimSettings(region="USA", universe="TOP3000", delay=1, neutralization="SUBINDUSTRY")
 
     with pytest.raises(BatchSizeError):
-        adapter.submit_multi_simulation(["rank(a)", "rank(b)", "rank(c)"], settings)
+        adapter.submit_multi_simulation(["rank(a)"], settings)
 
     with pytest.raises(BatchSizeError):
-        adapter.submit_multi_simulation(["rank(a)", "rank(b)", "rank(c)", "rank(d)", "rank(e)"], settings)
+        adapter.submit_multi_simulation([f"rank(f{i})" for i in range(11)], settings)
 
 
-def test_exact_4_multi_simulation_parses_results_and_margin_bps(tmp_path: Path) -> None:
+def test_glb_batch_window_caps_at_five(tmp_path: Path) -> None:
+    adapter = WQBAdapter(data_dir=tmp_path, session=_FakeSession({}), legacy_root=tmp_path)
+    settings = SimSettings(region="GLB", universe="TOP3000", delay=1, neutralization="COUNTRY")
+
+    with pytest.raises(BatchSizeError):
+        adapter.submit_multi_simulation([f"rank(f{i})" for i in range(6)], settings)
+
+
+def test_multi_simulation_parses_results_and_margin_bps(tmp_path: Path) -> None:
     parent_url = f"{BRAIN_API_URL}/simulations/multi-123"
     routes: dict[tuple[str, str], _FakeResponse] = {
         ("POST", f"{BRAIN_API_URL}/simulations"): _FakeResponse(201, headers={"Location": parent_url}),
@@ -179,7 +188,8 @@ def test_check_prod_correlation_triggers_lock_and_parses_max(tmp_path: Path) -> 
     assert sleeps[0] == pytest.approx(290.0)
 
 
-def test_phase1_forbids_submit_alpha_and_allows_mark_blue(tmp_path: Path) -> None:
+def test_phase1_forbids_submit_alpha_and_gates_mark_blue(tmp_path: Path) -> None:
+    """Colour writes used to be a documentation-only redline; they are now enforced."""
     assert not hasattr(WQBAdapter, "submit_alpha")
 
     routes = {
@@ -187,7 +197,16 @@ def test_phase1_forbids_submit_alpha_and_allows_mark_blue(tmp_path: Path) -> Non
     }
     sess = _FakeSession(routes)
     adapter = WQBAdapter(data_dir=tmp_path, session=sess, legacy_root=tmp_path)
-    assert adapter.mark_alpha_blue("ABC12345", "Verified hypothesis") is True
+
+    # Default: refused, and NOTHING is sent to the platform.
+    assert adapter.mark_alpha_blue("ABC12345", "Verified hypothesis") is False
+    assert sess.calls == []
+
+    # Explicit per-call authorization (what the review console passes) goes through.
+    assert (
+        adapter.mark_alpha_blue("ABC12345", "Verified hypothesis", i_authorize_color_write=True)
+        is True
+    )
     assert sess.calls[0][0] == "PATCH"
     assert sess.calls[0][2]["json"] == {"color": "BLUE", "regular": {"description": "Verified hypothesis"}}
 

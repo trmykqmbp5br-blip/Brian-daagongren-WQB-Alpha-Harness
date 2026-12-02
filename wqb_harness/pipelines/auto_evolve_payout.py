@@ -27,12 +27,12 @@ from wqb_harness.core.expression_gate import (
 from wqb_harness.core.gates import is_dead_or_invalid_alpha
 from wqb_harness.core.kb_store import normalize_symptom_code
 from wqb_harness.core.local_corr import compute_local_self_corr_stats
+from wqb_harness.core.batch_policy import batch_bounds, chunk_expressions, resolve_batch_size
 from wqb_harness.core.models import SimResult
 from wqb_harness.core.op_compressor import compress_expression
 from wqb_harness.core.optimization_guard import check_candidate_optimization_guard
 from wqb_harness.core.storage import StorageManager, compute_alpha_md5
 from wqb_harness.pipelines.payout_common import (
-    EXACT_BATCH_SIZE,
     extract_fields,
     load_rule_usage,
     make_batch,
@@ -544,7 +544,7 @@ def evolve(
     cfg: dict[str, Any] | None = None,
     sim_mode: str | None = None,
 ) -> dict[str, Any]:
-    """Run enabled evolution rules, MD5-dedup, and pack strict Exact-4 batches with lineage."""
+    """Run enabled evolution rules, MD5-dedup, and pack sealed batches with lineage."""
     full_cfg = cfg if cfg is not None else load_settings()
     wcfg = load_weapons_config()
     mode = _resolve_sim_mode(full_cfg, sim_mode)
@@ -610,14 +610,18 @@ def evolve(
     batches: list[dict[str, Any]] = []
     rule_counts: dict[str, int] = {}
 
-    # Pack full Exact-4 chunks per (rule, dataset, settings) first, then round-robin across
-    # rules (ordered by historical win-rate from rule_usage telemetry).
+    # Pack region-sized chunks per (rule, dataset, settings) first, then round-robin
+    # across rules (ordered by historical win-rate from rule_usage telemetry).
+    min_batch_size = batch_bounds(full_cfg, region)[0]
     candidate_batches_by_rule: dict[str, list[dict[str, Any]]] = {}
     leftover_by_rule_settings: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for (rule, ds, ssig), items in buckets.items():
-        n_full = (len(items) // EXACT_BATCH_SIZE) * EXACT_BATCH_SIZE
-        for i in range(0, n_full, EXACT_BATCH_SIZE):
-            chunk = items[i : i + EXACT_BATCH_SIZE]
+        batch_size = resolve_batch_size(full_cfg, items[0]["settings"].region)
+        groups, remainder = chunk_expressions(
+            list(range(len(items))), batch_size, min_size=min_batch_size
+        )
+        for idx_group in groups:
+            chunk = [items[j] for j in idx_group]
             src_ids = sorted({pid for it in chunk for pid in it.get("parent_alpha_ids", [])})
             per_item_pids = [list(it.get("parent_alpha_ids") or []) for it in chunk]
             candidate_batches_by_rule.setdefault(rule, []).append(
@@ -631,27 +635,36 @@ def evolve(
                     parent_alpha_ids_per_item=per_item_pids,
                 )
             )
-        rem = items[n_full:]
-        if rem:
-            leftover_by_rule_settings.setdefault((rule, ssig), []).extend(rem)
+        leftover_by_rule_settings.setdefault((rule, ssig), []).extend(
+            items[j] for j in remainder
+        )
 
     for (rule, _ssig), items in leftover_by_rule_settings.items():
-        n_full = (len(items) // EXACT_BATCH_SIZE) * EXACT_BATCH_SIZE
-        for i in range(0, n_full, EXACT_BATCH_SIZE):
-            chunk = items[i : i + EXACT_BATCH_SIZE]
-            src_ids = sorted({pid for it in chunk for pid in it.get("parent_alpha_ids", [])})
-            per_item_pids = [list(it.get("parent_alpha_ids") or []) for it in chunk]
-            candidate_batches_by_rule.setdefault(rule, []).append(
-                make_batch(
-                    [it["expressions"][0] for it in chunk],
-                    chunk[0]["settings"],
-                    chunk[0]["dataset_id"],
-                    rule=rule,
-                    slot_type=str(chunk[0].get("slot_type") or "RA"),
-                    source_alpha_ids=src_ids,
-                    parent_alpha_ids_per_item=per_item_pids,
-                )
+        # Merge the sub-minimum leftovers of the same rule across datasets/settings into
+        # legal batches instead of discarding them (only shapes that share settings).
+        by_settings: dict[str, list[dict[str, Any]]] = {}
+        for it in items:
+            by_settings.setdefault(settings_signature(it["settings"]), []).append(it)
+        for _sig, group in by_settings.items():
+            batch_size = resolve_batch_size(full_cfg, group[0]["settings"].region)
+            groups, _tail = chunk_expressions(
+                list(range(len(group))), batch_size, min_size=min_batch_size
             )
+            for idx_group in groups:
+                chunk = [group[j] for j in idx_group]
+                src_ids = sorted({pid for it in chunk for pid in it.get("parent_alpha_ids", [])})
+                per_item_pids = [list(it.get("parent_alpha_ids") or []) for it in chunk]
+                candidate_batches_by_rule.setdefault(rule, []).append(
+                    make_batch(
+                        [it["expressions"][0] for it in chunk],
+                        chunk[0]["settings"],
+                        chunk[0]["dataset_id"],
+                        rule=rule,
+                        slot_type=str(chunk[0].get("slot_type") or "RA"),
+                        source_alpha_ids=src_ids,
+                        parent_alpha_ids_per_item=per_item_pids,
+                    )
+                )
 
     usage_stats = load_rule_usage(region, cfg=full_cfg)
 
@@ -684,11 +697,14 @@ def evolve(
             for it in items:
                 by_settings.setdefault(settings_signature(it["settings"]), []).append(it)
         for _ssig, items in by_settings.items():
-            n_full = (len(items) // EXACT_BATCH_SIZE) * EXACT_BATCH_SIZE
-            for i in range(0, n_full, EXACT_BATCH_SIZE):
+            fallback_size = resolve_batch_size(full_cfg, items[0]["settings"].region)
+            fallback_groups, _fb_tail = chunk_expressions(
+                list(range(len(items))), fallback_size, min_size=min_batch_size
+            )
+            for idx_group in fallback_groups:
                 if len(batches) >= int(max_batches):
                     break
-                chunk = items[i : i + EXACT_BATCH_SIZE]
+                chunk = [items[j] for j in idx_group]
                 src_ids = sorted({pid for it in chunk for pid in it.get("parent_alpha_ids", [])})
                 per_item_pids = [list(it.get("parent_alpha_ids") or []) for it in chunk]
                 primary_rule = chunk[0]["rule"]
@@ -717,7 +733,7 @@ def evolve(
         "summary": {
             "region": region.upper(),
             "batches": len(batches),
-            "total_sims": len(batches) * EXACT_BATCH_SIZE,
+            "total_sims": sum(len(b.get("expressions") or []) for b in batches),
             "skipped_existing": skipped_existing,
             "rule_counts": rule_counts,
             "review_tasks_count": len(review_tasks),
@@ -1092,7 +1108,7 @@ def ingest_evolve_task(
     batches: list[dict[str, Any]] = []
     rule_counts: dict[str, int] = {}
 
-    # 1. Rule A + approved Rule B packed into Exact-4 buckets
+    # 1. Rule A + approved Rule B packed into region-sized buckets
     ab_items: list[dict[str, Any]] = []
     for item_a in envelope.payload.get("rule_a_candidates", []):
         ab_items.append(
@@ -1136,11 +1152,14 @@ def ingest_evolve_task(
         ab_buckets.setdefault((it["rule"], settings_signature(it["settings"])), []).append(it)
 
     for (r_label, _ssig), items in ab_buckets.items():
-        n_full = (len(items) // EXACT_BATCH_SIZE) * EXACT_BATCH_SIZE
-        for i in range(0, n_full, EXACT_BATCH_SIZE):
+        ab_size = resolve_batch_size(full_cfg, items[0]["settings"].region)
+        ab_groups, ab_tail = chunk_expressions(
+            list(range(len(items))), ab_size, min_size=min_batch_size
+        )
+        for idx_group in ab_groups:
             if len(batches) >= int(max_batches):
                 break
-            chunk = items[i : i + EXACT_BATCH_SIZE]
+            chunk = [items[j] for j in idx_group]
             batches.append(
                 make_batch(
                     [c["expr"] for c in chunk],
@@ -1156,7 +1175,8 @@ def ingest_evolve_task(
             )
             rule_counts[r_label] = rule_counts.get(r_label, 0) + 1
 
-    # 2. Rule C: each mother's 4 slots form 1 sealed Exact-4 batch with optimization_meta_per_item
+    # 2. Rule C: each mother's slot set (3+1 or 6+2) forms 1 sealed batch with
+    # optimization_meta_per_item. Business slots are independent of the transport batch size.
     mothers_by_id = {str(m["alpha_id"]): m for m in envelope.payload.get("mothers", [])}
     for presc in parsed.parent_prescriptions:
         if len(batches) >= int(max_batches):
@@ -1259,7 +1279,7 @@ def ingest_evolve_task(
                 envelope_id=envelope.task_id,
                 envelope_sha256=envelope.envelope_sha256,
                 source_alpha_ids=[presc.parent_alpha_id],
-                parent_alpha_ids_per_item=[[presc.parent_alpha_id] for _ in range(EXACT_BATCH_SIZE)],
+                parent_alpha_ids_per_item=[[presc.parent_alpha_id] for _ in slot_exprs],
                 optimization_meta_per_item=slot_metas,
             )
         )
@@ -1281,7 +1301,7 @@ def ingest_evolve_task(
         "summary": {
             "region": reg_u,
             "batches": len(batches),
-            "total_sims": len(batches) * EXACT_BATCH_SIZE,
+            "total_sims": sum(len(b.get("expressions") or []) for b in batches),
             "rule_counts": rule_counts,
             "envelope_id": envelope.task_id,
             "output_path": str(op),

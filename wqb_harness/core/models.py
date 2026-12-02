@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field, field_validator
 
 
 class SimSettings(BaseModel):
-    """Simulation settings shared across an exact-4 multi-simulation batch."""
+    """Simulation settings shared across one multi-simulation batch."""
 
     region: str = "USA"
     universe: str = "TOP3000"

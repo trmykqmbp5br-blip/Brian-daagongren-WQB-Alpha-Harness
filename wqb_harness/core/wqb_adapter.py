@@ -1,9 +1,9 @@
-"""Task 1: WQB API Adapter with legacy wrapper delegation, Exact-4 batching, and 300s ProdCorrLock.
+"""Task 1: WQB API Adapter with legacy wrapper delegation, elastic batching, and 300s ProdCorrLock.
 
 Delegates authentication, session handling, and core WQB endpoints to the existing
 production-verified wrappers under ``D:\\打工人`` (``brain_runtime.py`` and ``ace_lib.py``)
 when available, while enforcing Phase 1 harness guardrails:
-  - Hard Exact-4 multi-simulation batch size (raises ``BatchSizeError`` otherwise)
+  - Elastic multi-simulation batch window (2..10, GLB 2..5; ``BatchSizeError`` outside it)
   - 300s cross-process reserve-slot physical lock for ``check_prod_correlation``
   - No ``submit_alpha`` method exposed in Phase 1 (only ``mark_alpha_blue``)
 """
@@ -69,7 +69,7 @@ _GROUP_BUILTINS = {"market", "sector", "industry", "subindustry", "country", "ex
 
 
 class BatchSizeError(ValueError):
-    """Raised when multi-simulation batch size violates the strict exact-4 rule."""
+    """Raised when a multi-simulation batch falls outside the configured window."""
 
 
 def _basic_extract_fields(expression: str) -> set[str]:
@@ -702,7 +702,7 @@ class WQBAdapter:
         fetch_pnl: bool = True,
         fetch_yearly_stats: bool = True,
     ) -> list[SimResult]:
-        """Exact-4 submission under a bounded concurrent-simulation slot."""
+        """Bounded multi-simulation submission (one concurrency slot held)."""
         with self.sim_pool:
             return self._submit_multi_simulation_impl(
                 expressions, shared_settings,
@@ -747,16 +747,24 @@ class WQBAdapter:
         fetch_pnl: bool = True,
         fetch_yearly_stats: bool = True,
     ) -> list[SimResult]:
-        """Submit an exact-4 multi-simulation batch sharing one SimSettings object.
+        """Submit one multi-simulation batch sharing a single SimSettings object.
+
+        The legal window is ``[min_batch_size, max_batch_size]`` for the batch region
+        (2..10 by default, 2..5 on GLB). Any length inside it is a real batch, so a
+        leftover of 3 is simulated instead of dropped, and a single expression is
+        still refused.
 
         Raises:
-            BatchSizeError: If ``len(expressions) != exact_batch_size`` (4).
+            BatchSizeError: when the length falls outside the configured window.
         """
-        required_size = int(self.cfg.get("simulation", {}).get("exact_batch_size", 4))
-        if len(expressions) != required_size:
+        from wqb_harness.core.batch_policy import batch_bounds
+
+        min_size, _default_size, max_size = batch_bounds(self.cfg, shared_settings.region)
+        if not (min_size <= len(expressions) <= max_size):
             raise BatchSizeError(
-                f"Multi-simulation requires strictly exact-{required_size} expressions, "
-                f"got {len(expressions)}. Single-alpha degradation is forbidden."
+                f"Multi-simulation requires {min_size}..{max_size} expressions for region "
+                f"{shared_settings.region}, got {len(expressions)}. "
+                "Single-alpha degradation is forbidden."
             )
 
         self._ensure_session()
@@ -833,15 +841,15 @@ class WQBAdapter:
                 )
             raise
 
-        if len(children) != required_size:
+        if len(children) != len(expressions):
             if self.storage is not None:
                 self.storage.update_inflight_batch(
                     batch_hash,
                     status="FAILED",
-                    error_message=f"Expected {required_size} children, got {len(children)}",
+                    error_message=f"Expected {len(expressions)} children, got {len(children)}",
                 )
             raise RuntimeError(
-                f"Expected {required_size} multi-simulation children, received {len(children)}"
+                f"Expected {len(expressions)} multi-simulation children, received {len(children)}"
             )
 
         def _child_url(ref: Any) -> str:
@@ -1098,8 +1106,27 @@ class WQBAdapter:
         self.prod_corr_lock.update_from_headers(headers)
         return parse_prod_corr_payload(payload)
 
-    def mark_alpha_blue(self, alpha_id: str, description: str) -> bool:
-        """Tag an alpha BLUE with its evolutionary description (never submits in Phase 1)."""
+    # Audited redline: the team rule is "never auto-blue; everything stays PENDING_REVIEW
+    # until a human approves". The rule used to live only in AGENTS.md, so any caller could
+    # silently blue an alpha. It is now enforced at runtime and needs explicit opt-in.
+    ALLOW_COLOR_WRITES = False
+
+    def mark_alpha_blue(
+        self,
+        alpha_id: str,
+        description: str,
+        *,
+        i_authorize_color_write: bool = False,
+    ) -> bool:
+        """Tag an alpha BLUE (never submits). Refused unless colour writes are authorized."""
+        if not (self.ALLOW_COLOR_WRITES or i_authorize_color_write):
+            logger.warning(
+                "[WQBAdapter] mark_alpha_blue(%s) REFUSED: colour writes are disabled by "
+                "default (AGENTS.md: alphas stay PENDING_REVIEW until a human approves). "
+                "Pass i_authorize_color_write=True for an explicit, single-call override.",
+                alpha_id,
+            )
+            return False
         self._ensure_session()
         resp = api_set_alpha_properties(self.http, alpha_id, color="BLUE", regular_desc=description)
         resp.raise_for_status()

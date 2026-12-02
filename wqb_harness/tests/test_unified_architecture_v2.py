@@ -377,6 +377,17 @@ def test_full_single_trunk_end_to_end(tmp_path: Path, monkeypatch: pytest.Monkey
     assert rev_row is not None
     aid = rev_row[0]
 
+    # A2: a ProdCorr is only evidence inside its TTL, so stamp the measurement time
+    # exactly as prodcorr-daemon does before the submit preflight re-checks freshness.
+    from wqb_harness.core.corr_policy import pc_hard_max
+    from datetime import datetime, timezone
+
+    with st._connect() as conn:
+        conn.execute(
+            "UPDATE alphas_record SET prod_corr = ?, prod_corr_at = ? WHERE alpha_id = ?",
+            (min(0.35, pc_hard_max(cfg) - 0.05), datetime.now(timezone.utc).isoformat(), aid),
+        )
+
     # 4. submit_authorized_alphas -> APPROVED + regular.description PATCH
     monkeypatch.setattr(
         sub_mod,

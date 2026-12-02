@@ -1,4 +1,4 @@
-"""Unit tests for Task 3: SimBudgetTracker, Exact-4 Scheduling, Same-Axis Filter, Early Stop, and Resume."""
+"""Unit tests for Task 3: SimBudgetTracker, batch scheduling, Same-Axis Filter, Early Stop, and Resume."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -33,7 +33,7 @@ class _MockSimAdapter(WQBAdapter):
         shared_settings: SimSettings,
         **_kwargs: Any,
     ) -> list[SimResult]:
-        assert len(expressions) == 4, "Enhancer must strictly submit exact-4 batches"
+        assert 2 <= len(expressions) <= 10, f"Enhancer batch out of window: {len(expressions)}"
         self.batches_submitted.append((list(expressions), shared_settings))
         out: list[SimResult] = []
         for expr in expressions:
@@ -75,13 +75,13 @@ def _seed_n(storage: StorageManager, n: int, dataset_id: str = "fundamental6") -
 
 
 def test_budget_tracker_stops_gracefully_at_max_sims_8(tmp_path: Path) -> None:
-    with pytest.raises(ValueError):
-        SimBudgetTracker(6)
+    # Any positive sim budget is legal; only non-positive values are rejected.
+    assert SimBudgetTracker(6).max_sims == 6
     with pytest.raises(ValueError):
         SimBudgetTracker(0)
 
     storage = StorageManager(db_path=tmp_path / "state.db")
-    _seed_n(storage, 12)  # 12 seeds = 3 exact-4 batches if unrestricted
+    _seed_n(storage, 12)  # 12 seeds, unrestricted would be 2x10-sim batches
 
     adapter = _MockSimAdapter(tmp_path)
     pipeline = TieredEnhancerPipeline(adapter, storage)
@@ -89,8 +89,9 @@ def test_budget_tracker_stops_gracefully_at_max_sims_8(tmp_path: Path) -> None:
 
     summary = pipeline.run("USA", 1, "TOP3000", "fundamental6", budget=budget)
 
-    # max_sims=8 -> strictly 2 exact-4 calls, graceful stop before 3rd call
-    assert len(adapter.batches_submitted) == 2
+    # max_sims=8 -> one 8-expression batch (budget-sized), no third call
+    assert len(adapter.batches_submitted) == 1
+    assert len(adapter.batches_submitted[0][0]) == 8
     assert summary.sims_spent == 8
     assert summary.sims_remaining == 0
     assert summary.budget_exhausted is True

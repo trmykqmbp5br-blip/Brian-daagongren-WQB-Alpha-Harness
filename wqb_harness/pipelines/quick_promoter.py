@@ -1,4 +1,4 @@
-"""Promote Quick-Mode candidates into Exact-4 FULL verification batches (0 WQB quota).
+"""Promote Quick-Mode candidates into FULL verification batches (0 WQB quota).
 
 Supports two promotion tiers:
   - Default RA strict (`allow_ppa=False`): fail_ra_count == 0, Sharpe >= 1.50, Fitness >= 1.00,
@@ -7,7 +7,7 @@ Supports two promotion tiers:
     PowerPool themes), requiring Sharpe >= 1.25 and Fitness >= 0.70.
 
 Applies local daily-increment SelfCorr dedup against existing FULL/OS alphas and greedy
-clustering within the candidate pool before packing Exact-4 FULL batches.
+clustering within the candidate pool before packing FULL batches.
 """
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from wqb_harness.core.config import get_region_config, load_settings
+from wqb_harness.core.batch_policy import batch_bounds, chunk_expressions, resolve_batch_size
 from wqb_harness.core.expression_gate import check_expression, gate_config_from_cfg
 from wqb_harness.core.gates import is_dead_or_invalid_alpha
 from wqb_harness.core.local_corr import (
@@ -28,7 +29,6 @@ from wqb_harness.core.models import SimResult
 from wqb_harness.core.op_compressor import measure_expression_complexity
 from wqb_harness.core.storage import StorageManager, compute_alpha_md5
 from wqb_harness.pipelines.payout_common import (
-    EXACT_BATCH_SIZE,
     load_carry_expressions,
     make_batch,
     normalize_margin_bps,
@@ -81,7 +81,7 @@ def translate_quick_to_full_readiness(
     - Hard structural FAILs (CONCENTRATED_WEIGHT, UNITS, HIGH/LOW_TURNOVER,
       LOW_SUB/ROBUST_UNIVERSE_SHARPE) are vetoed for BOTH RA and PPA.
     - ``allow_ppa=True`` only grants relaxed thresholds for D1 PPA-eligible expressions
-      (``ppa_calls <= 8 and field_count <= 3``).
+      (``unique_ops <= 8 and non_group_fields <= 3``, KB 42973293006231).
     - Otherwise applies delay-aware RA translation across Quick's PPA-inflated thresholds.
     """
     checks = _parse_checks(checks_raw)
@@ -96,7 +96,8 @@ def translate_quick_to_full_readiness(
     if allow_ppa and int(cand_delay) == 1:
         try:
             cm = measure_expression_complexity(expr, delay=1)
-            if cm.ppa_calls <= 8 and cm.field_count <= 3:
+            # PPA admission is the UNIQUE-operator cap, not the call count.
+            if cm.genius_distinct_ops <= 8 and cm.field_count <= 3:
                 min_ppa_sh = float(qcfg.get("promote_ppa_min_sharpe", 1.25))
                 min_ppa_fit = float(qcfg.get("promote_ppa_min_fitness", 0.70))
                 min_ppa_mgn = max(5.0, float(min_margin) * 0.5)
@@ -186,6 +187,7 @@ def promote_quick_candidates(
 ) -> dict[str, Any]:
     """Select, dead-filter, multichannel-prune, deduplicate, gate-check, and pack Quick candidates."""
     full_cfg = cfg if cfg is not None else load_settings()
+    min_batch_size = batch_bounds(full_cfg, region)[0]
     reg = region.upper()
     dly_filter = None if (delay is None or int(delay) < 0) else int(delay)
     qcfg = full_cfg.get("quick_mode") or {}
@@ -426,11 +428,14 @@ def promote_quick_candidates(
     pass1_leftovers: list[dict[str, Any]] = []
     rule_base = "promote_quick_ppa" if allow_ppa else "promote_quick_ra"
     for _ssig, items in by_sig.items():
-        n_full = (len(items) // EXACT_BATCH_SIZE) * EXACT_BATCH_SIZE
-        for i in range(0, n_full, EXACT_BATCH_SIZE):
+        batch_size = resolve_batch_size(full_cfg, items[0]["settings"].region)
+        groups, remainder = chunk_expressions(
+            list(range(len(items))), batch_size, min_size=min_batch_size
+        )
+        for idx_group in groups:
             if len(batches) >= int(max_batches):
                 break
-            chunk = items[i : i + EXACT_BATCH_SIZE]
+            chunk = [items[j] for j in idx_group]
             batches.append(
                 make_batch(
                     [c["expression"] for c in chunk],
@@ -441,14 +446,13 @@ def promote_quick_candidates(
                     parent_alpha_ids_per_item=[[c["alpha_id"]] if c.get("alpha_id") else [] for c in chunk],
                 )
             )
-        if n_full < len(items):
-            pass1_leftovers.extend(items[n_full:])
+        pass1_leftovers.extend(items[j] for j in remainder)
         if len(batches) >= int(max_batches):
             break
 
     coalesced_batches = 0
     final_leftovers: list[dict[str, Any]] = []
-    if coalesce and len(pass1_leftovers) >= EXACT_BATCH_SIZE and len(batches) < int(max_batches):
+    if coalesce and len(pass1_leftovers) >= min_batch_size and len(batches) < int(max_batches):
         by_hard: dict[tuple[str, int, str, str, str], list[dict[str, Any]]] = {}
         for item in pass1_leftovers:
             s = item["settings"]
@@ -456,7 +460,7 @@ def promote_quick_candidates(
             by_hard.setdefault(hkey, []).append(item)
 
         for _hkey, group in by_hard.items():
-            if len(group) < EXACT_BATCH_SIZE or len(batches) >= int(max_batches):
+            if len(group) < min_batch_size or len(batches) >= int(max_batches):
                 final_leftovers.extend(group)
                 continue
             group_sorted = sorted(
@@ -474,12 +478,15 @@ def promote_quick_candidates(
                 seen_aligned_md5.add(md5)
                 deduped_group.append({**item, "settings": aligned_s})
 
-            n_full = (len(deduped_group) // EXACT_BATCH_SIZE) * EXACT_BATCH_SIZE
-            for i in range(0, n_full, EXACT_BATCH_SIZE):
+            coal_size = resolve_batch_size(full_cfg, aligned_s.region)
+            coal_groups, coal_tail = chunk_expressions(
+                list(range(len(deduped_group))), coal_size, min_size=min_batch_size
+            )
+            for idx_group in coal_groups:
                 if len(batches) >= int(max_batches):
-                    final_leftovers.extend(deduped_group[i:])
-                    break
-                chunk = deduped_group[i : i + EXACT_BATCH_SIZE]
+                    final_leftovers.extend(deduped_group[j] for j in idx_group)
+                    continue
+                chunk = [deduped_group[j] for j in idx_group]
                 batches.append(
                     make_batch(
                         [c["expression"] for c in chunk],
@@ -491,8 +498,7 @@ def promote_quick_candidates(
                     )
                 )
                 coalesced_batches += 1
-            if n_full < len(deduped_group) and len(batches) < int(max_batches):
-                final_leftovers.extend(deduped_group[n_full:])
+            final_leftovers.extend(deduped_group[j] for j in coal_tail)
     else:
         final_leftovers = pass1_leftovers
 
@@ -522,7 +528,7 @@ def promote_quick_candidates(
             "kept_candidates": len(kept),
             "batches": len(batches),
             "coalesced_batches": coalesced_batches,
-            "total_sims": len(batches) * EXACT_BATCH_SIZE,
+            "total_sims": sum(len(b.get("expressions") or []) for b in batches),
             "carry_saved": len(remainder_items) if carry_path else 0,
             "remainder_dropped": 0 if carry_path else len(remainder_items),
             "filtered_out": filtered_out,
@@ -542,7 +548,7 @@ def promote_quick_to_file(
     coalesce_settings: bool | None = None,
     cfg: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Promote Quick candidates and write an Exact-4 FULL verification wave JSON."""
+    """Promote Quick candidates and write a FULL verification wave JSON."""
     res = promote_quick_candidates(
         storage,
         region=region,

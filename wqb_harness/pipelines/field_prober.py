@@ -1,6 +1,6 @@
 """Zero-AI 6-Step Datafield Prober (KA64574 Exploration Guide -> Pure Python).
 
-Packs deterministic probe expressions into Exact-4 simulation batches (`neutralization="NONE"`,
+Packs deterministic probe expressions into multi-simulation batches (`neutralization="NONE"`,
 `decay=0`, `test_period="P0Y0M"`) to measure real non-zero coverage, actual update frequency
 (daily/weekly vs monthly/quarterly vs static), and value bounds without spending any LLM tokens.
 """
@@ -71,7 +71,7 @@ def infer_universe_size(universe: str) -> int:
 
 
 def build_field_probe_batch(field_id: str, *, is_vector: bool = False, vec_op: str = "vec_avg") -> list[str]:
-    """Build the core 4-probe Exact-4 batch (Steps 1-4) for one datafield:
+    """Build the core 4-probe batch (Steps 1-4) for one datafield:
       1. Basic coverage: `f`
       2. Non-zero coverage: `f != 0 ? 1 : 0`
       3. Weekly update test (`N=5`): `ts_std_dev(f, 5) != 0 ? 1 : 0`
@@ -87,7 +87,7 @@ def build_field_probe_batch(field_id: str, *, is_vector: bool = False, vec_op: s
 
 
 def build_field_probe_extended_batch(field_id: str, *, is_vector: bool = False, vec_op: str = "vec_avg") -> list[str]:
-    """Build Steps 5-6 Exact-4 batch for bounds, sign distribution, and monthly change:
+    """Build the Steps 5-6 probe batch for bounds, sign distribution, and monthly change:
       1. Bounds |f| > 1: `abs(f) > 1 ? 1 : 0`
       2. Negative share: `f < 0 ? 1 : 0`
       3. Monthly update test (`N=22`): `ts_delta(f, 22) != 0 ? 1 : 0`
@@ -146,7 +146,7 @@ def classify_probe_metrics(
 
 
 class FieldProberPipeline:
-    """Runs zero-AI Exact-4 field health & frequency probes and persists profiles to SQLite."""
+    """Runs zero-AI field health & frequency probes and persists profiles to SQLite."""
 
     def __init__(
         self,

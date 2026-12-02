@@ -1,4 +1,4 @@
-"""Task 4: Symptom Diagnoser & "3 Convergent + 1 Exploration" Constrained Exact-4 Optimizer."""
+"""Task 4: Symptom Diagnoser & "3 Convergent + 1 Exploration" Constrained Optimizer."""
 from __future__ import annotations
 
 import json
@@ -13,6 +13,7 @@ from wqb_harness.core.ast_corrector import (
     load_operator_whitelist,
     repair_and_validate,
 )
+from wqb_harness.core.batch_policy import MIN_BATCH_SIZE, resolve_batch_size
 from wqb_harness.core.config import DEFAULT_DATA_DIR, get_region_config, load_settings
 from wqb_harness.core.gates import evaluate_ra_checks
 from wqb_harness.core.kb_store import KBStore, normalize_symptom_code
@@ -54,7 +55,7 @@ class OptimizationSlot(BaseModel):
 
 
 class OptimizationBatchResponse(BaseModel):
-    """Strict 4-slot (3+1) or 8-slot (6+2) Exact-4-multiple optimization schema."""
+    """Strict 4-slot (3+1) or 8-slot (6+2) optimization schema (business slots)."""
 
     shared_settings_override: dict[str, Any] = Field(default_factory=dict)
     slots: list[OptimizationSlot] = Field(..., min_length=4, max_length=8)
@@ -605,7 +606,7 @@ class SymptomOptimizerPipeline:
         task_path: Path | None = None,
         dry_run: bool = False,
     ) -> OptimizationIngestSummary:
-        """Strictly validate 3+1 slots, submit Exact-4 simulation, record runs & trigger Delta Gate."""
+        """Strictly validate 3+1 slots, submit the batch, record runs & trigger Delta Gate."""
         resolved_task = task_path if task_path is not None else self.exchange.find_matching_task_path(result_path)
         if resolved_task is None or not resolved_task.is_file():
             raise TaskResultValidationError(
@@ -729,9 +730,18 @@ class SymptomOptimizerPipeline:
 
         budget.spend(needed_sims)
         sim_results = []
-        for offset in range(0, needed_sims, 4):
+        # A 3+1 (4-slot) or 6+2 (8-slot) prescription is ONE batch: the business slot
+        # layout has nothing to do with the transport batch size, so an 8-slot mother is
+        # sent as one request instead of being chopped into two 4-expression calls.
+        batch_size = min(
+            resolve_batch_size(self.cfg, region_upper),
+            max(MIN_BATCH_SIZE, needed_sims),
+        )
+        for offset in range(0, needed_sims, batch_size):
             sim_results.extend(
-                self.adapter.submit_multi_simulation(repaired_exprs[offset : offset + 4], shared_settings)
+                self.adapter.submit_multi_simulation(
+                    repaired_exprs[offset : offset + batch_size], shared_settings
+                )
             )
 
         strict_names = set(self.cfg.get("ra_strict_check_names", []))

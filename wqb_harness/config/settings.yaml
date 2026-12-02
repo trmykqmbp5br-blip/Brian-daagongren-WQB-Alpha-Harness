@@ -17,7 +17,11 @@ http:                                  # T02 健壮 HTTP 层
   concurrency_markers: ["CONCURRENT", "concurrent simulation"]          # 并发超限报错关键字（T04 校准）
 
 simulation:
-  exact_batch_size: 4                  # 强制 exact-4 multi-simulation，严禁降级单跑
+  # 多回测批大小（旧 Exact-4 已废除）：任意 2..max 条均可整批发 POST，严禁降级单跑
+  min_batch_size: 2                    # 单批下限：低于 2 条不得发（禁止 single-sim 降级）
+  default_batch_size: 10               # 非 GLB 单区默认 10 条/批
+  max_batch_size: 10                   # 非 GLB 单区上限
+  glb_max_batch_size: 5                # GLB 单独覆写：1 个任务占 2 个并发槽，禁止 10 条打满
   default_mode: "QUICK"                # 默认使用 QUICK 模式（不限日额度）；可通过 --sim-mode QUICK|FULL 切换
   poll_max_wait_seconds: 1800          # T02 长轮询总超时（秒）；超过抛 WQBPollTimeoutError
   cancel_on_timeout: true              # Forum Post 45324233283863: 超时主动 DELETE 释放并发槽位
@@ -41,7 +45,7 @@ quick_mode:                            # Quick Mode（无限额度初筛 -> prom
   promote_ra_atom_limit_discount: 0.68 # Quick PPA 主题高门槛 -> FULL ATOM 门槛折算系数
   promote_ra_multi_limit_discount: 0.85
   promote_min_2y_sharpe: 0.70          # 拒绝近2年严重塌缩候选
-  coalesce_soft_settings: true         # 软设置(decay/truncation)余数归并凑满 Exact-4
+  coalesce_soft_settings: true         # 软设置(decay/truncation)余数归并凑满一批（>= min_batch_size）
   promote_ppa_min_sharpe: 1.25         # promote-quick --allow-ppa 宽松档（不卡 Quick RA FAIL）
   promote_ppa_min_fitness: 0.70
   dedup_vs_existing_corr: 0.80         # 与已有 FULL/OS 因子日增量 SelfCorr 超过此值则跳过晋级
@@ -50,6 +54,7 @@ quick_mode:                            # Quick Mode（无限额度初筛 -> prom
 
 regions:
   USA:
+    batch_size: 10                     # 每批条数（缺省取 simulation.default_batch_size）
     margin_min_bps: 10.0
     max_trade: "OFF"
     allowed_neutralizations:
@@ -77,6 +82,7 @@ regions:
     max_trade: "OFF"
     allowed_neutralizations: ["INDUSTRY", "SUBINDUSTRY", "COUNTRY", "MARKET", "STATISTICAL"]
   GLB:
+    batch_size: 5                      # GLB 单批 4–5 条：1 个任务占 2 个并发槽
     margin_min_bps: 15.0
     max_trade: "OFF"
     allowed_neutralizations: ["INDUSTRY", "SUBINDUSTRY", "COUNTRY", "SECTOR", "STATISTICAL"]
@@ -105,7 +111,7 @@ expression_gate:                       # 统一表达式守门员（所有生成
 run_wave:                              # P0: run-wave 接入配额账本与硬预算
   enforce_max_sims: true               # require --max-sims, positive multiple of 4
   default_max_sims: 16
-  default_quick_max_sims: 80           # QUICK 模式默认安全上限（20 批 Exact-4；可传 --max-sims 覆盖）
+  default_quick_max_sims: 80           # QUICK 模式默认安全上限（80 次模拟；可传 --max-sims 覆盖）
 
 prodcorr_daemon:                       # A4: PC 失败冷却 + 家族去重
   failure_cooldown_s: 3600             # 查询失败的 alpha 冷却 1 小时，避免反复烧 300s 锁
@@ -114,6 +120,9 @@ prodcorr_daemon:                       # A4: PC 失败冷却 + 家族去重
   family_representative_only: true     # 同家族先查代表因子
 
 family_strategy:                       # 长期组合策略（ZX39697: 控制全组合平均两两相关 ρ̄，0.50 以上视为明显重合）
+  # ⚠️ 本段优先级高于 correlation: 。family_strategy.self_corr_hard_max (0.50)
+  #    优先于 correlation.self_corr_max (0.60)；family_strategy.pc_hard_max (0.70)
+  #    优先于 correlation.prod_corr_max。读取入口统一在 core/corr_policy.py。
   self_corr_hard_max: 0.50             # 两两日增量 SelfCorr 准入上限（ZX39697: 0.50 已属明显重合）
   self_corr_strict_max: 0.45           # 严格档（提示，不强制）
   pc_ideal_max: 0.55                   # 低 PC 理想档（打分奖励最高）
@@ -241,7 +250,7 @@ phase2:
   max_heavy_fields_ratio: 0.20         # 单批字段中 heavy 历史高频字段占比上限
   signals_per_field_batch: 30          # 每批字段要求生成的裸信号目标数量（25~50）
   prefer_uncrowded_fields: true        # A7: 优先用 userCount/alphaCount 低的蓝海字段（KB: 低 PC 第一武器）
-  default_max_sims: 16                 # 默认安全预算上限（4 批 exact-4），必须为 4 的倍数
+  default_max_sims: 16                 # 默认安全预算上限，按实际批大小折算批数
   target_promising_count: 5            # 达到目标高质量候选数后触发早停，不再继续向 L3 展开防过拟合
   tier_thresholds:
     tier0: { min_sharpe: 0.60, min_fitness: 0.40 }  # [内部预筛；T06 后仅作宽松预筛，实际取舍按 portfolio_score]
@@ -272,6 +281,7 @@ knowledge_base:
 osmosis:                               # A6 Osmosis 点数分配（100,000 点按贡献分配）
   total_points: 100000                 # 每期可分配总点数
   min_points: 1000                     # 单个 alpha 最低保底点数
+  pc_missing_discount: 0.5             # ProdCorr 未测=证据缺失，按 50% 折价（不可给满分）
   min_sharpe: 1.25                     # 参与分配的最低 Sharpe
   max_items: 0                         # >0 时按分值截断目标数量，0=不限
 
@@ -328,8 +338,8 @@ symptom_optimizer:
   min_parent_sharpe: 0.80              # 触发查库优化的母本最低 Sharpe
   max_rounds_per_parent: 2             # 单母本最多允许查库优化 2 轮，防陷入局部过拟合
   evolve_max_rounds_per_parent: 1      # Station 2 默认每父限 1 轮（仅当通过 DeltaGate 时才允许第 2 轮）
-  convergent_slots: 3                  # Exact-4 中 3 个槽位严格按知识库处方收敛修改
-  exploration_slots: 1                 # Exact-4 中 1 个槽位用于受控探索
+  convergent_slots: 3                  # 一批中 3 个槽位严格按知识库处方收敛修改
+  exploration_slots: 1                 # 同一批中 1 个槽位用于受控探索（业务槽位与批大小无关）
   supported_symptoms:
     - "LOW_SUB_UNIVERSE_SHARPE"
     - "LOW_ROBUST_UNIVERSE_SHARPE"

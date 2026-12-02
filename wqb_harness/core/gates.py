@@ -4,6 +4,7 @@ from __future__ import annotations
 from datetime import date, datetime, timezone
 from typing import Any, Iterable
 
+from wqb_harness.core.batch_policy import MAX_BATCH_SIZE, MIN_BATCH_SIZE
 from wqb_harness.core.config import get_region_config, load_settings
 from wqb_harness.core.models import SimResult
 
@@ -291,27 +292,30 @@ def build_rank_sign_variants(expr: str) -> list[str]:
 
 
 def build_rank_sign_pair_batch(expr_a: str, expr_b: str) -> list[str]:
-    """Pack two candidates into an exact-4 Rank/Sign batch with zero wasted slots or duplicate MD5."""
+    """Pack two candidates into one Rank/Sign batch with no wasted slots or duplicate MD5."""
     a = expr_a.strip()
     b = expr_b.strip()
     return [f"rank({a})", f"sign({a})", f"rank({b})", f"sign({b})"]
 
 
 def build_rank_sign_single_batch(expr_a: str) -> list[str]:
-    """Pack an odd trailing candidate into an exact-4 batch without re-running the original expression."""
+    """Pack an odd trailing candidate into a batch without re-running the original expression."""
     a = expr_a.strip()
     return [f"rank({a})", f"sign({a})", f"zscore({a})", f"ts_decay_linear({a}, 5)"]
 
 
 def build_rank_sign_batch(expr: str, controls: list[str] | None = None) -> list[str]:
-    """Build an exact-4 batch containing original, rank, sign, and control expression(s)."""
+    """Build a batch containing original, rank, sign, and control expression(s)."""
     cleaned = expr.strip()
     variants = build_rank_sign_variants(cleaned)
     extra = list(controls) if controls is not None else [cleaned, f"zscore({cleaned})"]
     batch = variants + extra
-    if len(batch) != 4:
+    # Elastic window: any length 2..10 is a legal request (GLB caps at 5 downstream), so
+    # only a sub-minimum batch or an absurdly long one is rejected here.
+    if not (MIN_BATCH_SIZE <= len(batch) <= MAX_BATCH_SIZE):
         raise ValueError(
-            f"Rank/Sign batch must contain exactly 4 expressions for exact-4 submission, got {len(batch)}"
+            f"Rank/Sign batch must contain {MIN_BATCH_SIZE}..{MAX_BATCH_SIZE} expressions, "
+            f"got {len(batch)}"
         )
     return batch
 
@@ -580,6 +584,8 @@ def evaluate_genius_net_impact(
     turnover: float | None = None,
     prod_corr: float | None = None,
     self_corr: float | None = None,
+    pc_hard_max: float = 0.70,
+    self_corr_hard_max: float = 0.70,
 ) -> dict[str, Any]:
     """Genius Net-Impact pre-submit quantitative gate & effective op/field counter (Post 45271583845783).
 
@@ -628,10 +634,14 @@ def evaluate_genius_net_impact(
         if tvr_frac > 0.45 or (tvr_frac > 0.30 and margin_bps is not None and float(margin_bps) < 12.0):
             vetoes.append(f"HIGH_TURNOVER_EROSION: turnover={tvr_frac:.1%}, margin={margin_bps}")
 
-    if prod_corr is not None and float(prod_corr) >= 0.70:
-        vetoes.append(f"PROD_CORR_VETO: {float(prod_corr):.4f} >= 0.70")
-    if self_corr is not None and float(self_corr) >= 0.70:
-        vetoes.append(f"SELF_CORR_VETO: {float(self_corr):.4f} >= 0.70")
+    # P1-3: the veto thresholds come from family_strategy (via corr_policy), so editing
+    # settings.yaml actually changes behaviour instead of leaving a second literal here.
+    if prod_corr is not None and float(prod_corr) >= float(pc_hard_max):
+        vetoes.append(f"PROD_CORR_VETO: {float(prod_corr):.4f} >= {float(pc_hard_max):.2f}")
+    if self_corr is not None and float(self_corr) >= float(self_corr_hard_max):
+        vetoes.append(
+            f"SELF_CORR_VETO: {float(self_corr):.4f} >= {float(self_corr_hard_max):.2f}"
+        )
 
     if eff_ops > 8:
         warnings.append(f"OPERATOR_AVG_DILUTION_RISK: effective_ops={eff_ops} > 8")

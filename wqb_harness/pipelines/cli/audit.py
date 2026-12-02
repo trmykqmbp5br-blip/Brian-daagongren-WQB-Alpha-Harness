@@ -176,7 +176,7 @@ def handle_prepare_audit(
             storage.update_alpha_audit_result(alpha_id=aid, self_corr=local_sc)
             stage4_1.append((item, sim))
 
-    # Stage 4.2: Paired & single exact-4 Rank/Sign (tier=9, never re-running original)
+    # Stage 4.2: Paired & single Rank/Sign (tier=9, never re-running original)
     grouped: dict[tuple[Any, ...], list[tuple[AuditedCandidate, SimResult]]] = defaultdict(list)
     for entry in stage4_1:
         grouped[_settings_signature(entry[1].settings)].append(entry)

@@ -2,7 +2,7 @@
 
 Covers the four acceptance areas from the handover doc:
   - compile-spec: field-missing / 90d-ban / VECTOR wrap / group_backfill cap /
-    Exact-4 packing + MD5 dedup
+    Batch packing + MD5 dedup
   - run-wave --dry-run: multi-slot dispatch, RA unpack, margin_bps normalize
   - evolve-payout: strong-negative reverse + high-potential KB matrix
   - rank-payout: daily-incremental SelfCorr matrix + greedy orthogonal selector
@@ -88,18 +88,41 @@ def test_normalize_margin_bps_fraction_and_bps() -> None:
     assert normalize_margin_bps(None) == 0.0
 
 
-def test_pack_exact_batches_drops_remainder() -> None:
+def test_pack_batches_absorbs_sub_minimum_remainder() -> None:
+    """Elastic window: 12 expressions -> 10 + 2, never a dropped remainder."""
     st = settings_from_dict({"region": "DEU"})
-    batches, rem = pack_exact_batches([f"rank(f{i})" for i in range(9)], st, "ds")
-    assert len(batches) == 2
-    assert rem == 1
-    assert all(len(b["expressions"]) == 4 for b in batches)
+    batches, rem = pack_exact_batches([f"rank(f{i})" for i in range(12)], st, "ds")
+    assert [len(b["expressions"]) for b in batches] == [10, 2]
+    assert rem == 0
 
 
-def test_wave_loader_rejects_non_exact4(tmp_path: Path) -> None:
+def test_pack_batches_reports_true_remainder() -> None:
+    """A single leftover cannot form a legal batch and is reported for carry-forward."""
+    st = settings_from_dict({"region": "DEU"})
+    batches, rem = pack_exact_batches([f"rank(f{i})" for i in range(11)], st, "ds")
+    assert [len(b["expressions"]) for b in batches] == [9, 2]
+    assert rem == 0
+    lone, rem1 = pack_exact_batches([f"rank(f{i})" for i in range(1)], st, "ds")
+    assert lone == [] and rem1 == 1
+
+
+def test_wave_loader_rejects_single_sim(tmp_path: Path) -> None:
     p = tmp_path / "bad.json"
-    p.write_text(json.dumps([{"expressions": ["a", "b", "c"]}]), encoding="utf-8")
-    with pytest.raises(ValueError, match="exactly 4"):
+    p.write_text(
+        json.dumps([{"expressions": ["a"], "settings": {"region": "DEU"}}]), encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="2..10"):
+        we.load_wave_batches([p])
+
+
+def test_wave_loader_enforces_glb_cap(tmp_path: Path) -> None:
+    """GLB allows 4-5 expressions per task, so 6 must be rejected."""
+    p = tmp_path / "glb.json"
+    p.write_text(
+        json.dumps([{"expressions": [f"e{i}" for i in range(6)], "settings": {"region": "GLB"}}]),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="2..5"):
         we.load_wave_batches([p])
 
 
@@ -139,7 +162,7 @@ def test_compile_spec_90d_ban_rejected(tmp_path: Path) -> None:
         hc.compile_spec(_spec(), storage=st)
 
 
-def test_compile_spec_vector_wrap_and_exact4(tmp_path: Path) -> None:
+def test_compile_spec_vector_wrap_and_batch_window(tmp_path: Path) -> None:
     st = _mkdb(tmp_path)
     _seed_fields(st, [
         ("f1", "VECTOR", "ds1"), ("f2", "MATRIX", "ds1"),
@@ -150,8 +173,10 @@ def test_compile_spec_vector_wrap_and_exact4(tmp_path: Path) -> None:
     dumped = json.dumps(result["batches"], ensure_ascii=False)
     assert "vec_avg(f1)" in dumped
     assert "ts_backfill" in dumped
-    assert all(len(b["expressions"]) == 4 for b in result["batches"])
-    assert result["summary"]["total_sims"] == result["summary"]["total_batches"] * 4
+    assert all(2 <= len(b["expressions"]) <= 10 for b in result["batches"])
+    assert result["summary"]["total_sims"] == sum(
+        len(b["expressions"]) for b in result["batches"]
+    )
 
 
 def test_compile_spec_md5_dedup_against_db(tmp_path: Path) -> None:

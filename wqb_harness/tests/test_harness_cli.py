@@ -345,7 +345,7 @@ def test_full_9_step_zero_key_dry_run_closed_loop(tmp_path: Path) -> None:
         encoding="utf-8",
     )
 
-    # Step 5: ingest-optimize --max-sims 4 (runs Exact-4 + Delta Gate)
+    # Step 5: ingest-optimize --max-sims 4 (runs the batch + Delta Gate)
     assert (
         harness_main(["ingest-optimize", "--result", opt_env.expected_result_path, "--max-sims", "4", *common]) == 0
     )

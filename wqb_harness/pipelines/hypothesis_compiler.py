@@ -1,4 +1,4 @@
-"""Lightweight AI Hypothesis Spec Compiler -> Validated Exact-4 Wave JSON.
+"""Lightweight AI Hypothesis Spec Compiler -> Validated Wave JSON.
 
 Supports built-in templates (from config/hypothesis_templates.yaml) AND
 AI-authored `custom_templates` with `{field:name}` / `{field}` / `{crowd}`
@@ -26,7 +26,7 @@ from wqb_harness.core.op_compressor import compress_expression, measure_expressi
 from wqb_harness.core.storage import StorageManager, compute_alpha_md5
 from wqb_harness.pipelines.payout_common import (
     make_batch,
-    pack_exact_batches,
+    pack_sim_batches,
     resolve_db_path,
     save_carry_expressions,
     settings_from_dict,
@@ -435,7 +435,7 @@ def compile_spec(
     sim_mode: str | None = None,
     carry_path: str | Path | None = None,
 ) -> dict[str, Any]:
-    """Compile a Spec dict into Exact-4 batches with field/ban/gate validation and MD5 dedup."""
+    """Compile a Spec dict into region-sized batches with field/ban/gate validation and MD5 dedup."""
     full_cfg = cfg if cfg is not None else load_settings()
     resolved_mode = str(
         sim_mode or spec.get("simulation_mode") or (full_cfg.get("simulation") or {}).get("default_mode", "QUICK")
@@ -551,7 +551,7 @@ def compile_spec(
                     existing_md5s.add(md5)
                     pending.append(expr)
 
-                g_batches, rem = pack_exact_batches(pending, settings, dataset_id)
+                g_batches, rem = pack_sim_batches(pending, settings, dataset_id, cfg=full_cfg)
                 for b in g_batches:
                     b["slot_type"] = slot_type
                     if thesis:
@@ -588,7 +588,7 @@ def compile_spec(
             "region": region,
             "dataset_id": dataset_id,
             "total_batches": len(batches),
-            "total_sims": len(batches) * 4,
+            "total_sims": sum(len(b.get("expressions") or []) for b in batches),
             "total_remainder": total_remainder,
             "complexity": {
                 "unique_expressions": len(unique_exprs),
@@ -610,7 +610,7 @@ def compile_spec_file(
     config_path: str | Path | None = None,
     sim_mode: str | None = None,
 ) -> dict[str, Any]:
-    """Load a Spec JSON/YAML file, compile to Exact-4 batches, and write wave JSON."""
+    """Load a Spec JSON/YAML file, compile to batches, and write wave JSON."""
     cfg = load_settings(config_path)
     resolved_db = resolve_db_path(dry_run=dry_run, db_path=db_path)
     storage = StorageManager(db_path=resolved_db, config=cfg)
@@ -760,7 +760,7 @@ def prepare_hypothesis_task(
         instructions=[
             "Design a grounded economic hypothesis Spec using ONLY the provided field IDs.",
             "Cite at least one KB prescription or rule in kb_citations and declare a concrete falsification_rule.",
-            f"Respect Lesson 61 for slot_type={resolved_slot}: D1 PURE_ATOM/PYRAMID_RA needs ops>8 or fields>3; PPA needs delay=1, ppa_calls<=8, fields<=3.",
+            f"Respect Lesson 61 for slot_type={resolved_slot}: D1 PURE_ATOM/PYRAMID_RA needs unique_ops>8 or non_group_fields>3 (else the platform force-routes to PPA and returns HTTP 403 once the PPA quota is gone); PPA needs delay=1, unique_ops<=8, non_group_fields<=3.",
             "In custom_templates, use {field} (iterates over all pillar fields), {field:<exact_field_id>}, and optional {crowd}.",
             "Echo context/envelope_sha256 into envelope_sha256 and return strict JSON matching output_schema.",
         ],
@@ -821,7 +821,7 @@ def ingest_hypothesis_task(
     # BUG-04: normalize custom_templates into ``{name: {"template": ...}}`` and then
     # de-duplicate ``templates`` order-preservingly. The old code blindly appended
     # ``custom:ai_N`` to a list that may already contain it, double-expanding the same
-    # template (burning exact-4 slots); an explicit ``custom:my_name`` reference used to
+    # template (burning a simulation slot); an explicit ``custom:my_name`` reference used to
     # raise SpecValidationError because it was never registered.
     if isinstance(parsed.custom_templates, dict):
         custom_dict: dict[str, dict[str, Any]] = {

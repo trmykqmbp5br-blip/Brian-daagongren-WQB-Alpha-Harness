@@ -138,7 +138,7 @@ def test_paired_and_single_rank_sign_batches_verdict_reject_and_reports(tmp_path
     auditor = FinalAuditorPipeline(adapter, storage, mock_llm, reports_dir=tmp_path / "reports")
     report = auditor.run("USA", "fundamental6", budget=SimBudgetTracker(8), skip_prod_corr=False, dry_run=False)
 
-    # Verify exact-4 batches: 1 pair [rank(A), sign(A), rank(B), sign(B)] + 1 single [rank(C), sign(C), zscore(C), ts_decay_linear(C, 5)]
+    # Verify batches: 1 pair [rank(A), sign(A), rank(B), sign(B)] + 1 single [rank(C), sign(C), zscore(C), ts_decay_linear(C, 5)]
     assert len(adapter.submitted_batches) == 2
     assert adapter.submitted_batches[0] == ["rank(f_a)", "sign(f_a)", "rank(f_b)", "sign(f_b)"]
     assert adapter.submitted_batches[1] == ["rank(f_c)", "sign(f_c)", "zscore(f_c)", "ts_decay_linear(f_c, 5)"]

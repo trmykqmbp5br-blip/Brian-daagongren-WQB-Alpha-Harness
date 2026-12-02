@@ -1,4 +1,4 @@
-"""Multi-slot Exact-4 Wave Executor with unified expression_gate and global slot cap.
+"""Multi-slot Wave Executor with unified expression_gate and global slot cap.
 
 Reuses `payout_common` and `core.expression_gate` (last line of defense at execution
 time) plus `core.sim_slot_semaphore` for cross-process slot caps.
@@ -21,8 +21,8 @@ from wqb_harness.core.expression_gate import check_expression
 from wqb_harness.core.gates import check_step1_funnel
 from wqb_harness.core.quota import QuotaGuard
 from wqb_harness.core.sim_slot_semaphore import SimSlotSemaphore
+from wqb_harness.core.batch_policy import batch_bounds
 from wqb_harness.pipelines.payout_common import (
-    EXACT_BATCH_SIZE,
     batch_md5s,
     load_carry_expressions,
     load_wave_batches,
@@ -58,15 +58,29 @@ class WorkQueue:
     work instead of waiting for a slow sibling.
 
     The batch CONTENTS are untouched - only which worker runs which batch changes, so
-    Exact-4 packing, batch_seal and per-batch settings stay identical.
+    Batch packing, batch_seal and per-batch settings stay identical.
     """
 
     def __init__(self, path: str | Path, total: int) -> None:
         self.path = Path(path)
         self.total = max(0, int(total))
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        if not self.path.exists():
-            self.path.write_text("0\n", encoding="utf-8")
+        # P1-2: several workers start at the same instant. "if not exists: write" is a
+        # check-then-act race - worker B's truncating write can land AFTER worker A has
+        # already claimed index 0, which hands out batch 0 twice. Create atomically and
+        # treat FileExistsError as "someone else already initialised the queue".
+        try:
+            with open(self.path, "x", encoding="utf-8") as fh:
+                fh.write("0\n")
+        except FileExistsError:
+            # Reset only when the parent provably pre-seeded it with a single "0".
+            # A queue that has already advanced is left untouched so claims are safe.
+            try:
+                raw = self.path.read_text(encoding="utf-8").strip()
+            except OSError:  # pragma: no cover - transient
+                raw = ""
+            if raw == "":
+                self.path.write_text("0\n", encoding="utf-8")
 
     def claim(self) -> int | None:
         """Atomically reserve the next index, or None when the queue is drained."""
@@ -125,19 +139,26 @@ def _unlock(fh: Any) -> None:
 
 
 def _validate_max_sims(max_sims: int | None) -> int | None:
+    """Any positive budget is legal now that batches are not a fixed size."""
     if max_sims is None:
         return None
     val = int(max_sims)
-    if val <= 0 or val % EXACT_BATCH_SIZE != 0:
-        raise ValueError(f"max_sims must be a positive multiple of {EXACT_BATCH_SIZE}, got {val}")
+    if val <= 0:
+        raise ValueError(f"max_sims must be positive, got {val}")
     return val
 
 
 def _merge_carry_batches(
     batches: Sequence[dict[str, Any]],
     carry_path: str | Path | None,
+    *,
+    cfg: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
-    """Combine carry-forward <4 leftovers with incoming batches sharing settings_signature."""
+    """Combine carry-forward leftovers with new batches sharing one settings_signature.
+
+    The carry tail is packed with the SAME region batch size as fresh work, so a
+    remainder of 2-3 becomes a real batch instead of waiting for a fourth expression.
+    """
     if not carry_path:
         return list(batches)
     carry_items = load_carry_expressions(carry_path)
@@ -149,12 +170,16 @@ def _merge_carry_batches(
         s = settings_from_dict(item.get("settings") or {})
         grouped.setdefault(settings_signature(s), []).append(item)
 
+    full_cfg = cfg if cfg is not None else load_settings()
     extra_batches: list[dict[str, Any]] = []
     remaining: list[dict[str, Any]] = []
     for _sig, items in grouped.items():
-        n_full = (len(items) // EXACT_BATCH_SIZE) * EXACT_BATCH_SIZE
-        for i in range(0, n_full, EXACT_BATCH_SIZE):
-            chunk = items[i : i + EXACT_BATCH_SIZE]
+        first_settings = settings_from_dict(items[0].get("settings") or {})
+        min_size, size, _max_size = batch_bounds(full_cfg, first_settings.region)
+        n_packed = (len(items) // size) * size
+        idx = 0
+        while idx < n_packed:
+            chunk = items[idx : idx + size]
             s = settings_from_dict(chunk[0].get("settings") or {})
             extra_batches.append(
                 make_batch(
@@ -165,7 +190,21 @@ def _merge_carry_batches(
                     slot_type=str(chunk[0].get("slot_type") or "RA"),
                 )
             )
-        remaining.extend(items[n_full:])
+            idx += size
+        tail = items[n_packed:]
+        if tail and len(tail) >= min_size:
+            s = settings_from_dict(tail[0].get("settings") or {})
+            extra_batches.append(
+                make_batch(
+                    [str(it["expression"]) for it in tail],
+                    s,
+                    str(tail[0].get("dataset_id") or "carry"),
+                    rule=str(tail[0].get("rule") or "carry_forward"),
+                    slot_type=str(tail[0].get("slot_type") or "RA"),
+                )
+            )
+            tail = []
+        remaining.extend(tail)
 
     save_carry_expressions(carry_path, remaining)
     return extra_batches + list(batches)
@@ -184,12 +223,15 @@ def run_wave_batches(
     sim_mode: str | None = None,
     claim_queue: Any | None = None,
 ) -> dict[str, Any]:
-    """Execute Exact-4 batches in one worker slot.
+    """Execute batches in one worker slot.
 
     With ``claim_queue`` the worker pulls the next unclaimed index from a shared
     :class:`WorkQueue` instead of walking its own static shard, so a fast worker keeps
     taking work while a slow sibling is still busy. Batch CONTENTS are identical either
-    way: Exact-4 packing, ``batch_seal`` and per-batch settings are untouched.
+    way: packing, ``batch_seal`` and per-batch settings are untouched.
+
+    Quota and the duplicate scan are accounted per ACTUAL batch length, so a 2-sim or
+    9-sim batch is neither over- nor under-charged against the daily budget.
     """
     _validate_max_sims(max_sims)
     cfg = config if isinstance(config, dict) else load_settings(config)
@@ -199,7 +241,7 @@ def run_wave_batches(
     sem = SimSlotSemaphore(max_slots=int(global_slots)) if global_slots else None
     quota = QuotaGuard(storage, cfg) if not dry_run else None
 
-    effective_batches = _merge_carry_batches(batches, carry_path)
+    effective_batches = _merge_carry_batches(batches, carry_path, cfg=cfg)
 
     sims_done = 0
     zero_fail = 0
@@ -232,19 +274,23 @@ def run_wave_batches(
         if _item is None:
             break
         idx, batch = _item
-        if max_sims is not None and sims_done + EXACT_BATCH_SIZE > max_sims:
+        exprs = list(batch.get("expressions") or [])
+        if max_sims is not None and sims_done + len(exprs) > max_sims:
             break
         seed_group = str(batch.get("seed_group") or "")
         if seed_group and seed_group in broken_seed_groups:
             step1_broken_cnt += 1
             continue
 
-        exprs = list(batch.get("expressions") or [])
-        if len(exprs) != EXACT_BATCH_SIZE:
-            errors.append(f"batch #{idx}: expected {EXACT_BATCH_SIZE} expressions, got {len(exprs)}")
-            continue
-
         settings = settings_from_dict(batch.get("settings") or {})
+        min_size, _default_size, max_size = batch_bounds(cfg, settings.region)
+        if not (min_size <= len(exprs) <= max_size):
+            errors.append(
+                f"batch #{idx}: expected {min_size}..{max_size} expressions for "
+                f"{settings.region}, got {len(exprs)}"
+            )
+            continue
+        batch_n = len(exprs)
         if sim_mode is not None:
             mode_u = str(sim_mode).strip().upper()
             settings = settings.model_copy(
@@ -280,25 +326,26 @@ def run_wave_batches(
             continue
 
         md5s = batch_md5s({**batch, "expressions": repaired_exprs}, settings=settings)
+        placeholders = ",".join("?" * len(md5s))
         with storage._connect() as conn:
             if is_quick:
                 existing = conn.execute(
-                    f"SELECT COUNT(*) FROM alphas_record WHERE md5_hash IN ({','.join('?' * 4)})",
+                    f"SELECT COUNT(*) FROM alphas_record WHERE md5_hash IN ({placeholders})",
                     md5s,
                 ).fetchone()[0]
             else:
                 # FULL mode allows re-running QUICK_* records so they upgrade in-place
                 existing = conn.execute(
-                    f"SELECT COUNT(*) FROM alphas_record WHERE md5_hash IN ({','.join('?' * 4)}) "
+                    f"SELECT COUNT(*) FROM alphas_record WHERE md5_hash IN ({placeholders}) "
                     "AND status NOT IN ('QUICK_SIMULATED', 'QUICK_CANDIDATE')",
                     md5s,
                 ).fetchone()[0]
-        if existing == EXACT_BATCH_SIZE:
-            skipped_dups += EXACT_BATCH_SIZE
+        if existing == batch_n:
+            skipped_dups += batch_n
             continue
 
         use_quota = (quota is not None) and (not is_quick)
-        if use_quota and not quota.try_reserve(EXACT_BATCH_SIZE, kind="wave"):
+        if use_quota and not quota.try_reserve(batch_n, kind="wave"):
             errors.append("daily quota exhausted")
             logger.warning("[%s] Daily quota exhausted; stopping wave execution", slot_name)
             break
@@ -313,7 +360,7 @@ def run_wave_batches(
             )
         except Exception as exc:
             if use_quota:
-                quota.release(EXACT_BATCH_SIZE)
+                quota.release(batch_n)
             errors.append(f"batch #{idx} ({dataset_id}): {exc}")
             logger.error("[%s] Batch %d FAILED: %s", slot_name, idx, exc)
             continue
@@ -322,7 +369,7 @@ def run_wave_batches(
                 sem.release(token)
 
         if use_quota:
-            quota.commit(EXACT_BATCH_SIZE)
+            quota.commit(batch_n)
 
         src_ids = batch.get("source_alpha_ids") or []
         parent_id = str(src_ids[0]) if src_ids else None
@@ -392,17 +439,28 @@ def run_waves_parallel(
 ) -> dict[str, Any]:
     """Load wave JSON file(s) and execute across 1..N worker slots."""
     _validate_max_sims(max_sims)
-    batches = load_wave_batches(wave_paths, require_seal=require_seal)
-    batches = _merge_carry_batches(batches, carry_path)
+    cfg = config if isinstance(config, dict) else load_settings(config)
+    batches = load_wave_batches(wave_paths, require_seal=require_seal, cfg=cfg)
+    batches = _merge_carry_batches(batches, carry_path, cfg=cfg)
     if max_sims is not None:
-        max_batches = max_sims // EXACT_BATCH_SIZE
-        batches = batches[:max_batches]
+        # Trim by SIMULATION count, not by "max_sims / 4": batches are no longer a
+        # fixed size, so an integer batch cap would either overrun the budget or
+        # silently drop a legal 2-expression batch.
+        kept: list[dict[str, Any]] = []
+        acc = 0
+        for batch in batches:
+            n = len(batch.get("expressions") or [])
+            if acc + n > max_sims:
+                break
+            kept.append(batch)
+            acc += n
+        batches = kept
 
     effective_slots = max(1, min(int(slots), len(batches) if batches else 1))
     # Workers claim batches from a shared queue instead of walking a fixed round-robin
     # shard: a fixed shard idles the whole worker whenever it happens to be holding the
     # slow batches (KB 29411257264023). The set of batches and their contents are
-    # unchanged, so Exact-4 packing / batch_seal / per-batch settings are identical.
+    # unchanged, so packing / batch_seal / per-batch settings are identical.
     shards: list[list[dict[str, Any]]] = [[] for _ in range(effective_slots)]
     for i, batch in enumerate(batches):
         shards[i % effective_slots].append(batch)
@@ -435,6 +493,10 @@ def run_waves_parallel(
             all_file = tmp / "all_batches.json"
             all_file.write_text(json.dumps(list(batches), ensure_ascii=False), encoding="utf-8")
             claim_file = tmp / "claim_queue.txt"
+            # P1-2: seed the claim queue in the PARENT before any worker starts, so the
+            # children only ever find it already initialised (WorkQueue also creates it
+            # atomically with O_EXCL, but pre-seeding removes the race entirely).
+            claim_file.write_text("0\n", encoding="utf-8")
             for s_idx in range(1, effective_slots + 1):
                 slot_id = f"slot-{s_idx}"
                 shard_file = all_file
@@ -444,9 +506,10 @@ def run_waves_parallel(
                     "-c",
                     (
                         "import json, sys; "
+                        "from wqb_harness.core.config import load_settings; "
                         "from wqb_harness.pipelines.wave_executor import WorkQueue, run_wave_batches; "
                         "from wqb_harness.pipelines.payout_common import load_wave_batches; "
-                        "batches = load_wave_batches([sys.argv[1]]); "
+                        "batches = load_wave_batches([sys.argv[1]], cfg=load_settings(sys.argv[6] or None)); "
                         "wq = WorkQueue(sys.argv[8], len(batches)); "
                         "res = run_wave_batches(batches, dry_run=False, db_path=sys.argv[2] or None, "
                         "config=sys.argv[6] or None, "

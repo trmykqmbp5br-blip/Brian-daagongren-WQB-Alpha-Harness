@@ -15,6 +15,7 @@ import logging
 from pathlib import Path
 from typing import Any, Sequence
 
+from wqb_harness.core.batch_policy import chunk_expressions, resolve_batch_size
 from wqb_harness.core.config import get_region_config, load_settings
 from wqb_harness.core.expression_gate import check_expression, gate_config_from_cfg
 from wqb_harness.core.gates import is_dead_or_invalid_alpha
@@ -22,7 +23,6 @@ from wqb_harness.core.local_corr import compute_local_self_corr_stats
 from wqb_harness.core.models import SimResult
 from wqb_harness.core.storage import StorageManager, compute_alpha_md5
 from wqb_harness.pipelines.payout_common import (
-    EXACT_BATCH_SIZE,
     make_batch,
     normalize_margin_bps,
     settings_from_dict,
@@ -231,19 +231,34 @@ def _pack_candidates_to_exact4(
 
     batches: list[dict[str, Any]] = []
     for (ds, _ssig), group in buckets.items():
-        n_full = (len(group) // EXACT_BATCH_SIZE) * EXACT_BATCH_SIZE
-        for i in range(0, n_full, EXACT_BATCH_SIZE):
-            chunk = group[i : i + EXACT_BATCH_SIZE]
-            batches.append(
-                make_batch(
-                    [c["expression"] for c in chunk],
-                    chunk[0]["settings"],
-                    ds,
-                    rule=rule_label,
-                    source_alpha_ids=[c["parent_alpha_id"] for c in chunk],
-                )
-            )
+        batches.extend(_pack_group(group, ds, cfg=cfg, rule_label=rule_label))
     return batches
+
+
+def _pack_group(
+    group: list[dict[str, Any]],
+    dataset_id: str,
+    *,
+    cfg: dict[str, Any],
+    rule_label: str,
+) -> list[dict[str, Any]]:
+    """Pack one settings-identical group at the region batch size (min 2, no drop)."""
+    region = group[0]["settings"].region
+    size = resolve_batch_size(cfg, region)
+    groups, _tail = chunk_expressions(list(range(len(group))), size, min_size=2)
+    out: list[dict[str, Any]] = []
+    for idx_group in groups:
+        chunk = [group[j] for j in idx_group]
+        out.append(
+            make_batch(
+                [c["expression"] for c in chunk],
+                chunk[0]["settings"],
+                dataset_id,
+                rule=rule_label,
+                source_alpha_ids=[c["parent_alpha_id"] for c in chunk],
+            )
+        )
+    return out
 
 
 def build_stepwise_sweep_wave(
@@ -259,7 +274,7 @@ def build_stepwise_sweep_wave(
     state_path: str | Path | None = None,
     cfg: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Generate Exact-4 batches sweeping strictly ONE setting axis per call.
+    """Generate batches sweeping strictly ONE setting axis per call.
 
     Supported axes: `universe`, `neutralization`, `decay`.
     """
@@ -340,7 +355,7 @@ def build_stepwise_sweep_wave(
             "values": sweep_vals,
             "prototypes": len(reps),
             "batches": len(batches),
-            "total_sims": len(batches) * EXACT_BATCH_SIZE,
+            "total_sims": sum(len(b.get("expressions") or []) for b in batches),
         },
     }
 

@@ -402,6 +402,14 @@ class SeedGeneratorPipeline:
         return summary
 
 
+def _split_batches(expressions: list[str], size: int, *, min_size: int = 2) -> list[list[str]]:
+    """Split into full batches, absorbing a sub-minimum tail instead of dropping it."""
+    from wqb_harness.core.batch_policy import chunk_expressions
+
+    chunks, _sub_minimum_tail = chunk_expressions(expressions, size, min_size=min_size)
+    return chunks
+
+
 def compile_pending_seeds_to_wave(
     storage: StorageManager,
     *,
@@ -416,17 +424,19 @@ def compile_pending_seeds_to_wave(
     truncation: float = 0.03,
     cfg: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Deterministically gate-check and pack PENDING rows from `seed_signals` into Exact-4 Wave batches."""
+    """Deterministically gate-check and pack PENDING rows from `seed_signals` into Wave batches."""
+    from wqb_harness.core.batch_policy import resolve_batch_size
     from wqb_harness.core.expression_gate import check_expression, gate_config_from_cfg
     from wqb_harness.core.storage import compute_alpha_md5
-    from wqb_harness.pipelines.payout_common import EXACT_BATCH_SIZE, make_batch, settings_from_dict
+    from wqb_harness.pipelines.payout_common import make_batch, settings_from_dict
 
     full_cfg = cfg if cfg is not None else load_settings()
     reg = region.upper()
     univ = universe.upper()
     mode_u = sim_mode.strip().upper()
+    batch_size = resolve_batch_size(full_cfg, reg)
     seeds = storage.fetch_pending_seeds(
-        region=reg, delay=int(delay), universe=univ, dataset_id=dataset_id, limit=max_batches * EXACT_BATCH_SIZE * 2
+        region=reg, delay=int(delay), universe=univ, dataset_id=dataset_id, limit=max_batches * batch_size * 2
     )
     settings = settings_from_dict(
         {
@@ -464,13 +474,12 @@ def compile_pending_seeds_to_wave(
 
     batches: list[dict[str, Any]] = []
     for ds_key, exprs in by_ds.items():
-        n_full = (len(exprs) // EXACT_BATCH_SIZE) * EXACT_BATCH_SIZE
-        for i in range(0, n_full, EXACT_BATCH_SIZE):
+        for chunk in _split_batches(exprs, batch_size):
             if len(batches) >= int(max_batches):
                 break
             batches.append(
                 make_batch(
-                    exprs[i : i + EXACT_BATCH_SIZE],
+                    chunk,
                     settings,
                     ds_key,
                     rule="seed_signals",
@@ -486,7 +495,8 @@ def compile_pending_seeds_to_wave(
             "universe": univ,
             "seeds_scanned": len(seeds),
             "rejected_by_gate": rejected,
+            "batch_size": batch_size,
             "batches": len(batches),
-            "total_sims": len(batches) * EXACT_BATCH_SIZE,
+            "total_sims": sum(len(b.get("expressions") or []) for b in batches),
         },
     }

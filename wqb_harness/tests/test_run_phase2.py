@@ -62,7 +62,8 @@ def test_run_all_dry_run_end_to_end_succeeds_and_exports_reports(tmp_path: Path)
     assert reviewed_cnt >= 0
 
 
-def test_cli_rejects_non_multiple_of_4_max_sims(tmp_path: Path) -> None:
+def test_cli_rejects_non_positive_max_sims(tmp_path: Path) -> None:
+    """Budgets are counted in sims now, so only a non-positive value is invalid."""
     exit_code = phase2_main(
         [
             "enhance",
@@ -75,7 +76,7 @@ def test_cli_rejects_non_multiple_of_4_max_sims(tmp_path: Path) -> None:
             "--dataset",
             "fundamental6",
             "--max-sims",
-            "10",
+            "0",
             "--dry-run",
             "--db-path",
             str(tmp_path / "bad.db"),

@@ -3,7 +3,7 @@
 Strictly enforces Phase 2 safety boundaries:
   - Maximum platform privilege is ``mark_alpha_blue``; ``submit_alpha`` is NEVER called or exposed.
   - Local SelfCorr uses signed ``max(corr)`` (with ``MIRROR_WARNING`` if ``min_corr <= -0.75``).
-  - Rank/Sign variants are packed in exact-4 pairs (zero wasted slots, never re-running original expr).
+  - Rank/Sign variants are packed in pairs (zero wasted slots, never re-running original expr).
 """
 from __future__ import annotations
 
@@ -312,7 +312,7 @@ class FinalAuditorPipeline:
         stage4_1_survivors.sort(key=_score_key, reverse=True)
         report.passed_stage4_1_local = len(stage4_1_survivors)
 
-        # ---- Stage 4.2: Paired Exact-4 Rank/Sign Automation ----
+        # ---- Stage 4.2: Paired Rank/Sign Automation ----
         grouped_rs: dict[tuple[Any, ...], list[tuple[AuditedCandidate, SimResult, dict[str, Any]]]] = defaultdict(list)
         for entry in stage4_1_survivors:
             grouped_rs[_settings_signature(entry[1].settings)].append(entry)

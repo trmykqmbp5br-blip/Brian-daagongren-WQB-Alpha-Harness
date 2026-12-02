@@ -1,15 +1,10 @@
-"""Shared helpers for the payout workflow pipeline modules.
+"""Elastic multi-simulation batch packing (post Exact-4).
 
-This module is intentionally dependency-light and read-only with respect to the
-production schema: it never issues ``ALTER TABLE`` / ``DROP TABLE`` and never
-imports or calls ``submit_alpha`` / ``mark_alpha_blue``.
-
-Provides:
-  - Exact-4 wave JSON loading/validation
-  - SimSettings (de)serialization and signature helpers
-  - margin unit normalization (fraction -> bps)
-  - adapter/storage construction (live or --dry-run)
-  - RA-gated simulation recording (always PENDING_REVIEW on zero-fail)
+``pack_exact_batches`` / ``load_wave_batches`` used to hard-code 4. The batch window
+now comes from :mod:`wqb_harness.core.batch_policy`, which reads
+``simulation.min/default/max_batch_size`` plus the optional per-region override and the
+tighter GLB cap. A batch is legal for any length in ``[min, max]``, so a remainder of 2
+or 3 is simulated instead of being thrown away.
 """
 from __future__ import annotations
 
@@ -20,8 +15,16 @@ import random
 import sqlite3
 import time
 from pathlib import Path
-from typing import Any, Iterable, Sequence
+from typing import Any, Callable, Iterable, Sequence
 
+from wqb_harness.core.batch_policy import (
+    MAX_BATCH_SIZE,
+    MIN_BATCH_SIZE,
+    batch_bounds,
+    chunk_expressions,
+    describe_batch_policy,
+    resolve_batch_size,
+)
 from wqb_harness.core.config import DEFAULT_DATA_DIR, PACKAGE_ROOT, load_settings
 from wqb_harness.core.gates import evaluate_ra_checks, is_dead_or_invalid_alpha
 from wqb_harness.core.models import SimResult, SimSettings
@@ -33,7 +36,23 @@ from wqb_harness.core.wqb_adapter import WQBAdapter, _basic_extract_fields
 
 logger = logging.getLogger("wqb_harness.payout_common")
 
-EXACT_BATCH_SIZE = 4
+__all__ = [
+    "MAX_BATCH_SIZE",
+    "MIN_BATCH_SIZE",
+    "batch_bounds",
+    "chunk_expressions",
+    "compute_batch_seal",
+    "describe_batch_policy",
+    "extract_fields",
+    "load_carry_expressions",
+    "load_wave_batches",
+    "make_batch",
+    "pack_sim_batches",
+    "resolve_batch_size",
+    "settings_from_dict",
+    "settings_signature",
+    "verify_batch_seal",
+]
 
 
 # ---------------------------------------------------------------------------
@@ -101,8 +120,10 @@ def settings_to_dict(settings: SimSettings) -> dict[str, Any]:
 
 
 def compute_batch_seal(batch: dict[str, Any]) -> str:
-    """Compute deterministic SHA-256 seal for an Exact-4 wave batch."""
-    import hashlib
+    """Compute the deterministic SHA-256 seal for one wave batch.
+
+    The seal covers the expression LIST, so it stays correct for any batch length.
+    """
     canonical = json.dumps(
         {
             "v": "WQB_SEAL_V1",
@@ -132,7 +153,7 @@ def make_batch(
     dataset_id: str,
     **extra: Any,
 ) -> dict[str, Any]:
-    """Create one sealed wave batch dict (caller must supply exactly 4 expressions)."""
+    """Create one sealed wave batch dict (caller must supply a legal batch length)."""
     batch: dict[str, Any] = {
         "dataset_id": dataset_id,
         "settings": settings_to_dict(settings),
@@ -154,7 +175,7 @@ def _stage_profile(expr: str) -> tuple[int, tuple[str, ...]]:
 
     Stage = highest transformation tier present: group ops (2) beat pure time-series
     ops (1), which beat a bare signal (0). This is only an ORDERING hint - the
-    batch contents, Exact-4 size and seals are unchanged.
+    batch contents, batch length and seals are unchanged.
     """
     text = str(expr or "")
     has_group = any(f"{op}(" in text for op in _GROUP_OPS)
@@ -177,40 +198,84 @@ _TS_OPS: tuple[str, ...] = (
 )
 
 
+def pack_sim_batches(
+    expressions: Sequence[str],
+    settings: SimSettings,
+    dataset_id: str,
+    *,
+    batch_size: int | None = None,
+    cfg: dict[str, Any] | None = None,
+) -> tuple[list[dict[str, Any]], int]:
+    """Pack expressions into sealed batches sized for the region.
+
+    Returns ``(batches, remainder)``. ``remainder`` is non-zero only when fewer than
+    ``min_batch_size`` expressions are left over - they are reported so the caller can
+    carry them forward instead of pretending they were simulated.
+    """
+    full_cfg = cfg if cfg is not None else load_settings()
+    region = getattr(settings, "region", "") or ""
+    min_size, default_size, max_size = batch_bounds(full_cfg, region)
+    size = int(batch_size or default_size)
+    size = max(min_size, min(size, max_size))
+
+    # KB 35026543165335: same-field / same-stage multi-simulation is ~3x faster,
+    # because the platform reloads the field panel per batch. Pack each
+    # (stage, field-set) RUN on its own so a wide batch never mixes two data panels;
+    # only sub-minimum tails are joined across runs (better than dropping them).
+    ordered = [str(e) for e in sorted(expressions, key=lambda e: (_stage_profile(e), str(e)))]
+    runs: list[list[str]] = []
+    for expr in ordered:
+        sig = _stage_profile(expr)
+        if runs and _stage_profile(runs[-1][0]) == sig:
+            runs[-1].append(expr)
+        else:
+            runs.append([expr])
+
+    chunks: list[list[str]] = []
+    tail: list[str] = []
+    for run in runs:
+        run_chunks, run_tail = chunk_expressions(run, size, min_size=min_size)
+        chunks.extend(run_chunks)
+        tail.extend(run_tail)
+    if tail:
+        tail_chunks, leftover = chunk_expressions(tail, size, min_size=min_size)
+        chunks.extend(tail_chunks)
+        remainder_exprs = leftover
+    else:
+        remainder_exprs = []
+    remainder = len(remainder_exprs)
+    if remainder:
+        logger.warning(
+            "batch packing left %d expression(s) below min_batch_size=%d for %s; "
+            "carry them forward",
+            remainder, min_size, dataset_id,
+        )
+    batches = [make_batch(chunk, settings, dataset_id) for chunk in chunks]
+    return batches, remainder
+
+
 def pack_exact_batches(
     expressions: Sequence[str],
     settings: SimSettings,
     dataset_id: str,
 ) -> tuple[list[dict[str, Any]], int]:
-    """Pack expressions into Exact-4 batches sharing one SimSettings.
-
-    Returns ``(batches, remainder)``. When the last group has < 4 expressions
-    it is truncated and the remainder count is reported so callers can log it.
-    """
-    # KB 35026543165335: same-field / same-stage multi-simulation is ~3x faster.
-    # Group by the (stage, field-set) signature before chunking. The multiset of
-    # expressions is unchanged, only which ones share a batch.
-    ordered = sorted(expressions, key=lambda e: (_stage_profile(e), str(e)))
-    chunks = [list(ordered)[i:i + EXACT_BATCH_SIZE]
-              for i in range(0, len(ordered), EXACT_BATCH_SIZE)]
-    full = [c for c in chunks if len(c) == EXACT_BATCH_SIZE]
-    remainder = 0
-    if chunks and len(chunks[-1]) < EXACT_BATCH_SIZE:
-        remainder = len(chunks[-1])
-        logger.warning(
-            "Exact-4 packing dropped %d expression(s) (remainder < 4) for %s",
-            remainder, dataset_id,
-        )
-    batches = [make_batch(chunk, settings, dataset_id) for chunk in full]
-    return batches, remainder
+    """Backward-compatible alias for :func:`pack_sim_batches` (name predates the change)."""
+    return pack_sim_batches(expressions, settings, dataset_id)
 
 
 def load_wave_batches(
     paths: Sequence[str | Path],
     *,
     require_seal: bool = False,
+    cfg: dict[str, Any] | None = None,
+    region: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Load and validate wave JSON files (list of Exact-4 batches or ``{"batches": [...]}``)."""
+    """Load and validate wave JSON files (a batch list or ``{"batches": [...]}``).
+
+    Every batch is checked against the elastic window ``2 <= len(expressions) <= max``
+    for its own region (taken from the batch settings unless ``region`` is given).
+    """
+    full_cfg = cfg if cfg is not None else load_settings()
     batches: list[dict[str, Any]] = []
     for raw_path in paths:
         path = Path(raw_path)
@@ -230,10 +295,19 @@ def load_wave_batches(
                     if wave_meta.get(mk):
                         batch.setdefault(mk, wave_meta[mk])
             exprs = batch.get("expressions")
-            if not isinstance(exprs, list) or len(exprs) != EXACT_BATCH_SIZE:
+            if not isinstance(exprs, list):
+                raise ValueError(f"{path} batch #{idx}: 'expressions' must be a list")
+            batch_region = str(
+                region
+                or (batch.get("settings") or {}).get("region")
+                or ""
+            )
+            min_size, _default, max_size = batch_bounds(full_cfg, batch_region)
+            if not (min_size <= len(exprs) <= max_size):
                 raise ValueError(
-                    f"{path} batch #{idx}: expected exactly {EXACT_BATCH_SIZE} "
-                    f"expressions, got {len(exprs) if isinstance(exprs, list) else 'N/A'}"
+                    f"{path} batch #{idx}: expected {min_size}..{max_size} expressions "
+                    f"for region {batch_region or 'DEFAULT'}, got {len(exprs)}. "
+                    "Single-simulation runs are forbidden."
                 )
             if require_seal and not verify_batch_seal(batch):
                 raise ValueError(
@@ -249,8 +323,6 @@ def batch_md5s(batch: dict[str, Any], settings: SimSettings | None = None) -> li
     if settings is None:
         settings = settings_from_dict(batch.get("settings", {}))
     return [compute_alpha_md5(expr, settings) for expr in batch["expressions"]]
-
-
 # ---------------------------------------------------------------------------
 # Numeric / field helpers
 # ---------------------------------------------------------------------------

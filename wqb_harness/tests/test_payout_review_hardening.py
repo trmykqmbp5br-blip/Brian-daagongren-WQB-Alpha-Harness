@@ -129,9 +129,13 @@ def test_prodcorr_failure_cooldown_and_backfill_default(tmp_path: Path) -> None:
 
 
 def test_run_wave_max_sims_validation(tmp_path: Path) -> None:
-    with pytest.raises(ValueError, match="multiple of 4"):
-        we._validate_max_sims(7)
+    # Budgets are counted in sims, so any positive integer is legal.
+    assert we._validate_max_sims(7) == 7
     assert we._validate_max_sims(8) == 8
+    with pytest.raises(ValueError, match="positive"):
+        we._validate_max_sims(0)
+    with pytest.raises(ValueError, match="positive"):
+        we._validate_max_sims(-4)
 
 
 def test_sim_slot_semaphore_caps_slots(tmp_path: Path) -> None:

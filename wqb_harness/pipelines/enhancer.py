@@ -1,4 +1,4 @@
-"""Task 3: Hard Budget Control, Exact-4 Scheduling, Multi-Channel Pruning, and 1/2/3-Tier Enhancement."""
+"""Task 3: Hard Budget Control, elastic batch scheduling, Multi-Channel Pruning, and 1/2/3-Tier Enhancement."""
 from __future__ import annotations
 
 import json
@@ -9,6 +9,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from wqb_harness.core.ast_corrector import check_same_axis_neutralization, repair_expression
+from wqb_harness.core.batch_policy import batch_bounds
 from wqb_harness.core.config import (
     get_region_config,
     load_enhancement_templates,
@@ -25,12 +26,16 @@ logger = logging.getLogger(__name__)
 
 
 class SimBudgetTracker:
-    """Hard simulation quota controller enforcing positive multiples of 4."""
+    """Hard simulation quota controller.
+
+    The budget is counted in SIMULATIONS, not in batches: batches are elastic now, so
+    any positive budget is legal and the submitter shrinks a batch to fit what is left.
+    """
 
     def __init__(self, max_sims: int, *, quota: Any | None = None) -> None:
         self.quota = quota
-        if not isinstance(max_sims, int) or max_sims <= 0 or max_sims % 4 != 0:
-            raise ValueError(f"max_sims must be a positive multiple of 4, got {max_sims}")
+        if not isinstance(max_sims, int) or max_sims <= 0:
+            raise ValueError(f"max_sims must be a positive integer, got {max_sims}")
         self.max_sims = max_sims
         self.spent = 0
         self.budget_exhausted = False
@@ -47,9 +52,9 @@ class SimBudgetTracker:
             return False
         return True
 
-    def spend(self, n: int = 4) -> None:
-        if n <= 0 or n % 4 != 0:
-            raise ValueError(f"Simulation spend must be a positive multiple of 4, got {n}")
+    def spend(self, n: int = 2) -> None:
+        if n <= 0:
+            raise ValueError(f"Simulation spend must be a positive integer, got {n}")
         if self.spent + n > self.max_sims:
             self.budget_exhausted = True
             raise RuntimeError(
@@ -129,7 +134,7 @@ def _row_to_sim_result(row: dict[str, Any], pnl_cache: dict[str, dict[str, float
 
 
 class TieredEnhancerPipeline:
-    """Deterministic Tier 0 -> Tier 1 -> Tier 2 -> Tier 3 enhancement funnel with exact-4 batching."""
+    """Deterministic Tier 0 -> Tier 1 -> Tier 2 -> Tier 3 enhancement funnel with elastic batching."""
 
     def __init__(
         self,
@@ -197,7 +202,7 @@ class TieredEnhancerPipeline:
         dataset_id: str,
         budget: SimBudgetTracker,
     ) -> tuple[list[SimResult], int, int]:
-        """Deduplicate by MD5, pack strictly in groups of 4 by shared_settings, submit under budget.
+        """Deduplicate by MD5, pack at the region batch size by shared_settings, submit under budget.
 
         Returns:
             ``(simulated_results, skipped_md5_count, deferred_count)``
@@ -239,9 +244,16 @@ class TieredEnhancerPipeline:
         deferred_count = 0
 
         for group_items in grouped.values():
+            region = group_items[0][0].settings.region
+            min_size, region_size, region_max = batch_bounds(self.cfg, region)
             idx = 0
-            while idx + 4 <= len(group_items):
-                if not budget.can_spend(4):
+            while idx + min_size <= len(group_items):
+                # Shrink the batch to whatever the remaining budget can pay for, as long
+                # as it still clears min_batch_size - a hard "must fit 10" rule would
+                # strand a 8-sim budget and silently simulate nothing.
+                remaining = max(0, int(budget.max_sims) - int(budget.spent))
+                allow = min(region_size, region_max, remaining)
+                if allow < min_size:
                     logger.info(
                         "[Enhancer] Budget exhausted at tier %d (spent=%d/%d); stopping gracefully.",
                         tier,
@@ -249,13 +261,17 @@ class TieredEnhancerPipeline:
                         budget.max_sims,
                     )
                     return results, skipped_md5, deferred_count
+                take = min(allow, len(group_items) - idx)
+                if take < min_size:
+                    break
+                chunk = group_items[idx : idx + take]
+                n_chunk = len(chunk)
 
-                chunk = group_items[idx : idx + 4]
-                idx += 4
+                idx += take
                 shared_settings = chunk[0][0].settings
                 exprs_4 = [canonical for _, canonical, _ in chunk]
 
-                budget.spend(4)
+                budget.spend(n_chunk)
                 sim_batch = self.adapter.submit_multi_simulation(exprs_4, shared_settings)
                 region_margin_min = float(get_region_config(self.cfg, shared_settings.region)["margin_min_bps"])
 
@@ -303,7 +319,8 @@ class TieredEnhancerPipeline:
                         )
                     results.append(sim)
 
-            # Remainder (< 4) is NEVER degraded to single-sim; stash in deferred_queue
+            # A sub-minimum remainder is NEVER degraded to single-sim; stash it for the
+            # next round (a 2-3 expression tail is now a legal batch on its own).
             if idx < len(group_items):
                 for cand, _, _ in group_items[idx:]:
                     self.deferred_queue.append(cand)

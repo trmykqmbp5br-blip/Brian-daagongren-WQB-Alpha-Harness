@@ -73,8 +73,15 @@ class DryRunWQBAdapter(WQBAdapter):
     def submit_multi_simulation(
         self, expressions: list[str], shared_settings: SimSettings, **_kwargs: Any
     ) -> list[SimResult]:
-        if len(expressions) != 4:
-            raise ValueError(f"DryRunWQBAdapter enforces exact-4, got {len(expressions)}")
+        from wqb_harness.core.batch_policy import MIN_BATCH_SIZE, resolve_batch_size
+
+        region = getattr(shared_settings, "region", "") or "DEU"
+        max_size = resolve_batch_size(self.cfg, region)
+        if not (MIN_BATCH_SIZE <= len(expressions) <= max_size):
+            raise ValueError(
+                f"DryRunWQBAdapter requires {MIN_BATCH_SIZE}..{max_size} expressions "
+                f"for {region}, got {len(expressions)}"
+            )
         results: list[SimResult] = []
         for expr in expressions:
             self._sim_counter += 1

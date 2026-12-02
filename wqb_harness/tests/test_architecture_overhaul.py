@@ -304,8 +304,8 @@ def test_settings_sweep_stage1_dedup_and_single_axis_batches(tmp_path: Path) -> 
     neg_rep = next(r for r in reps if r["alpha_id"] == "P2_NEG")
     assert neg_rep["needs_reverse"] is True
 
-    # Build controlled decay sweep across 2 reps * 4 decays = 8 -> 2 Exact-4 batches (all sharing settings!)
-    # Need 4 prototypes for Exact-4 per decay value; test with 4 distinct prototypes
+    # Build controlled decay sweep across 2 reps * 4 decays = 8 -> 2 batches (all sharing settings!)
+    # Need enough prototypes per decay value; test with 4 distinct prototypes
     _seed_alpha(st, "P3", "rank(f4)", sharpe=1.05, dataset="ds1", pnl=_pnl(n=80, seed=200))
     _seed_alpha(st, "P4", "zscore(f1)", sharpe=1.02, dataset="ds1", pnl=_pnl(n=80, seed=300))
     res = build_stepwise_sweep_wave(st, region="DEU", delay=1, dataset_id="ds1", axis="decay", cfg=CFG)

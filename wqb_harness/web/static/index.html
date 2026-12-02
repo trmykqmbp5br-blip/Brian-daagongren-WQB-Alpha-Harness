@@ -61,7 +61,7 @@
         </select>
       </div>
       <div class="field-group">
-        <label>单次预算锁 (Exact-4 倍数)</label>
+        <label>单次预算锁（次模拟数）</label>
         <select id="scopeMaxSims">
           <option value="4">4 Sims (1 批)</option>
           <option value="8">8 Sims (2 批)</option>
@@ -153,7 +153,7 @@
       <div class="action-row">
         <button class="btn btn-primary" onclick="runCliJob('prepare-seeds', {max_field_batches: 1})">🌱 导出 1 桶字段造种子任务 (prepare-seeds)</button>
         <input id="probeFieldsInput" placeholder="可选指定探针字段，逗号分隔（留空自动抽前 2 个）" style="background:var(--surface2);border:1px solid var(--border);border-radius:5px;padding:6px 10px;color:var(--text);width:310px;font-size:0.82rem;" />
-        <button class="btn btn-outline" onclick="runProbeFields()">🔬 跑 6 步字段频率/覆盖探针 (Exact-4)</button>
+        <button class="btn btn-outline" onclick="runProbeFields()">🔬 跑 6 步字段频率/覆盖探针</button>
       </div>
 
       <h3 style="font-size:0.88rem;color:var(--text2);margin:14px 0 8px;">已体检字段画像 (`field_probe_profiles`)</h3>

@@ -734,7 +734,13 @@ def make_handler(ctx: HarnessAppContext) -> type[BaseHTTPRequestHandler]:
                         try:
                             if decision == "APPROVED" and not dry_run:
                                 adapter = ctx.adapter_for(dry_run=False)
-                                adapter.mark_alpha_blue(aid, "Approved by WQB Harness review")
+                                # A human explicitly clicked "approve" in the review console,
+                                # which is exactly the authorization the adapter now requires.
+                                adapter.mark_alpha_blue(
+                                    aid,
+                                    "Approved by WQB Harness review",
+                                    i_authorize_color_write=True,
+                                )
                             storage.update_alpha_audit_result(alpha_id=aid, status=decision)
                             storage.record_review_decision(aid, decision, reason or None)
                             if decision == "REJECTED_BY_USER" and reason:
@@ -759,7 +765,8 @@ def make_handler(ctx: HarnessAppContext) -> type[BaseHTTPRequestHandler]:
                     storage = ctx.storage_for(dry_run=dry_run)
                     if not dry_run:
                         adapter = ctx.adapter_for(dry_run=False)
-                        adapter.mark_alpha_blue(aid, desc)
+                        # Explicit human action from the console = the authorization.
+                        adapter.mark_alpha_blue(aid, desc, i_authorize_color_write=True)
                     storage.update_alpha_audit_result(alpha_id=aid, status="BLUE")
                     self._send_json({"ok": True, "alpha_id": aid, "status": "BLUE", "dry_run": dry_run})
                     return
