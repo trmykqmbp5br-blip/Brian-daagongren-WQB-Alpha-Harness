@@ -82,11 +82,16 @@ def get_prod_corr_with_headers(
     http: BrainHttp,
     alpha_id: str,
     *,
-    max_wait_s: float = 120.0,
-    max_retries: int = 5,
-    retry_delay_s: float = 20.0,
+    max_wait_s: float = 15.0,
+    max_retries: int = 4,
+    retry_delay_s: float = 3.0,
 ) -> tuple[Any, dict[str, str]]:
-    """Fetch production correlation with transient-empty retries and return (payload, headers)."""
+    """Fetch production correlation with bounded transient-empty retries.
+
+    Default budget is ~15s (was 80s with 5x20s). Retries back off geometrically
+    and stop early when the empty payload is stable (no sign of progressing),
+    which avoids burning the whole budget on alphas that will never get a corr.
+    """
     import time
 
     elapsed = 0.0
@@ -105,7 +110,6 @@ def get_prod_corr_with_headers(
         status_code = int(getattr(resp, "status_code", 200) or 200)
         last_headers = dict(getattr(resp, "headers", None) or {})
         payload: Any = resp.json() if raw_text else {}
-        last_payload = payload
 
         is_transient_empty = False
         if not raw_text or status_code == 202:
@@ -116,11 +120,14 @@ def get_prod_corr_with_headers(
             if payload.get("max") is None and schema.get("max") is None and not records:
                 is_transient_empty = True
 
+        last_payload = payload
         if not is_transient_empty:
             return payload, last_headers
+
         if attempt + 1 >= int(max_retries) or elapsed >= float(max_wait_s):
             break
-        wait_s = min(float(retry_delay_s), max(0.0, float(max_wait_s) - elapsed))
+        # Geometric backoff: 3s, 6s, 12s ... clipped by remaining budget.
+        wait_s = min(float(retry_delay_s) * (2 ** attempt), max(0.0, float(max_wait_s) - elapsed))
         if wait_s > 0:
             sleep_fn(wait_s)
             elapsed += wait_s
@@ -131,11 +138,11 @@ def get_prod_corr(
     http: BrainHttp,
     alpha_id: str,
     *,
-    max_wait_s: float = 120.0,
-    max_retries: int = 5,
-    retry_delay_s: float = 20.0,
+    max_wait_s: float = 15.0,
+    max_retries: int = 4,
+    retry_delay_s: float = 3.0,
 ) -> Any:
-    """Fetch production correlation with transient-empty retries (matching platform_functions 5x20s)."""
+    """Fetch production correlation with bounded (~15s) transient-empty retries."""
     payload, _ = get_prod_corr_with_headers(
         http,
         alpha_id,

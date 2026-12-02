@@ -25,3 +25,4 @@ pythonpath = ["."]
 testpaths = ["wqb_harness/tests"]
 markers = ["live: hits real WQB API, skipped by default"]
 addopts = "-m 'not live'"
+asyncio_default_fixture_loop_scope = "function"

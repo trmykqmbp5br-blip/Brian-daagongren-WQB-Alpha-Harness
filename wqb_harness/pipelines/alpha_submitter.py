@@ -233,7 +233,15 @@ def submit_authorized_alphas(
                             set_alpha_properties(adapter.http, aid_s, tags=before_tags)
                             outcome.notes.append("canary: restored wiped tags after PATCH")
                 except Exception as exc:
-                    logger.debug("[submit-alpha] description PATCH warning for %s: %s", aid_s, exc)
+                    # A description is part of the submission contract (AQP scores it).
+                    # Never submit silently without the requested description.
+                    msg = f"description PATCH failed for {aid_s}: {exc}"
+                    outcome.errors.append(msg)
+                    logger.warning("[submit-alpha] %s", msg)
+                    if not skip_local_checks:
+                        outcomes.append(outcome)
+                        continue
+                    outcome.notes.append(msg + " (proceeding because skip_local_checks=True)")
 
         res = submit_alpha_request(adapter.http, aid_s)
         http_status = int(res.get("http_status") or 0)
