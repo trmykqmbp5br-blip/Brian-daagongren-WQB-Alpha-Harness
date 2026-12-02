@@ -28,6 +28,21 @@ from wqb_harness.core.storage import StorageManager
 
 logger = logging.getLogger("wqb_harness.expression_gate")
 
+# Built-in platform GROUP fields (not stored in datafields_cache). Using one as a
+# numeric/time-series input is a classic late-rejection: "Grouping data used outside
+# of group operator". Group fields are legal only as a group argument or in densify().
+_BUILTIN_GROUP_FIELDS = {
+    "market", "sector", "industry", "subindustry", "country",
+    "exchange", "currency", "region",
+}
+_GROUP_ARG_OPS = (
+    "densify", "group_rank", "group_zscore", "group_neutralize", "group_mean",
+    "group_backfill", "group_extra", "group_stddev", "group_scale",
+    "group_cartesian_product", "group_max", "group_min", "group_sum",
+    "group_count", "group_median", "group_percentage", "group_vector_proj",
+    "bucket",
+)
+
 # Weapons constituting a "first layer"; wrapping one over another is the
 # "stacked weapon" anti-pattern the KB warns against (winsorize(quantile(...))) .
 _WEAPON_OPS = ("winsorize", "quantile", "trade_when", "hump", "reverse")
@@ -43,6 +58,7 @@ class GateConfig:
     forbid_bare_vector: bool = True
     validate_ast: bool = True
     validate_fields: bool = True
+    use_fastplus: bool = True
     slot_type: str | None = None
     operators_registry_path: Path = DEFAULT_DATA_DIR / "operators_registry.json"
 
@@ -69,7 +85,40 @@ def gate_config_from_cfg(cfg: dict[str, Any] | None = None) -> GateConfig:
         forbid_bare_vector=bool(raw.get("forbid_bare_vector", True)),
         validate_ast=bool(raw.get("validate_ast", True)),
         validate_fields=bool(raw.get("validate_fields", True)),
+        use_fastplus=bool(raw.get("use_fastplus", True)),
     )
+
+
+def _fastplus_precheck(expr: str) -> tuple[list[str], dict[str, list[str]]]:
+    """Optional Rust-backed FastExpression pre-check (py-fastplus).
+
+    Returns (errors, fields_by_type). Any import/parse problem is advisory only:
+    the existing AST + operator-contract gate below remains authoritative.
+    """
+    errors: list[str] = []
+    fields: dict[str, list[str]] = {}
+    try:
+        import fastplus  # type: ignore
+    except Exception:
+        return errors, fields
+    try:
+        alpha = fastplus.parse(expr)
+    except Exception as exc:
+        msg = [ln.strip() for ln in str(exc).strip().splitlines() if ln.strip()]
+        detail = next((ln[2:].strip() for ln in reversed(msg) if ln.startswith("= ")), "")
+        if not detail and msg:
+            detail = msg[-1]
+        # Rust parser localizes diagnostics via the OS locale; keep logs ASCII-clean.
+        detail = detail.encode("ascii", "replace").decode("ascii")
+        errors.append("fastplus: " + (detail[:300] or type(exc).__name__))
+        return errors, fields
+    try:
+        raw = getattr(alpha, "fields", {}) or {}
+        for k in ("matrix", "vector", "group"):
+            fields[k] = [str(x) for x in (raw.get(k) or [])]
+    except Exception:
+        pass
+    return errors, fields
 
 
 def count_group_backfill(expr: str) -> int:
@@ -116,6 +165,11 @@ def check_expression(
     if len(expr) > gc.max_expression_chars:
         errors.append("expression length %d > %d" % (len(expr), gc.max_expression_chars))
 
+    fastplus_fields: dict[str, list[str]] = {}
+    if gc.use_fastplus:
+        fp_errors, fastplus_fields = _fastplus_precheck(expr)
+        errors.extend(fp_errors)
+
     gb = count_group_backfill(expr)
     if gb > gc.max_group_backfill:
         errors.append("group_backfill count %d > %d" % (gb, gc.max_group_backfill))
@@ -140,6 +194,9 @@ def check_expression(
             repaired, _repairs = repair_expression(expr)
             repaired_for_fields = repaired
             used_operators, used_fields = extract_identifiers(repaired)
+            bad_groups = _find_misused_group_fields(repaired_for_fields)
+            if bad_groups:
+                errors.append("GROUP field(s) used outside group operator: " + ", ".join(sorted(bad_groups)))
             whitelist = load_operator_whitelist(gc.operators_registry_path)
             if whitelist:
                 unknown = sorted(used_operators - whitelist)
@@ -295,6 +352,40 @@ def _find_bare_vector_fields(expr: str, vector_fields: set[str]) -> set[str]:
 
     _walk(tree, False)
     return bare
+
+
+def _find_misused_group_fields(expr: str) -> set[str]:
+    """Return builtin GROUP fields appearing outside a group-argument position.
+
+    A field is legal when it is a direct argument of a group_* / densify / bucket
+    call; anywhere else (e.g. ``ts_delta(industry, 5)``) the platform rejects it.
+    """
+    try:
+        from wqb_harness.core.ast_corrector import _parse_fastexpr
+        tree, _ = _parse_fastexpr(expr)
+    except SyntaxError:
+        return set()
+
+    misused: set[str] = set()
+
+    def _walk(node: ast.AST, in_group_arg: bool) -> None:
+        if isinstance(node, ast.Call):
+            fn = node.func.id if isinstance(node.func, ast.Name) else ""
+            is_group_op = fn in _GROUP_ARG_OPS or fn.startswith("group_")
+            for arg in node.args:
+                _walk(arg, in_group_arg or is_group_op)
+            for kw in node.keywords:
+                _walk(kw.value, in_group_arg or is_group_op)
+            return
+        if isinstance(node, ast.Name):
+            if node.id in _BUILTIN_GROUP_FIELDS and not in_group_arg:
+                misused.add(node.id)
+            return
+        for child in ast.iter_child_nodes(node):
+            _walk(child, in_group_arg)
+
+    _walk(tree, False)
+    return misused
 
 
 def enforce_expression_gate(

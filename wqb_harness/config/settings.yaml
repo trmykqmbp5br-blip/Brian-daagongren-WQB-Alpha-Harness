@@ -20,6 +20,7 @@ simulation:
   exact_batch_size: 4                  # 强制 exact-4 multi-simulation，严禁降级单跑
   default_mode: "QUICK"                # 默认使用 QUICK 模式（不限日额度）；可通过 --sim-mode QUICK|FULL 切换
   poll_max_wait_seconds: 1800          # T02 长轮询总超时（秒）；超过抛 WQBPollTimeoutError
+  cancel_on_timeout: true              # Forum Post 45324233283863: 超时主动 DELETE 释放并发槽位
   max_concurrent_batches: 2            # T09 最大并发回测批数 🔴 用户可提供
   default_language: "FASTEXPR"
   default_pasteurization: "ON"
@@ -155,6 +156,8 @@ funnel_gates:
   bare_signal_min_fitness: 0.4
   min_long_short_count: 50             # 剔除覆盖度过低的无效因子
   trailing_zero_pnl_days: 20           # PnL 末尾连续 N 天为 0 判定为横线/死因子
+  max_interior_flat_days: 200          # Forum Post 32761924007703: 厂字型中间段连续零收益横线天数上限
+  max_single_year_pnl_share: 0.85      # 单年正收益占比上限（>=4年样本时防单年脉冲暴富）
   dataset_max_stale_days: 60           # 数据集超过 60 天未更新触发健康熔断
   dataset_min_history_years: 5         # 回测首日距今不足 5 年触发熔断
   dataset_max_zero_sharpe_ratio: 0.50  # 历史回测 Sharpe==0 比例超 50% 触发熔断
@@ -285,7 +288,8 @@ review:                                # T12 人工确认页
 
 quota:                                 # T10 每日额度账本
   daily_sim_limit: 5000               # 用户授权：每日 5000 次回测额度；守护进程可实盘启动
-  reset_timezone: "UTC"                # 🔴 用户确认平台按哪个时区重置
+  reset_timezone: "Asia/Shanghai"      # Forum Post 43058251853847: WQB 按北京时间 12:00 (UTC 04:00) 日切
+  reset_offset_hours: -12              # Asia/Shanghai - 12h => 每日中午 12:00 切换新 quota_date
   reserve_ratio_for_audit: 0.15        # 预留给终审/优化的比例
 
 daemon:                                # T08 守护进程

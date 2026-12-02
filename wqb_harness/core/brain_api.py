@@ -19,6 +19,19 @@ def start_simulation(http: BrainHttp, payloads: list[dict[str, Any]]) -> Any:
     return http.request("POST", API + "/simulations", json=payloads)
 
 
+def cancel_simulation(http: BrainHttp, url_or_id: str) -> bool:
+    """Actively DELETE a timed-out or stuck simulation URL to free the concurrent slot (Post 45324233283863)."""
+    if not url_or_id:
+        return False
+    target = url_or_id if str(url_or_id).startswith("http") else f"{API}/simulations/{url_or_id}"
+    try:
+        resp = http.request("DELETE", target)
+        return int(getattr(resp, "status_code", 0) or 0) in {200, 202, 204, 404}
+    except Exception as exc:
+        logger.warning("Failed to DELETE stuck simulation %s: %s", target, exc)
+        return False
+
+
 def multisimulation_progress(
     http: BrainHttp,
     location: str,
@@ -65,19 +78,20 @@ def get_alpha_yearly_stats(http: BrainHttp, alpha_id: str, *, max_wait_s: float 
     return []
 
 
-def get_prod_corr(
+def get_prod_corr_with_headers(
     http: BrainHttp,
     alpha_id: str,
     *,
     max_wait_s: float = 120.0,
     max_retries: int = 5,
     retry_delay_s: float = 20.0,
-) -> Any:
-    """Fetch production correlation with transient-empty retries (matching platform_functions 5x20s)."""
+) -> tuple[Any, dict[str, str]]:
+    """Fetch production correlation with transient-empty retries and return (payload, headers)."""
     import time
 
     elapsed = 0.0
     last_payload: Any = {}
+    last_headers: dict[str, str] = {}
     sleep_fn = getattr(http, "_sleep", None) or time.sleep
 
     for attempt in range(max(1, int(max_retries))):
@@ -89,6 +103,7 @@ def get_prod_corr(
         )
         raw_text = (getattr(resp, "text", "") or "").strip()
         status_code = int(getattr(resp, "status_code", 200) or 200)
+        last_headers = dict(getattr(resp, "headers", None) or {})
         payload: Any = resp.json() if raw_text else {}
         last_payload = payload
 
@@ -102,14 +117,33 @@ def get_prod_corr(
                 is_transient_empty = True
 
         if not is_transient_empty:
-            return payload
+            return payload, last_headers
         if attempt + 1 >= int(max_retries) or elapsed >= float(max_wait_s):
             break
         wait_s = min(float(retry_delay_s), max(0.0, float(max_wait_s) - elapsed))
         if wait_s > 0:
             sleep_fn(wait_s)
             elapsed += wait_s
-    return last_payload
+    return last_payload, last_headers
+
+
+def get_prod_corr(
+    http: BrainHttp,
+    alpha_id: str,
+    *,
+    max_wait_s: float = 120.0,
+    max_retries: int = 5,
+    retry_delay_s: float = 20.0,
+) -> Any:
+    """Fetch production correlation with transient-empty retries (matching platform_functions 5x20s)."""
+    payload, _ = get_prod_corr_with_headers(
+        http,
+        alpha_id,
+        max_wait_s=max_wait_s,
+        max_retries=max_retries,
+        retry_delay_s=retry_delay_s,
+    )
+    return payload
 
 
 def set_alpha_properties(
@@ -118,12 +152,15 @@ def set_alpha_properties(
     *,
     color: str | None = None,
     regular_desc: str | None = None,
+    tags: list[str] | None = None,
 ) -> Any:
     payload: dict[str, Any] = {}
     if color is not None:
         payload["color"] = color
     if regular_desc is not None:
         payload["regular"] = {"description": regular_desc}
+    if tags is not None:
+        payload["tags"] = list(tags)
     return http.request("PATCH", API + "/alphas/" + alpha_id, json=payload)
 
 
@@ -211,6 +248,33 @@ def get_simulation_options(http: BrainHttp) -> dict[str, Any]:
     return dict(raw) if isinstance(raw, dict) else {}
 
 
+def get_daily_simulation_activity(
+    http: BrainHttp,
+    *,
+    start_date: str,
+) -> dict[str, int]:
+    """Fetch official daily simulation counts from /users/self/activities/simulations (Post 43058251853847)."""
+    resp = http.request(
+        "GET",
+        API + "/users/self/activities/simulations",
+        params={"date>=": str(start_date)[:10]},
+    )
+    payload = resp.json() if (getattr(resp, "text", "") or "").strip() else {}
+    if not isinstance(payload, dict):
+        return {}
+    rec_block = payload.get("records")
+    rows = rec_block.get("records") if isinstance(rec_block, dict) else rec_block
+    out: dict[str, int] = {}
+    if isinstance(rows, list):
+        for item in rows:
+            if isinstance(item, (list, tuple)) and len(item) >= 2 and item[0] is not None and item[1] is not None:
+                try:
+                    out[str(item[0])[:10]] = int(item[1])
+                except (TypeError, ValueError):
+                    continue
+    return out
+
+
 def submit_alpha_request(http: BrainHttp, alpha_id: str, *, max_wait_s: float = 300.0) -> dict[str, Any]:
     """POST /alphas/{id}/submit and poll until completion (only for explicitly authorized submits)."""
     url = API + "/alphas/" + alpha_id + "/submit"
@@ -235,8 +299,8 @@ def submit_alpha_request(http: BrainHttp, alpha_id: str, *, max_wait_s: float = 
 
 
 __all__ = [
-    "start_simulation", "multisimulation_progress", "get_simulation_result_json",
-    "get_alpha_pnl", "get_alpha_yearly_stats", "get_prod_corr",
+    "start_simulation", "cancel_simulation", "multisimulation_progress", "get_simulation_result_json",
+    "get_alpha_pnl", "get_alpha_yearly_stats", "get_prod_corr", "get_prod_corr_with_headers",
     "set_alpha_properties", "get_datafields", "get_operators", "get_datasets",
-    "get_simulation_options", "submit_alpha_request",
+    "get_simulation_options", "get_daily_simulation_activity", "submit_alpha_request",
 ]

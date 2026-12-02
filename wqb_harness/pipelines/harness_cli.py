@@ -511,6 +511,9 @@ def _build_parser(default_max_sims: int) -> argparse.ArgumentParser:
     p_ievo.add_argument("--max-batches", type=int, default=60)
     p_ievo.add_argument("--sim-mode", choices=["QUICK", "FULL"], default=None)
 
+    p_sq = sub.add_parser("sync-quota", parents=[common], help="Reconcile local daily quota_ledger with WQB platform activity")
+    p_sq.add_argument("--lookback-days", type=int, default=3)
+
     return parser
 
 
@@ -1103,6 +1106,24 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             print(json.dumps(summary, ensure_ascii=False, indent=2))
             return 1 if summary.get("errors") else 0
+
+        if args.command == "sync-quota":
+            from wqb_harness.core.quota import QuotaGuard
+            st = StorageManager(db_path=_resolve_db_path(args), config=cfg)
+            guard = QuotaGuard(st, cfg)
+            if bool(args.dry_run):
+                out = {
+                    "dry_run": True,
+                    "quota_date": guard.today(),
+                    "remaining_today": guard.remaining_today(),
+                    "exhausted_today": guard.exhausted_today(),
+                }
+            else:
+                adapter, st = _init_adapter_and_storage(args, cfg, require_auth=True)
+                guard = QuotaGuard(st, cfg)
+                out = adapter.sync_daily_quota(guard, lookback_days=int(getattr(args, "lookback_days", 3)))
+            print(json.dumps(out, ensure_ascii=False, indent=2))
+            return 0
 
         if args.command == "mining-brief":
             from wqb_harness.pipelines.mining_brief import build_mining_brief, format_mining_brief_md

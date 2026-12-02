@@ -387,3 +387,52 @@ def multichannel_decay_prune(
             seen.add(cand.alpha_id)
             pruned.append(cand_by_id[cand.alpha_id])
     return pruned
+
+
+def evaluate_local_corr_dual_mode(
+    candidate_pnl: dict[str, float],
+    regular_os_pnls: dict[str, dict[str, float]],
+    ppa_os_pnls: dict[str, dict[str, float]] | None = None,
+    *,
+    mode: str = "SELF_ONLY",
+    max_self_corr: float = 0.70,
+    max_ppac_corr: float = 0.50,
+    rolling_years: int = 4,
+    pnl_is_cumulative: bool = True,
+) -> dict[str, Any]:
+    """Evaluate local SelfCorr and optional PowerPool (PPAC) correlation (Posts 31343962309143 / 36947868698519)."""
+    mode_u = str(mode or "SELF_ONLY").strip().upper()
+    sc_stats = compute_local_self_corr_stats(
+        candidate_pnl,
+        regular_os_pnls,
+        rolling_years=rolling_years,
+        pnl_is_cumulative=pnl_is_cumulative,
+    )
+    sc_val = float(sc_stats["max_corr"])
+    reasons: list[str] = []
+    if sc_val > float(max_self_corr):
+        reasons.append(f"SelfCorr {sc_val:.4f} > {max_self_corr:.2f} (vs {sc_stats['max_alpha_id']})")
+
+    ppac_val: float | None = None
+    ppac_aid: str | None = None
+    if mode_u == "PPA_AND_SELF" and ppa_os_pnls:
+        ppac_stats = compute_local_self_corr_stats(
+            candidate_pnl,
+            ppa_os_pnls,
+            rolling_years=rolling_years,
+            pnl_is_cumulative=pnl_is_cumulative,
+        )
+        ppac_val = float(ppac_stats["max_corr"])
+        ppac_aid = ppac_stats["max_alpha_id"]
+        if ppac_val > float(max_ppac_corr):
+            reasons.append(f"PPAC {ppac_val:.4f} > {max_ppac_corr:.2f} (vs {ppac_aid})")
+
+    return {
+        "passed": len(reasons) == 0,
+        "mode": mode_u,
+        "self_corr": sc_val,
+        "self_corr_alpha_id": sc_stats["max_alpha_id"],
+        "ppac_corr": ppac_val,
+        "ppac_alpha_id": ppac_aid,
+        "reasons": reasons,
+    }

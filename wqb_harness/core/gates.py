@@ -22,18 +22,81 @@ def _to_date(value: str | date | datetime) -> date:
         return date.fromisoformat(text[:10])
 
 
+def detect_step_flatline_pnl(
+    pnl_series: dict[str, float] | None,
+    *,
+    max_interior_flat_days: int = 200,
+    max_single_year_share: float = 0.85,
+    pnl_is_cumulative: bool = True,
+) -> tuple[bool, str]:
+    """Detect '厂'-shape interior step-flatline PnLs and single-year PnL spikes (Post 32761924007703)."""
+    if not pnl_series or len(pnl_series) < 2:
+        return False, ""
+
+    ordered = sorted((str(k), float(v)) for k, v in pnl_series.items() if v is not None)
+    if len(ordered) < 2:
+        return False, ""
+
+    increments: list[tuple[str, float]] = []
+    if pnl_is_cumulative:
+        for i in range(1, len(ordered)):
+            increments.append((ordered[i][0], ordered[i][1] - ordered[i - 1][1]))
+    else:
+        increments = ordered
+
+    first_active = next((idx for idx, (_, d) in enumerate(increments) if abs(d) > 1e-12), None)
+    if first_active is None:
+        return False, ""
+
+    cur_run = 0
+    max_zero_run = 0
+    for _, delta in increments[first_active:]:
+        if abs(delta) <= 1e-12:
+            cur_run += 1
+            if cur_run > max_zero_run:
+                max_zero_run = cur_run
+        else:
+            cur_run = 0
+
+    if max_interior_flat_days > 0 and max_zero_run >= int(max_interior_flat_days):
+        return (
+            True,
+            f"Step/flatline ('厂'-shape) PnL: {max_zero_run} consecutive zero-return days (>= {max_interior_flat_days})",
+        )
+
+    if max_single_year_share > 0 and len(increments) >= 500:
+        year_pnls: dict[str, float] = {}
+        for dt_str, delta in increments:
+            yr = dt_str[:4]
+            year_pnls[yr] = year_pnls.get(yr, 0.0) + delta
+        if len(year_pnls) >= 4:
+            total_net = sum(year_pnls.values())
+            pos_years = {y: v for y, v in year_pnls.items() if v > 0.0}
+            if abs(total_net) > 1e-9 and pos_years:
+                dominant_year, dominant_val = max(pos_years.items(), key=lambda kv: kv[1])
+                pos_sum = sum(pos_years.values())
+                if pos_sum > 1e-9 and (dominant_val / pos_sum) > float(max_single_year_share):
+                    return (
+                        True,
+                        f"Single-year PnL concentration: {dominant_year} accounts for {dominant_val / pos_sum:.1%} (> {max_single_year_share:.0%})",
+                    )
+
+    return False, ""
+
+
 def is_dead_or_invalid_alpha(
     sim: SimResult,
     cfg: dict[str, Any] | None = None,
     *,
     pnl_is_cumulative: bool = True,
 ) -> tuple[bool, str]:
-    """Identify low-coverage or trailing flat/dead alphas.
+    """Identify low-coverage or trailing/interior flat/dead alphas.
 
     Checks:
       1. ``raw_error`` present on ``SimResult``.
       2. ``long_count + short_count < min_long_short_count``.
       3. Last ``trailing_zero_pnl_days`` daily PnL increments are all zero (flatline/dead alpha).
+      4. Interior step-flatline ('厂'-shape) or single-year PnL concentration.
     """
     full_cfg = cfg if cfg is not None else load_settings()
     gates_cfg = full_cfg.get("funnel_gates", full_cfg)
@@ -59,6 +122,15 @@ def is_dead_or_invalid_alpha(
             tail = increments[-zero_days:]
             if all(abs(delta) <= 1e-12 for delta in tail):
                 return True, f"Dead/flatline PnL: trailing {zero_days} trading days had zero PnL change"
+
+    step_flagged, step_reason = detect_step_flatline_pnl(
+        sim.pnl_series,
+        max_interior_flat_days=int(gates_cfg.get("max_interior_flat_days", 200)),
+        max_single_year_share=float(gates_cfg.get("max_single_year_pnl_share", 0.85)),
+        pnl_is_cumulative=pnl_is_cumulative,
+    )
+    if step_flagged:
+        return True, step_reason
 
     return False, ""
 
@@ -485,3 +557,128 @@ def evaluate_evidence_completeness(
         "investability_result": investability_result,
         "investability_sharpe": investability_sharpe,
     }
+
+
+def evaluate_genius_net_impact(
+    expression: str,
+    *,
+    delay: int = 1,
+    margin_bps: float | None = None,
+    turnover: float | None = None,
+    prod_corr: float | None = None,
+    self_corr: float | None = None,
+) -> dict[str, Any]:
+    """Genius Net-Impact pre-submit quantitative gate & effective op/field counter (Post 45271583845783)."""
+    import ast as _ast
+    from wqb_harness.core.ast_corrector import _parse_fastexpr, repair_expression
+
+    genius_exempt_ops = {"ts_backfill", "group_backfill"}
+    grouping_builtins = {"market", "sector", "industry", "subindustry", "country", "exchange"}
+    bool_consts = {"true", "false", "none", "nan"}
+
+    eff_ops = 0
+    eff_fields_set: set[str] = set()
+    try:
+        repaired, _ = repair_expression(expression or "")
+        tree, _ = _parse_fastexpr(repaired)
+        call_names: set[str] = set()
+        assigned_names: set[str] = set()
+        loaded_names: set[str] = set()
+        for node in _ast.walk(tree):
+            if isinstance(node, _ast.Call) and isinstance(node.func, _ast.Name):
+                fn_name = str(node.func.id)
+                call_names.add(fn_name)
+                if fn_name not in genius_exempt_ops and not fn_name.startswith("__wqb_"):
+                    eff_ops += 1
+            elif isinstance(node, _ast.Assign):
+                for target in node.targets:
+                    if isinstance(target, _ast.Name):
+                        assigned_names.add(target.id)
+            elif isinstance(node, _ast.Name) and isinstance(node.ctx, _ast.Load):
+                loaded_names.add(node.id)
+        eff_fields_set = {
+            name
+            for name in (loaded_names - call_names - assigned_names)
+            if name.lower() not in grouping_builtins and name.lower() not in bool_consts
+        }
+    except Exception:
+        pass
+
+    vetoes: list[str] = []
+    warnings: list[str] = []
+
+    tvr_frac: float | None = None
+    if turnover is not None:
+        t_val = float(turnover)
+        tvr_frac = t_val / 100.0 if t_val > 2.0 else t_val
+
+    if int(delay) == 1 and margin_bps is not None:
+        m_val = float(margin_bps)
+        if m_val < 8.0 and not (tvr_frac is not None and tvr_frac <= 0.06 and m_val >= 6.0):
+            vetoes.append(f"LOW_FEE_CUSHION: D1 margin {m_val:.1f} bps < 8.0 bps")
+
+    if tvr_frac is not None:
+        if tvr_frac > 0.45 or (tvr_frac > 0.30 and margin_bps is not None and float(margin_bps) < 12.0):
+            vetoes.append(f"HIGH_TURNOVER_EROSION: turnover={tvr_frac:.1%}, margin={margin_bps}")
+
+    if prod_corr is not None and float(prod_corr) >= 0.70:
+        vetoes.append(f"PROD_CORR_VETO: {float(prod_corr):.4f} >= 0.70")
+    if self_corr is not None and float(self_corr) >= 0.70:
+        vetoes.append(f"SELF_CORR_VETO: {float(self_corr):.4f} >= 0.70")
+
+    if eff_ops > 8:
+        warnings.append(f"OPERATOR_AVG_DILUTION_RISK: effective_ops={eff_ops} > 8")
+    if len(eff_fields_set) > 4:
+        warnings.append(f"FIELD_AVG_DILUTION_RISK: effective_fields={len(eff_fields_set)} > 4")
+
+    return {
+        "passed": len(vetoes) == 0,
+        "vetoes": vetoes,
+        "warnings": warnings,
+        "effective_operator_count": eff_ops,
+        "effective_field_count": len(eff_fields_set),
+    }
+
+
+def largest_remainder_allocate(
+    scores: dict[str, float],
+    *,
+    total: int = 100_000,
+    min_pts: int = 1_000,
+    max_items: int | None = None,
+) -> dict[str, int]:
+    """Hamilton / Largest-Remainder Osmosis points allocator (dry-run planning only, Post 45271583845783)."""
+    positive = [(str(k), max(0.0, float(v))) for k, v in (scores or {}).items() if float(v) > 0.0]
+    positive.sort(key=lambda kv: (-kv[1], kv[0]))
+    if max_items is not None and int(max_items) > 0:
+        positive = positive[: int(max_items)]
+    if not positive or int(total) <= 0:
+        return {}
+
+    n = len(positive)
+    eff_min = min(int(min_pts), int(total) // n)
+    rem_pool = int(total) - eff_min * n
+    score_sum = sum(v for _, v in positive)
+    if score_sum <= 0.0:
+        base_extra = rem_pool // n
+        alloc = {k: eff_min + base_extra for k, _ in positive}
+        for i in range(rem_pool - base_extra * n):
+            k = positive[i][0]
+            alloc[k] += 1
+        return alloc
+
+    floors: dict[str, int] = {}
+    rems: list[tuple[float, str]] = []
+    used_extra = 0
+    for k, val in positive:
+        exact = rem_pool * (val / score_sum)
+        fl = int(exact)
+        floors[k] = eff_min + fl
+        used_extra += fl
+        rems.append((exact - fl, k))
+
+    leftover = rem_pool - used_extra
+    rems.sort(key=lambda kv: (-kv[0], kv[1]))
+    for i in range(leftover):
+        floors[rems[i][1]] += 1
+    return floors

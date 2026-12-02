@@ -14,8 +14,12 @@ from pathlib import Path
 from typing import Any
 
 from wqb_harness.core.config import DEFAULT_DATA_DIR, PACKAGE_ROOT, load_settings
-from wqb_harness.core.local_corr import compute_local_self_corr_stats
+from wqb_harness.core.local_corr import (
+    compute_local_self_corr_stats,
+    evaluate_local_corr_dual_mode,
+)
 from wqb_harness.pipelines.payout_common import (
+    extract_fields,
     make_storage_and_adapter,
     normalize_margin_bps,
     resolve_db_path,
@@ -251,7 +255,17 @@ def run_daemon(
             crowded_families = dict(json.loads(crowded_path.read_text(encoding="utf-8")))
         except (OSError, ValueError):
             crowded_families = {}
+    crowded_fields_path = resolved_db.parent / "prodcorr_crowded_fields.json"
+    crowded_fields: dict[str, Any] = {}
+    if crowded_fields_path.is_file():
+        try:
+            crowded_fields = dict(json.loads(crowded_fields_path.read_text(encoding="utf-8")))
+        except (OSError, ValueError):
+            crowded_fields = {}
     family_rep_only = bool(pc_cfg.get("family_representative_only", True))
+    local_corr_mode = str(pc_cfg.get("local_corr_mode", "SELF_ONLY")).upper()
+    max_ppac_corr = float(pc_cfg.get("max_ppac_corr", 0.50))
+    crowded_field_pc_threshold = float(pc_cfg.get("crowded_field_pc_threshold", 0.85))
 
     checked = 0
     passed_70 = 0
@@ -264,13 +278,15 @@ def run_daemon(
 
     while checked < int(max_checks):
         failed_pnls, passed_info = _load_checked_reference_pnls(resolved_db, region)
+        reg_os_pnls = storage.get_os_pnls(region) if local_corr_mode == "PPA_AND_SELF" else {}
+        ppa_os_pnls = storage.get_ppa_pnls(region) if local_corr_mode == "PPA_AND_SELF" else {}
         checked_families = _load_checked_families(resolved_db, region) if family_rep_only else set()
         checked_datasets = _load_checked_datasets(resolved_db, region) if family_rep_only else set()
         con = sqlite3.connect(str(resolved_db))
         try:
             rows = con.execute(
                 """
-                SELECT alpha_id, dataset_id, family_id, sharpe, fitness, turnover, margin, pnl_json
+                SELECT alpha_id, dataset_id, family_id, expression, sharpe, fitness, turnover, margin, pnl_json
                 FROM alphas_record
                 WHERE region = ?
                   AND fail_ra_count = 0
@@ -292,7 +308,7 @@ def run_daemon(
             con.close()
 
         eligible: list[dict[str, Any]] = []
-        for aid, ds, fam, sh, fit, tvr, mgn, pnl_raw in rows:
+        for aid, ds, fam, expr, sh, fit, tvr, mgn, pnl_raw in rows:
             s_aid = str(aid)
             if s_aid in skipped_ids or cooldown.is_cooling(s_aid):
                 continue
@@ -301,12 +317,26 @@ def run_daemon(
                 "alpha_id": s_aid,
                 "dataset_id": str(ds or ""),
                 "family_key": fam_key,
+                "expression": str(expr or ""),
                 "sharpe": float(sh or 0.0),
                 "fitness": float(fit or 0.0),
                 "turnover": float(tvr or 0.0),
                 "margin_bps": normalize_margin_bps(mgn),
                 "pnl": _parse_pnl(pnl_raw),
             }
+            if local_corr_mode == "PPA_AND_SELF" and cand["pnl"] and (reg_os_pnls or ppa_os_pnls):
+                dual = evaluate_local_corr_dual_mode(
+                    cand["pnl"],
+                    reg_os_pnls,
+                    ppa_os_pnls,
+                    mode=local_corr_mode,
+                    max_ppac_corr=max_ppac_corr,
+                )
+                if not dual["passed"]:
+                    pruned += 1
+                    skipped_ids.add(s_aid)
+                    logger.info("[PRODCORR] PRUNED %s (%s): %s", s_aid, cand["dataset_id"], "; ".join(dual["reasons"]))
+                    continue
             do_prune, reason = should_prune_candidate(
                 cand, failed_pnls, passed_info, prune_corr_threshold=prune_corr_threshold
             )
@@ -365,6 +395,19 @@ def run_daemon(
                     crowded_path.write_text(json.dumps(crowded_families, indent=2), encoding="utf-8")
                 except OSError:
                     pass
+                if pc >= crowded_field_pc_threshold and chosen.get("expression"):
+                    fids = sorted(extract_fields(chosen["expression"]))
+                    if 1 <= len(fids) <= 2:
+                        crowded_fields["|".join(fids)] = {
+                            "alpha_id": aid,
+                            "dataset_id": chosen["dataset_id"],
+                            "fields": fids,
+                            "prod_corr": round(pc, 4),
+                        }
+                        try:
+                            crowded_fields_path.write_text(json.dumps(crowded_fields, indent=2), encoding="utf-8")
+                        except OSError:
+                            pass
             results.append(
                 {
                     "alpha_id": aid,

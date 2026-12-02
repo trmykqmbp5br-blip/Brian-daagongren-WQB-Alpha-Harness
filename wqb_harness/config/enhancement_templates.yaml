@@ -10,7 +10,9 @@ tier1_templates:
   - "ts_mean({x}, 22)"
 
 tier2_templates:
-  # 2 阶：去极值 + 行业/子行业组内处理（若与 settings.neutralization 同轴将被自动跳过）
+  # 2 阶：去极值 + 行业/子行业组内处理。
+  # 同轴去重只针对 group_neutralize(...,<axis>) 与 settings.neutralization 相同的情形；
+  # group_rank/group_zscore 属截面标准化，不是风险中性化，不会被同轴过滤。
   - "winsorize({x}, std=4)"
   - "winsorize({x}, std=3)"
   - "group_rank(winsorize({x}, std=4), subindustry)"

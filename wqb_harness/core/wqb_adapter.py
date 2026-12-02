@@ -20,18 +20,21 @@ import warnings
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Iterator
+from typing import Any, Callable, Iterator, Mapping
 
 import pandas as pd
 import requests
 
 from wqb_harness.core.auth import create_session
 from wqb_harness.core.brain_api import (
+    cancel_simulation as api_cancel_simulation,
     get_alpha_pnl as api_get_alpha_pnl,
     get_alpha_yearly_stats as api_get_alpha_yearly_stats,
+    get_daily_simulation_activity as api_get_daily_simulation_activity,
     get_datafields as api_get_datafields,
     get_operators as api_get_operators,
     get_prod_corr as api_get_prod_corr,
+    get_prod_corr_with_headers as api_get_prod_corr_with_headers,
     get_simulation_options as api_get_simulation_options,
     get_simulation_result_json as api_get_simulation_result,
     multisimulation_progress as api_multisimulation_progress,
@@ -153,12 +156,16 @@ class ProdCorrLock:
         lock_path: str | Path | None = None,
         cooldown_seconds: float = 300.0,
         *,
+        min_remaining_buffer: int = 3,
+        adaptive_min_spacing_s: float = 1.5,
         time_fn: Callable[[], float] | None = None,
         sleep_fn: Callable[[float], None] | None = None,
     ) -> None:
         self.lock_path = Path(lock_path) if lock_path else (DEFAULT_DATA_DIR / "prod_corr_last_time.lock")
         self.mutex_path = self.lock_path.with_name(self.lock_path.name + ".mutex")
         self.cooldown_seconds = float(cooldown_seconds)
+        self.min_remaining_buffer = int(min_remaining_buffer)
+        self.adaptive_min_spacing_s = float(adaptive_min_spacing_s)
         self._time_fn = time_fn or time.time
         self._sleep_fn = sleep_fn or time.sleep
 
@@ -200,6 +207,29 @@ class ProdCorrLock:
         if wait_seconds > 0.0:
             self._sleep_fn(wait_seconds)
         return wait_seconds
+
+    def update_from_headers(self, headers: Mapping[str, Any] | None) -> float | None:
+        """Adapt next ProdCorr cooldown from WQB RateLimit-Remaining / RateLimit-Reset headers."""
+        norm = {str(k).lower(): v for k, v in (headers or {}).items()}
+        raw_rem = norm.get("ratelimit-remaining")
+        if raw_rem is None or str(raw_rem).strip() == "":
+            return None
+        try:
+            remaining = int(float(raw_rem))
+            reset_s = float(norm.get("ratelimit-reset") or 0.0)
+        except (TypeError, ValueError):
+            return None
+
+        next_wait = (
+            self.adaptive_min_spacing_s
+            if remaining > self.min_remaining_buffer
+            else max(reset_s + 1.0, self.adaptive_min_spacing_s)
+        )
+        with _os_file_lock(self.mutex_path):
+            now = float(self._time_fn())
+            effective_last_ts = max(1e-6, now - self.cooldown_seconds + next_wait)
+            self._write_timestamp(effective_last_ts)
+        return next_wait
 
 
 def parse_pnl_payload(pnl_payload: Any) -> dict[str, float]:
@@ -701,7 +731,19 @@ class WQBAdapter:
 
         # Poll parent multi-simulation until children appear
         max_wait = float(self.cfg.get("simulation", {}).get("poll_max_wait_seconds", 1800))
-        children = api_multisimulation_progress(self.http, location, max_wait_s=max_wait)
+        cancel_on_timeout = bool(self.cfg.get("simulation", {}).get("cancel_on_timeout", True))
+        try:
+            children = api_multisimulation_progress(self.http, location, max_wait_s=max_wait)
+        except WQBPollTimeoutError as exc:
+            if cancel_on_timeout and location:
+                api_cancel_simulation(self.http, location)
+            if self.storage is not None:
+                self.storage.update_inflight_batch(
+                    batch_hash,
+                    status="CANCELLED_TIMEOUT",
+                    error_message=str(exc),
+                )
+            raise
 
         if len(children) != required_size:
             if self.storage is not None:
@@ -718,11 +760,24 @@ class WQBAdapter:
         for expr, child_ref in zip(expressions, children):
             child_url = child_ref if str(child_ref).startswith("http") else f"{BRAIN_API_URL}/simulations/{child_ref}"
             max_wait = float(self.cfg.get("simulation", {}).get("poll_max_wait_seconds", 1800))
-            child_resp = self.http.poll(
-                child_url,
-                max_wait_s=max_wait,
-                done=lambda r: ("alpha" in (r.json() or {})) or (r.json() or {}).get("status") in {"ERROR", "FAIL"},
-            )
+            try:
+                child_resp = self.http.poll(
+                    child_url,
+                    max_wait_s=max_wait,
+                    done=lambda r: ("alpha" in (r.json() or {})) or (r.json() or {}).get("status") in {"ERROR", "FAIL"},
+                )
+            except WQBPollTimeoutError as exc:
+                if cancel_on_timeout:
+                    api_cancel_simulation(self.http, child_url)
+                    if location:
+                        api_cancel_simulation(self.http, location)
+                if self.storage is not None:
+                    self.storage.update_inflight_batch(
+                        batch_hash,
+                        status="CANCELLED_TIMEOUT",
+                        error_message=str(exc),
+                    )
+                raise
             child_data = child_resp.json() or {}
 
             alpha_id = child_data.get("alpha")
@@ -821,73 +876,108 @@ class WQBAdapter:
 
         synced_count = 0
         limit = 100
-        offset = 0
-        while True:
-            params = {
-                "stage": "OS",
-                "status": "ACTIVE",
-                "settings.region": region_upper,
-                "limit": limit,
-                "offset": offset,
-            }
-            resp = self.http.request("GET", f"{BRAIN_API_URL}/users/self/alphas", params=params)
-            resp.raise_for_status()
-            payload = resp.json()
-            items = payload.get("results") or []
-            if not items:
-                break
+        seen_ids: set[str] = set()
+        total_reported = 0
 
-            for item in items:
-                alpha_id = item.get("id")
-                if not alpha_id:
-                    continue
-                item_settings = item.get("settings") or {}
-                item_region = str(item_settings.get("region", region_upper)).upper()
-                if item_region != region_upper:
-                    continue
-                if _is_fresh(alpha_id):
-                    continue
+        def _fetch_pass(order_param: str | None, max_offset: int) -> None:
+            nonlocal synced_count, total_reported
+            offset = 0
+            while offset <= max_offset:
+                params: dict[str, Any] = {
+                    "stage": "OS",
+                    "status": "ACTIVE",
+                    "settings.region": region_upper,
+                    "limit": limit,
+                    "offset": offset,
+                }
+                if order_param is not None:
+                    params["order"] = order_param
+                resp = self.http.request("GET", f"{BRAIN_API_URL}/users/self/alphas", params=params)
+                resp.raise_for_status()
+                payload = resp.json()
+                items = payload.get("results") or []
+                if not items:
+                    break
 
-                regular = item.get("regular") or {}
-                expression = regular.get("code", "") if isinstance(regular, dict) else str(regular)
-                universe = str(item_settings.get("universe", ""))
-                delay = int(item_settings.get("delay", 1))
-                submitted_at = str(item.get("dateSubmitted") or item.get("dateCreated") or "")
+                total_reported = max(total_reported, int(payload.get("count", 0)))
 
-                pnl = self.get_alpha_pnl(alpha_id)
-                storage.upsert_os_alpha_pnl(
-                    alpha_id=alpha_id,
-                    region=region_upper,
-                    universe=universe,
-                    delay=delay,
-                    expression=expression,
-                    submitted_at=submitted_at,
-                    pnl_series=pnl,
-                )
+                for item in items:
+                    alpha_id = item.get("id")
+                    if not alpha_id or alpha_id in seen_ids:
+                        continue
+                    seen_ids.add(str(alpha_id))
 
-                fields = extractor(expression)
-                if fields:
-                    storage.record_submitted_field_usage(
-                        region=region_upper,
-                        field_ids=sorted(fields),
-                        alpha_id=alpha_id,
-                        submitted_at=submitted_at,
-                        delay=delay,
+                    item_settings = item.get("settings") or {}
+                    item_region = str(item_settings.get("region", region_upper)).upper()
+                    if item_region != region_upper:
+                        continue
+                    if _is_fresh(alpha_id):
+                        continue
+
+                    regular = item.get("regular") or {}
+                    expression = regular.get("code", "") if isinstance(regular, dict) else str(regular)
+                    universe = str(item_settings.get("universe", ""))
+                    delay = int(item_settings.get("delay", 1))
+                    submitted_at = str(item.get("dateSubmitted") or item.get("dateCreated") or "")
+                    raw_tags = [str(t).strip().lower() for t in (item.get("tags") or []) if t]
+                    raw_type = str(item.get("type") or "REGULAR").strip().upper()
+                    alpha_type = (
+                        "POWER_POOL"
+                        if ("powerpoolselected" in raw_tags or raw_type in {"POWER_POOL", "PPA"})
+                        else "REGULAR"
                     )
-                synced_count += 1
 
-            total = int(payload.get("count", 0))
-            offset += limit
-            if len(items) < limit or (total > 0 and offset >= total):
-                break
+                    pnl = self.get_alpha_pnl(alpha_id)
+                    storage.upsert_os_alpha_pnl(
+                        alpha_id=alpha_id,
+                        region=region_upper,
+                        universe=universe,
+                        delay=delay,
+                        expression=expression,
+                        submitted_at=submitted_at,
+                        pnl_series=pnl,
+                        alpha_type=alpha_type,
+                    )
+
+                    fields = extractor(expression)
+                    if fields:
+                        storage.record_submitted_field_usage(
+                            region=region_upper,
+                            field_ids=sorted(fields),
+                            alpha_id=alpha_id,
+                            submitted_at=submitted_at,
+                            delay=delay,
+                        )
+                    synced_count += 1
+
+                total = int(payload.get("count", 0))
+                offset += limit
+                if len(items) < limit or (total > 0 and offset >= total):
+                    break
+
+        # Pass 1: default order (newest, offset <= 900 to avoid WQB offset>1000 HTTP 400)
+        _fetch_pass(None, 900)
+        # Pass 2: ascending dateSubmitted when total > 1000
+        if total_reported > 1000:
+            pass2_max = min(900, max(0, ((total_reported - 1001) // limit) * limit))
+            _fetch_pass("dateSubmitted", pass2_max)
 
         return synced_count
 
+    def sync_daily_quota(self, quota_guard: Any, *, lookback_days: int = 3) -> dict[str, Any]:
+        """Fetch /users/self/activities/simulations and reconcile local QuotaGuard."""
+        self._ensure_session()
+        start_date = (datetime.now(timezone.utc) - timedelta(days=max(1, int(lookback_days)))).strftime("%Y-%m-%d")
+        counts = api_get_daily_simulation_activity(self.http, start_date=start_date)
+        return {**quota_guard.reconcile_official_spent(counts), "official_records": counts}
+
     def check_prod_correlation(self, alpha_id: str) -> float:
-        """Query WQB production correlation protected by the 300s cross-process ProdCorrLock."""
+        """Query WQB production correlation protected by adaptive ProdCorrLock."""
         self.prod_corr_lock.acquire()
         self._ensure_session()
-        return parse_prod_corr_payload(api_get_prod_corr(self.http, alpha_id))
+        payload, headers = api_get_prod_corr_with_headers(self.http, alpha_id)
+        self.prod_corr_lock.update_from_headers(headers)
+        return parse_prod_corr_payload(payload)
 
     def mark_alpha_blue(self, alpha_id: str, description: str) -> bool:
         """Tag an alpha BLUE with its evolutionary description (never submits in Phase 1)."""

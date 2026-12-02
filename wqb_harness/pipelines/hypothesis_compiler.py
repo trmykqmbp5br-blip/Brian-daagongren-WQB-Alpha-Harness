@@ -261,6 +261,161 @@ def _expand_template(
     return exprs
 
 
+def build_relay_session_feedback(
+    storage: StorageManager,
+    *,
+    region: str,
+    delay: int,
+    dataset_id: str | None = None,
+    max_lines: int = 60,
+) -> dict[str, Any]:
+    """RELAY 3-layer constant-size (<=60 lines) session feedback digest (Post 45182799569559)."""
+    from collections import Counter
+
+    reg_u = str(region or "DEU").upper()
+    dly = int(delay)
+    with storage._connect() as conn:
+        rows: list[Any] = []
+        scope = "region"
+        if dataset_id:
+            ds_rows = conn.execute(
+                """
+                SELECT alpha_id, expression, template_id, sharpe, fitness, margin, fail_ra_count, checks_json
+                FROM alphas_record
+                WHERE region = ? AND delay = ? AND dataset_id = ?
+                ORDER BY id DESC LIMIT 200
+                """,
+                (reg_u, dly, str(dataset_id)),
+            ).fetchall()
+            if len(ds_rows) >= 4:
+                rows = ds_rows
+                scope = "dataset"
+        if not rows:
+            rows = conn.execute(
+                """
+                SELECT alpha_id, expression, template_id, sharpe, fitness, margin, fail_ra_count, checks_json
+                FROM alphas_record
+                WHERE region = ? AND delay = ?
+                ORDER BY id DESC LIMIT 200
+                """,
+                (reg_u, dly),
+            ).fetchall()
+
+    total = len(rows)
+    if total == 0:
+        return {
+            "scope": "empty",
+            "total_trials": 0,
+            "bottlenecks": [],
+            "template_stats": [],
+            "top_examples": [],
+            "bottom_examples": [],
+            "digest_markdown": "No prior trials recorded yet.",
+        }
+
+    fail_counter: Counter[str] = Counter()
+    tmpl_agg: dict[str, dict[str, Any]] = {}
+    parsed_rows: list[dict[str, Any]] = []
+
+    for aid, expr, tmpl_id, sh, fit, mgn, fail_cnt, checks_raw in rows:
+        sh_f = float(sh) if sh is not None else 0.0
+        fit_f = float(fit) if fit is not None else 0.0
+        mgn_f = float(mgn) if mgn is not None else 0.0
+        fc_i = int(fail_cnt or 0)
+        parsed_rows.append(
+            {
+                "alpha_id": aid,
+                "expression": str(expr or "")[:120],
+                "template_id": str(tmpl_id or "unspecified"),
+                "sharpe": round(sh_f, 3),
+                "fitness": round(fit_f, 3),
+                "margin": round(mgn_f, 2),
+                "fail_ra_count": fc_i,
+            }
+        )
+        tkey = str(tmpl_id or "unspecified").strip() or "unspecified"
+        agg = tmpl_agg.setdefault(
+            tkey,
+            {"template_id": tkey, "trials": 0, "max_sharpe": None, "sum_sharpe": 0.0, "zero_fail_count": 0},
+        )
+        agg["trials"] += 1
+        agg["sum_sharpe"] += sh_f
+        if agg["max_sharpe"] is None or sh_f > agg["max_sharpe"]:
+            agg["max_sharpe"] = sh_f
+        if fc_i == 0:
+            agg["zero_fail_count"] += 1
+
+        if checks_raw:
+            try:
+                for chk in json.loads(checks_raw) or []:
+                    if isinstance(chk, dict) and str(chk.get("result") or "").upper() == "FAIL":
+                        cname = str(chk.get("name") or "").strip().upper()
+                        if cname:
+                            fail_counter[cname] += 1
+            except Exception:
+                pass
+
+    bottlenecks = [
+        {"check": name, "fail_count": cnt, "fail_rate": round(cnt / float(total), 3)}
+        for name, cnt in fail_counter.most_common(5)
+    ]
+
+    template_stats = sorted(
+        (
+            {
+                "template_id": a["template_id"],
+                "trials": a["trials"],
+                "max_sharpe": round(float(a["max_sharpe"] or 0.0), 3),
+                "avg_sharpe": round(a["sum_sharpe"] / float(a["trials"]), 3),
+                "zero_fail_count": a["zero_fail_count"],
+                "zero_fail_rate": round(a["zero_fail_count"] / float(a["trials"]), 3),
+            }
+            for a in tmpl_agg.values()
+        ),
+        key=lambda x: x["max_sharpe"],
+        reverse=True,
+    )[:8]
+
+    by_sharpe = sorted(parsed_rows, key=lambda r: r["sharpe"], reverse=True)
+    top_examples = by_sharpe[:2]
+    bottom_examples = sorted(
+        parsed_rows,
+        key=lambda r: (r["fail_ra_count"] > 0, -r["sharpe"]),
+        reverse=True,
+    )[:2]
+
+    lines: list[str] = [
+        f"### RELAY Session Feedback ({reg_u}/D{dly}, scope={scope}, N={total})",
+        "#### L1 Bottlenecks",
+    ]
+    if bottlenecks:
+        for b in bottlenecks:
+            lines.append(f"- {b['check']}: {b['fail_count']}/{total} ({b['fail_rate']:.0%})")
+    else:
+        lines.append("- None")
+    lines.append("#### L2 Template Hit-Rates")
+    for t in template_stats:
+        lines.append(
+            f"- {t['template_id']}: N={t['trials']}, maxSh={t['max_sharpe']:.2f}, avgSh={t['avg_sharpe']:.2f}, 0-fail={t['zero_fail_rate']:.0%}"
+        )
+    lines.append("#### L3 Best-2 / Worst-2")
+    for ex in top_examples:
+        lines.append(f"- [TOP] Sh={ex['sharpe']:.2f} fail={ex['fail_ra_count']} | {ex['expression']}")
+    for ex in bottom_examples:
+        lines.append(f"- [LOW] Sh={ex['sharpe']:.2f} fail={ex['fail_ra_count']} | {ex['expression']}")
+
+    capped = lines[: max(1, int(max_lines))]
+    return {
+        "scope": scope,
+        "total_trials": total,
+        "bottlenecks": bottlenecks,
+        "template_stats": template_stats,
+        "top_examples": top_examples,
+        "bottom_examples": bottom_examples,
+        "digest_markdown": "\n".join(capped),
+    }
+
+
 def compile_spec(
     spec: dict[str, Any],
     *,
@@ -567,6 +722,12 @@ def prepare_hypothesis_task(
         slot_type=resolved_slot,
         query_hint=dataset_id,
     )
+    relay_feedback = build_relay_session_feedback(
+        storage,
+        region=reg_u,
+        delay=dly,
+        dataset_id=dataset_id,
+    )
     builtin_names = sorted(load_builtin_templates_meta().keys())
 
     env = exchange.create_envelope(
@@ -580,6 +741,7 @@ def prepare_hypothesis_task(
             "slot_type": resolved_slot,
             "slot_recommendations": handoff_summary.get("slot_recommendations", []),
             "kb_pyramid": kb_pyramid,
+            "relay_feedback": relay_feedback,
         },
         instructions=[
             "Design a grounded economic hypothesis Spec using ONLY the provided field IDs.",

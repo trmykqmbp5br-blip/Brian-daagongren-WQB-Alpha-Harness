@@ -18,6 +18,7 @@ from wqb_harness.core.config import load_settings
 from wqb_harness.core.gates import (
     compute_value_factor_diversity,
     evaluate_evidence_completeness,
+    evaluate_genius_net_impact,
     is_dead_or_invalid_alpha,
 )
 from wqb_harness.core.local_corr import (
@@ -173,6 +174,77 @@ def greedy_orthogonal_select(
         selected_ids.append(aid)
 
     return selected
+
+
+def mwis_orthogonal_select(
+    scored: Sequence[dict[str, Any]],
+    corr_df: pd.DataFrame,
+    *,
+    top_n: int = 8,
+    max_pair_corr: float = 0.50,
+    max_exact_candidates: int = 64,
+) -> list[dict[str, Any]]:
+    """Branch-and-bound Maximum Weight Independent Set (MWIS) orthogonal selector (Post 31816302894487)."""
+    ordered = sorted(scored, key=lambda r: float(r.get("payout_score", 0.0)), reverse=True)
+    if not ordered or int(top_n) <= 0:
+        return []
+
+    greedy_sol = greedy_orthogonal_select(ordered, corr_df, top_n=top_n, max_pair_corr=max_pair_corr)
+    n = len(ordered)
+    if n <= 1 or corr_df.empty or n > int(max_exact_candidates):
+        return greedy_sol
+
+    ids = [str(r["alpha_id"]) for r in ordered]
+    id_to_idx = {aid: i for i, aid in enumerate(ids)}
+    weights = [max(0.0, float(r.get("payout_score", 0.0))) for r in ordered]
+    conflict_mask = [0] * n
+    thr = float(max_pair_corr)
+    for i, aid_i in enumerate(ids):
+        if aid_i not in corr_df.index:
+            continue
+        for j in range(i + 1, n):
+            aid_j = ids[j]
+            if aid_j not in corr_df.columns:
+                continue
+            v_ij = float(corr_df.loc[aid_i, aid_j])
+            v_ji = float(corr_df.loc[aid_j, aid_i]) if (aid_j in corr_df.index and aid_i in corr_df.columns) else v_ij
+            if max(v_ij, v_ji) > thr:
+                conflict_mask[i] |= 1 << j
+                conflict_mask[j] |= 1 << i
+
+    best_weight = sum(max(0.0, float(r.get("payout_score", 0.0))) for r in greedy_sol)
+    best_indices = [id_to_idx[str(r["alpha_id"])] for r in greedy_sol if str(r["alpha_id"]) in id_to_idx]
+    cap = int(top_n)
+
+    def _dfs(idx: int, chosen_mask: int, chosen_count: int, cur_weight: float, chosen_list: list[int]) -> None:
+        nonlocal best_weight, best_indices
+        rem_cap = cap - chosen_count
+        if rem_cap == 0 or idx >= n:
+            if cur_weight > best_weight + 1e-9:
+                best_weight = cur_weight
+                best_indices = list(chosen_list)
+            return
+
+        optimistic = 0.0
+        taken_ub = 0
+        for k in range(idx, n):
+            if (conflict_mask[k] & chosen_mask) == 0 and weights[k] > 0.0:
+                optimistic += weights[k]
+                taken_ub += 1
+                if taken_ub >= rem_cap:
+                    break
+        if cur_weight + optimistic <= best_weight + 1e-9:
+            return
+
+        if (conflict_mask[idx] & chosen_mask) == 0 and weights[idx] > 0.0:
+            chosen_list.append(idx)
+            _dfs(idx + 1, chosen_mask | (1 << idx), chosen_count + 1, cur_weight + weights[idx], chosen_list)
+            chosen_list.pop()
+
+        _dfs(idx + 1, chosen_mask, chosen_count, cur_weight, chosen_list)
+
+    _dfs(0, 0, 0, 0.0, [])
+    return [ordered[i] for i in best_indices]
 
 
 def _compute_selected_portfolio_health(
@@ -436,6 +508,14 @@ def rank_payout(
             weights=weights,
         )
         tier_ok = (pc is not None) and (not demote_reason)
+        genius_ni = evaluate_genius_net_impact(
+            expr_s,
+            delay=dly_int,
+            margin_bps=mgn_bps,
+            turnover=float(tvr) if tvr is not None else None,
+            prod_corr=float(pc) if pc is not None else None,
+            self_corr=float(stored_sc) if stored_sc is not None else os_corr,
+        )
         rec = {
             "alpha_id": s_aid,
             "dataset_id": ds_str,
@@ -459,6 +539,7 @@ def rank_payout(
             "investability_sharpe": ev["investability_sharpe"],
             "demote_reason": demote_reason,
             "payout_score": score,
+            "genius_net_impact": genius_ni,
             "pnl_json": pnl_raw,
             "expression": expr_s,
             "tier": "A" if tier_ok else "B",
@@ -474,7 +555,11 @@ def rank_payout(
 
     corr_a = pairwise_self_corr(tier_a, rolling_years=4)
     # Strictly Tier A only for submission recommendations!
-    selected = greedy_orthogonal_select(tier_a, corr_a, top_n=top_n, max_pair_corr=max_pair_corr)
+    selector_mode = str((full_cfg.get("payout_ranker") or {}).get("selector", "mwis")).lower()
+    if selector_mode == "mwis":
+        selected = mwis_orthogonal_select(tier_a, corr_a, top_n=top_n, max_pair_corr=max_pair_corr)
+    else:
+        selected = greedy_orthogonal_select(tier_a, corr_a, top_n=top_n, max_pair_corr=max_pair_corr)
     health = _compute_selected_portfolio_health(selected, os_pnls, reg, rolling_years=4)
 
     report = _build_report(

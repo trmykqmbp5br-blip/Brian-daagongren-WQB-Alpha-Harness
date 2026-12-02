@@ -102,7 +102,7 @@ class OsPnlMixin:
         with self._connect() as conn:
             rows = conn.execute(
                 "SELECT alpha_id, pnl_json FROM os_alphas_pnl "
-                "WHERE region = ? AND UPPER(COALESCE(alpha_type, 'REGULAR')) = 'POWER_POOL'",
+                "WHERE region = ? AND UPPER(COALESCE(alpha_type, 'REGULAR')) IN ('POWER_POOL', 'PPA')",
                 (region.upper(),),
             ).fetchall()
         return {row["alpha_id"]: json.loads(row["pnl_json"]) for row in rows}

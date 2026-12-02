@@ -190,11 +190,13 @@ def submit_authorized_alphas(
             continue
 
         adapter._ensure_session()
+        before_tags: list[str] = []
         if hasattr(adapter, "http") and hasattr(adapter.http, "request"):
             # Live pre-submit recheck against platform + 3-part description PATCH
             try:
                 live_detail = get_simulation_result_json(adapter.http, aid_s)
                 if isinstance(live_detail, dict) and live_detail:
+                    before_tags = [str(t) for t in (live_detail.get("tags") or []) if t]
                     p_status, _sc_fail, failed_checks = parse_alpha_detail(live_detail)
                     if p_status == "ACTIVE" and not failed_checks:
                         outcome.platform_status = "ACTIVE"
@@ -219,7 +221,17 @@ def submit_authorized_alphas(
             eff_desc = (description or _extract_review_description(row_dict) or "").strip()
             if eff_desc:
                 try:
-                    set_alpha_properties(adapter.http, aid_s, regular_desc=eff_desc[:300])
+                    set_alpha_properties(
+                        adapter.http,
+                        aid_s,
+                        regular_desc=eff_desc[:300],
+                        tags=before_tags if before_tags else None,
+                    )
+                    if before_tags:
+                        after_patch = get_simulation_result_json(adapter.http, aid_s)
+                        if isinstance(after_patch, dict) and after_patch and not after_patch.get("tags"):
+                            set_alpha_properties(adapter.http, aid_s, tags=before_tags)
+                            outcome.notes.append("canary: restored wiped tags after PATCH")
                 except Exception as exc:
                     logger.debug("[submit-alpha] description PATCH warning for %s: %s", aid_s, exc)
 

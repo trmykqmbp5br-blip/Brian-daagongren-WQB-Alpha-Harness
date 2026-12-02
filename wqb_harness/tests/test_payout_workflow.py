@@ -225,11 +225,17 @@ def test_evolve_rule_a_reverse_and_rule_c_matrix(tmp_path: Path) -> None:
     # evolve outputs must pass the unified expression_gate: seed all fields,
     # including the crowding field used by the KB weapons.
     _seed_fields(st, [("f1", "MATRIX", "ds1"), ("f2", "MATRIX", "ds2"), ("global_institutional_preference_rank", "MATRIX", "ds9")])
-    _seed_alpha(st, "NEG1", "rank(f1)", sharpe=-1.10, dataset="ds1")
+    # Rule A requires BOTH sharpe <= -1.20 AND fitness <= -0.50 (decision-tree rule).
+    # _seed_alpha sets fitness = sharpe * 0.9, so -1.30 gives -1.17.
+    _seed_alpha(st, "NEG1", "rank(f1)", sharpe=-1.30, dataset="ds1")
+    # Weak negative: sharpe -0.95, fitness -0.855 -> must NOT be flipped.
+    # Use a distinct expression so MD5 dedup does not overwrite NEG1.
+    _seed_alpha(st, "WEAKNEG", "zscore(f1)", sharpe=-0.95, dataset="ds1")
     _seed_alpha(st, "HI1", "rank(f2)", sharpe=1.80, dataset="ds2", prod_corr=0.65)
 
     rev = evolve_mod.rule_a_reverse(st, region="DEU")
     assert any(c["expressions"][0].startswith("reverse(") for c in rev)
+    assert all("WEAKNEG" not in c["parent_alpha_ids"] for c in rev), "weak negative signal must not be flipped"
 
     kb = evolve_mod.rule_c_kb_matrix(st, region="DEU")
     joined = " ".join(c["expressions"][0] for c in kb)
