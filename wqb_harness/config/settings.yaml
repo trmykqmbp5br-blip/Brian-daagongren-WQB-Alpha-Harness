@@ -26,15 +26,24 @@ simulation:
   poll_max_wait_seconds: 1800          # T02 长轮询总超时（秒）；超过抛 WQBPollTimeoutError
   cancel_on_timeout: true              # Forum Post 45324233283863: 超时主动 DELETE 释放并发槽位
   result_fetch_workers: 4              # 每批内并行拉取子结果(child/PnL/yearly)的线程数；1=退回串行
-  # 实测（2026-12-03, DEU/D1, QUICK, 10条/批）：并发 1→7.1、2→8.2、3→6.1、4→5.8 sims/min。
-  # 峰值在 2；>=3 时平台把超出批次放进账号级队列串行消化，单批等效耗时由 73s 涨到 98~104s。
-  # 批大小上限 10、批次串行，所以单账号吞吐上限约 10/73s = 8.2 sims/min，加并发只会更慢。
-  # 注意：以上是早期短窗实测；2026-12-03 07:18-07:48 UTC 的 69 条 QUICK 实测单批墙钟
-  # 达 175~589s（3/5 条小批也要 271~589s），吞吐降到 ~3.0 sims/min。
-  # 根因是本地串行轮询：每批 10 个子结果逐个 poll(child→PnL→yearly)，
-  # http_client._POLL_RAMP 退避到 60s 后封顶，任一慢子任务拖累整批；不是单纯平台限流。
-  # 避免把批拆小（小批固定轮询开销最不划算）。
-  max_concurrent_batches: 2            # 实测最优；不要调高（KB 45324233283863「同时开再多并发也没用—限流按账号算」）
+  # 并发策略来自知识库，见 core/concurrency.py 顶部引用的三篇帖子：
+  # - KB 39224259294999: 从 3 起步，连续成功 5 次 +1，直到上限 8；429 立即降到 1
+  # - KB 44506972640535: 实测账号级并发上限 8（GLB 4），"无理由串行视为违规"
+  # - KB 45023102938519: 分层 = 账号 8 / 最多 3 cell 并行 / 每 slot 最多 3 并发模拟
+  # 早先 "固定 2 最优" 的注释是在 _POLL_RAMP 60s 上限 bug 下测出的，已作废。
+  dynamic_concurrency:
+    initial_concurrent: 3           # 起步并发
+    max_concurrent: 8               # 账号级上限（GLB 用 4）
+    glb_max_concurrent: 4           # GLB 一个任务占 2 个槽位
+    min_concurrent: 1               # 429 后的地板
+    success_to_promote: 5           # 连续成功 N 次 +1
+    failure_to_demote: 1            # 1 次 429 立即降级
+    first_429_wait: 100             # 首次 429 等待秒数（指数退避，封顶 max_wait）
+    max_wait: 600
+    low_remaining_threshold: 20     # X-RateLimit-Remaining <=20 -> 并发 -1
+    critical_remaining_threshold: 10 # <=10 -> 降到最低
+    request_jitter: true            # 请求间 0.1~0.3s 随机抖动，避免惊群
+  max_concurrent_batches: 8         # 单进程池初始上限（动态控制器会调整）；GLB 由控制器压到 4
   default_language: "FASTEXPR"
   default_pasteurization: "ON"
   default_nan_handling: "OFF"
@@ -115,7 +124,7 @@ expression_gate:                       # 统一表达式守门员（所有生成
   validate_fields: true                # 字段存在 + 90 天禁用校验
   use_fastplus: true                   # py-fastplus Rust 预校验（早期发现语法/算子问题）
   fastplus_strict: false               # false=fastplus 报错仅告警（本地版本滞后不得误杀合法表达式）
-  max_global_sim_slots: 2              # 跨进程全局并发批数上限；实测最优并发=2（见 simulation.max_concurrent_batches 注释）
+  max_global_sim_slots: 8              # 跨进程全局并发批数硬上限（KB 44506972640535: 账号 8 / GLB 4）；动态控制器在其内升降
   sim_slot_timeout_s: 120              # 拿不到全局槽位时的等待上限（秒）。超时=FAIL CLOSED，不再静默直跑
   sim_slot_stale_after_s: 900          # 槽位 token 心跳过期即回收；进程被杀后不再永久占槽
 

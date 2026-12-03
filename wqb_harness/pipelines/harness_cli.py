@@ -352,9 +352,9 @@ def _build_parser(default_max_sims: int) -> argparse.ArgumentParser:
     # 9. Payout workflow modules (process reengineering handover)
     p_rw = sub.add_parser("run-wave", parents=[common], help="Run wave JSON with multi-slot workers")
     p_rw.add_argument("--wave", action="append", required=True, help="Wave JSON path (repeatable)")
-    # Default 2 matches the measured throughput optimum (see
-    # settings.yaml: simulation.max_concurrent_batches). More workers only queue.
-    p_rw.add_argument("--slots", type=int, default=2)
+    # Default 8 matches the KB-measured account ceiling (KB 44506972640535);
+    # the dynamic controller can still lower it on 429 / low remaining quota.
+    p_rw.add_argument("--slots", type=int, default=8)
     p_rw.add_argument("--max-sims", type=int, default=None, help="Hard simulation budget in sims, any positive int (optional in QUICK mode)")
     p_rw.add_argument("--global-slots", type=int, default=None, help="Cross-process sim slot cap")
     p_rw.add_argument("--carry-path", default=None, help="Carry-forward file for sub-minimum leftovers")

@@ -480,17 +480,20 @@ class WQBAdapter:
             reauth_hook=self._force_reauthenticate,
         )
         sim_cfg = self.cfg.get("simulation", {})
-        # Measured on 2026-12-03 (DEU/D1, QUICK, 10 expressions/batch):
-        #   1 batch -> 7.1 sims/min | 2 -> 8.2 | 3 -> 6.1 | 4 -> 5.8
-        # The platform serialises anything past ~2 concurrent multi-simulations, so the
-        # per-batch wall clock RISES (73s -> 98~104s) instead of the throughput rising.
-        # KB 45324233283863 says it plainly: "同时开再多并发也没用——限流是按账号算的".
-        # Raising this knob makes mining slower, not faster.
+        # Dynamic concurrency per KB 39224259294999 / KB 44506972640535:
+        # start at 3, promote +1 per 5 consecutive successes up to 8 (GLB 4), collapse
+        # to the floor on the first 429, and slow down on low X-RateLimit-Remaining.
+        # The old fixed "2 is optimal" knob was calibrated under the _POLL_RAMP 60s-cap
+        # bug and is no longer valid (see core/concurrency.py).
+        from wqb_harness.core.concurrency import controller_from_cfg
+        self.concurrency = controller_from_cfg(self.cfg)
+        dc_cfg = sim_cfg.get("dynamic_concurrency") or {}
+        self._jitter_enabled = bool(dc_cfg.get("request_jitter", True))
         self.sim_pool = SimSlotPool(
-            initial=int(sim_cfg.get("max_concurrent_batches", 2)),
-            minimum=1,
+            initial=self.concurrency.get_current_concurrent(),
+            minimum=self.concurrency.min_concurrent,
         )
-        # BUG-03: forward EVERY adaptive knob from settings.yaml, not just the cooldown,
+# BUG-03: forward EVERY adaptive knob from settings.yaml, not just the cooldown,
         # otherwise ``min_remaining_buffer`` / ``adaptive_min_spacing_s`` silently fall
         # back to hard-coded defaults and the header-driven throttling is dead code.
         corr_cfg = self.cfg.get("correlation", {}) or {}
@@ -722,6 +725,17 @@ class WQBAdapter:
                 fetch_pnl=fetch_pnl, fetch_yearly_stats=fetch_yearly_stats,
             )
 
+    def _sync_pool_limit(self) -> None:
+        """Push the controller's current concurrency into the in-process pool.
+
+        SimSlotPool has no public setter, but its limit is a plain attribute guarded
+        by a Condition. Setting it under the Condition keeps in-flight holders correct.
+        """
+        target = self.concurrency.get_current_concurrent()
+        with self.sim_pool._cond:
+            self.sim_pool._limit = max(self.sim_pool._min, target)
+            self.sim_pool._cond.notify_all()
+
     def _respect_account_cooldown(self) -> None:
         """Sleep out an active account-wide 429 cooldown before issuing a POST."""
         if self.storage is None:
@@ -862,14 +876,29 @@ class WQBAdapter:
             # the platform answer is exactly the measured "unit-time requests more ->
             # each later request slower" curve.
             self._respect_account_cooldown()
+            if self._jitter_enabled:
+                from wqb_harness.core.concurrency import request_jitter_delay
+
+                time.sleep(request_jitter_delay())
             try:
                 resp = api_start_simulation(self.http, sim_payloads)
             except WQBRateLimitError as exc:
                 self._open_account_cooldown(retry_after_s=None, reason="start_429")
+                # KB 39224259294999: collapse concurrency to the floor on the first 429.
+                self.concurrency.record_failure_429(retry_count=0)
+                self._sync_pool_limit()
                 raise WQBRateLimitError(f"{exc} (account cooldown opened)") from exc
             # Capture the server quota snapshot BEFORE anything can raise: this is the
             # only response that carries the remaining-simulations count (KB 44644492783255).
             self._capture_quota_snapshot(resp)
+            # KB 39224259294999 part 3: react to X-RateLimit-Remaining before sending
+            # more, so we slow down rather than waiting for a 429.
+            from wqb_harness.core.quota import _server_remaining_from_headers
+
+            self.concurrency.update_from_response_header(
+                _server_remaining_from_headers(getattr(resp, "headers", None) or {})
+            )
+            self._sync_pool_limit()
             # NOTE: a 429 never reaches here - BrainHttp retries it internally and raises
             # WQBRateLimitError once max_attempts is exhausted (handled above). The header
             # -bearing cooldown is therefore opened from the exception path only.
@@ -877,6 +906,8 @@ class WQBAdapter:
                 raise RuntimeError(
                     f"Multi-simulation creation failed (HTTP {getattr(resp, 'status_code', 'unknown')})"
                 )
+            # Only a real ACCEPTED response earns a promotion streak.
+            self.concurrency.record_success()
 
             location = resp.headers.get("Location", "")
             if not location:
