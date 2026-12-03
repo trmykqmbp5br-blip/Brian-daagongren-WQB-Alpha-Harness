@@ -25,7 +25,10 @@ simulation:
   default_mode: "QUICK"                # 默认使用 QUICK 模式（不限日额度）；可通过 --sim-mode QUICK|FULL 切换
   poll_max_wait_seconds: 1800          # T02 长轮询总超时（秒）；超过抛 WQBPollTimeoutError
   cancel_on_timeout: true              # Forum Post 45324233283863: 超时主动 DELETE 释放并发槽位
-  max_concurrent_batches: 2            # T09 最大并发回测批数 🔴 用户可提供
+  # 实测（2026-12-03, DEU/D1, QUICK, 10条/批）：并发 1→7.1、2→8.2、3→6.1、4→5.8 sims/min。
+  # 峰值在 2；>=3 时平台把超出批次放进账号级队列串行消化，单批等效耗时由 73s 涨到 98~104s。
+  # 批大小上限 10、批次串行，所以单账号吞吐上限约 10/73s = 8.2 sims/min，加并发只会更慢。
+  max_concurrent_batches: 2            # 实测最优；不要调高（KB 45324233283863「同时开再多并发也没用—限流按账号算」）
   default_language: "FASTEXPR"
   default_pasteurization: "ON"
   default_nan_handling: "OFF"
@@ -106,12 +109,14 @@ expression_gate:                       # 统一表达式守门员（所有生成
   validate_fields: true                # 字段存在 + 90 天禁用校验
   use_fastplus: true                   # py-fastplus Rust 预校验（早期发现语法/算子问题）
   fastplus_strict: false               # false=fastplus 报错仅告警（本地版本滞后不得误杀合法表达式）
-  max_global_sim_slots: 4              # 跨进程全局并发信号量（wave worker 与 5 个后台进程共享）
+  max_global_sim_slots: 2              # 跨进程全局并发批数上限；实测最优并发=2（见 simulation.max_concurrent_batches 注释）
+  sim_slot_timeout_s: 120              # 拿不到全局槽位时的等待上限（秒）。超时=FAIL CLOSED，不再静默直跑
+  sim_slot_stale_after_s: 900          # 槽位 token 心跳过期即回收；进程被杀后不再永久占槽
 
 run_wave:                              # P0: run-wave 接入配额账本与硬预算
   enforce_max_sims: true               # require --max-sims, positive multiple of 4
   default_max_sims: 16
-  default_quick_max_sims: 80           # QUICK 模式默认安全上限（80 次模拟；可传 --max-sims 覆盖）
+  default_quick_max_sims: 800          # QUICK 默认上限；实测 8.2 sims/min 下 800 条约 98 分钟，与单次挖掘窗口匹配
 
 prodcorr_daemon:                       # A4: PC 失败冷却 + 家族去重
   failure_cooldown_s: 3600             # 查询失败的 alpha 冷却 1 小时，避免反复烧 300s 锁

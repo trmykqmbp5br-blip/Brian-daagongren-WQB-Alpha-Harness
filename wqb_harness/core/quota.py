@@ -354,6 +354,88 @@ class QuotaGuard:
                 (amount, date),
             )
 
+    # ------------------------------------------------------------------
+    # Account-wide 429 cooldown (KB 45148494497175)
+    # ------------------------------------------------------------------
+    _COOLDOWN_KEY = "account_429_cooldown"
+
+    def account_cooldown_remaining(self, *, profile: str = "default") -> float:
+        """Seconds the account must stay quiet, or 0 when not in a 429 cooldown.
+
+        A 429 is a SHORT cooldown, not a spent daily quota. The KB is explicit that
+        the two must not be conflated: the cooldown is driven by ``Retry-After``
+        while the quota line is driven by the ``X-RateLimit`` headers. Keeping the
+        deadline in ``daemon_state`` makes it shared by every worker process, so one
+        worker hitting a 429 quiets all of them instead of each retrying blind.
+        """
+        try:
+            raw = self._read_daemon_state(self._COOLDOWN_KEY)
+        except Exception:
+            return 0.0
+        if not raw:
+            return 0.0
+        try:
+            data = json.loads(raw) if isinstance(raw, str) else dict(raw)
+        except Exception:
+            return 0.0
+        entry = (data or {}).get(str(profile)) or {}
+        until = float(entry.get("until") or 0.0)
+        return max(0.0, until - time.time())
+
+    def start_account_cooldown(
+        self,
+        retry_after_s: float | None,
+        *,
+        profile: str = "default",
+        reason: str = "http_429",
+    ) -> float:
+        """Open (or extend) the account cooldown; returns the applied seconds.
+
+        Bounds follow the KB: ``max(60s, min(Retry-After, 3600s))`` - a floor so a
+        header-less 429 still backs off meaningfully, and a ceiling so a bogus
+        ``Retry-After`` cannot park the account for a day.
+        """
+        secs = float(retry_after_s or 0.0)
+        applied = max(60.0, min(secs if secs > 0 else 60.0, 3600.0))
+        until = time.time() + applied
+        try:
+            raw = self._read_daemon_state(self._COOLDOWN_KEY)
+            data = json.loads(raw) if isinstance(raw, str) and raw else {}
+            if not isinstance(data, dict):
+                data = {}
+        except Exception:
+            data = {}
+        prev = float((data.get(str(profile)) or {}).get("until") or 0.0)
+        until = max(until, prev)
+        data[str(profile)] = {
+            "until": until,
+            "applied_s": applied,
+            "reason": str(reason)[:120],
+            "at": time.time(),
+        }
+        try:
+            self._write_daemon_state(self._COOLDOWN_KEY, json.dumps(data))
+        except Exception:
+            logger.warning("[quota] could not persist the account 429 cooldown")
+        logger.warning(
+            "[quota] account-level 429 cooldown for %ss (profile=%s, reason=%s)",
+            int(applied), profile, reason,
+        )
+        return applied
+
+    def wait_for_account_cooldown(self, *, profile: str = "default", max_wait_s: float = 3600.0) -> float:
+        """Block until the account cooldown clears. Returns the seconds actually slept."""
+        waited = 0.0
+        while True:
+            left = self.account_cooldown_remaining(profile=profile)
+            if left <= 0:
+                return waited
+            if waited + left > max_wait_s:
+                return waited
+            step = min(left, 5.0)
+            time.sleep(step)
+            waited += step
+
     def mark_exhausted(self, reason: str) -> None:
         date = self.today()
         with self.storage._connect() as conn:

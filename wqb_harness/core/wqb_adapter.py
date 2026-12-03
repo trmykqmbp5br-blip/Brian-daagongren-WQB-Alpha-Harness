@@ -477,6 +477,12 @@ class WQBAdapter:
             reauth_hook=self._force_reauthenticate,
         )
         sim_cfg = self.cfg.get("simulation", {})
+        # Measured on 2026-12-03 (DEU/D1, QUICK, 10 expressions/batch):
+        #   1 batch -> 7.1 sims/min | 2 -> 8.2 | 3 -> 6.1 | 4 -> 5.8
+        # The platform serialises anything past ~2 concurrent multi-simulations, so the
+        # per-batch wall clock RISES (73s -> 98~104s) instead of the throughput rising.
+        # KB 45324233283863 says it plainly: "同时开再多并发也没用——限流是按账号算的".
+        # Raising this knob makes mining slower, not faster.
         self.sim_pool = SimSlotPool(
             initial=int(sim_cfg.get("max_concurrent_batches", 2)),
             minimum=1,
@@ -709,6 +715,46 @@ class WQBAdapter:
                 fetch_pnl=fetch_pnl, fetch_yearly_stats=fetch_yearly_stats,
             )
 
+    def _respect_account_cooldown(self) -> None:
+        """Sleep out an active account-wide 429 cooldown before issuing a POST."""
+        if self.storage is None:
+            return
+        try:
+            from wqb_harness.core.quota import QuotaGuard
+
+            guard = QuotaGuard(self.storage, self.cfg)
+            left = guard.account_cooldown_remaining()
+            if left > 0:
+                logger.warning(
+                    "[WQBAdapter] account 429 cooldown active: waiting %.0fs before POST", left
+                )
+                guard.wait_for_account_cooldown()
+        except Exception as exc:  # pragma: no cover - never block the run on this
+            logger.debug("[WQBAdapter] cooldown check skipped: %s", exc)
+
+    def _open_account_cooldown(self, *, retry_after_s: float | None, reason: str) -> None:
+        """Record a 429 so every worker process backs off together."""
+        if self.storage is None:
+            return
+        try:
+            from wqb_harness.core.quota import QuotaGuard
+
+            QuotaGuard(self.storage, self.cfg).start_account_cooldown(
+                retry_after_s, reason=reason,
+            )
+        except Exception as exc:  # pragma: no cover
+            logger.debug("[WQBAdapter] could not open cooldown: %s", exc)
+
+    @staticmethod
+    def _retry_after_from(resp: Any) -> float | None:
+        """Read Retry-After from a response, tolerating case and missing headers."""
+        try:
+            hdrs = {str(k).lower(): v for k, v in (resp.headers or {}).items()}
+            raw = hdrs.get("retry-after")
+            return float(raw) if raw not in (None, "") else None
+        except Exception:
+            return None
+
     def _capture_quota_snapshot(self, resp: Any) -> dict[str, Any] | None:
         """Stash the remaining-simulation count from a POST /simulations response.
 
@@ -804,10 +850,22 @@ class WQBAdapter:
 
         resp: Any = None
         if not resumed_inflight:
-            resp = api_start_simulation(self.http, sim_payloads)
+            # Account-level 429 cooldown (KB 45148494497175): one worker hitting a 429
+            # must quiet ALL of them. Without this the other workers keep hammering and
+            # the platform answer is exactly the measured "unit-time requests more ->
+            # each later request slower" curve.
+            self._respect_account_cooldown()
+            try:
+                resp = api_start_simulation(self.http, sim_payloads)
+            except WQBRateLimitError as exc:
+                self._open_account_cooldown(retry_after_s=None, reason="start_429")
+                raise WQBRateLimitError(f"{exc} (account cooldown opened)") from exc
             # Capture the server quota snapshot BEFORE anything can raise: this is the
             # only response that carries the remaining-simulations count (KB 44644492783255).
             self._capture_quota_snapshot(resp)
+            # NOTE: a 429 never reaches here - BrainHttp retries it internally and raises
+            # WQBRateLimitError once max_attempts is exhausted (handled above). The header
+            # -bearing cooldown is therefore opened from the exception path only.
             if getattr(resp, "status_code", 0) not in (200, 201):
                 raise RuntimeError(
                     f"Multi-simulation creation failed (HTTP {getattr(resp, 'status_code', 'unknown')})"
