@@ -319,6 +319,16 @@ radar:                                 # T16 分散化雷达
     - "DEU/1/TOP500/model109"
     - "DEU/1/TOP500/model26"
 
+dataset_reroute:                       # Station-1 AI 的 abandon 判定如何真正生效
+  # AI 说某个数据集不值得继续时，调度器自动换下一个候选；但 AI 可能判断失误，
+  # 所以必须有熔断，防止一次错误的连判把整个候选池清空。
+  enabled: true                        # false = 只告警不换源（回到纯人工决策）
+  max_per_day: 2                       # 每 region/delay 每天最多自动换源次数
+  max_consecutive: 2                   # 连续换源达到此数即熔断，要求人工 --dataset 介入
+  # 候选池：radar.candidate_targets 里同 region/delay 的项，再加上
+  # datafields_cache 中字段数 >= min_fields 的数据集（保证 sync-fields 已就绪）。
+  min_fields: 20
+
 overfit:                               # T15 防过拟合
   min_dsr: 0.90                        # 终审 DSR 下限；低于则 REJECTED (LOW_DSR)
   neutralization_swap_test: false      # 换中性化复测（消耗额度，默认关闭）

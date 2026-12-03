@@ -172,17 +172,77 @@ def compute_next_action(
     # closes its envelope). Emit a NON-BLOCKING warning for the caller/daemon to notice;
     # rerouting stays an explicit operator decision (pass --dataset).
     dataset_warning: str | None = None
+    reroute_info: dict[str, Any] | None = None
     if dataset_id is None:
         try:
             _verdicts = storage.latest_dataset_verdicts(region=reg_u, delay=dly)
-            _vi = _verdicts.get(str(ds_sel)) or {}
-            if str(_vi.get("verdict") or "").lower() == "abandon":
-                dataset_warning = (
-                    f"automatically selected dataset {ds_sel!r} has an 'abandon' verdict "
-                    f"from Station-1 AI; pass --dataset explicitly to override"
+            _abandoned = {
+                str(d) for d, v in _verdicts.items()
+                if str(v.get("verdict") or "").lower() == "abandon"
+            }
+            if str(ds_sel) in _abandoned:
+                from wqb_harness.pipelines.dataset_reroute import (
+                    breaker_status, record_reroute, reroute_target,
                 )
-        except Exception:  # pragma: no cover - warning must never block the conductor
-            dataset_warning = None
+
+                _rcfg = full_cfg.get("dataset_reroute") or {}
+                if not bool(_rcfg.get("enabled", True)):
+                    dataset_warning = (
+                        f"dataset {ds_sel!r} has an abandon verdict from Station-1 AI; "
+                        "auto-reroute is disabled (dataset_reroute.enabled=false)"
+                    )
+                else:
+                    _br = breaker_status(storage, region=reg_u, delay=dly, cfg=full_cfg)
+                    if _br["tripped"]:
+                        # CIRCUIT BREAKER: the AI has abandoned too many datasets in a row.
+                        # Stop automating and demand an explicit operator choice, otherwise a
+                        # single bad judgement could drain the whole candidate pool.
+                        dataset_warning = (
+                            f"dataset {ds_sel!r} is abandoned and the auto-reroute breaker "
+                            f"is TRIPPED ({_br['reason']}); pass --dataset explicitly"
+                        )
+                        logger.warning("[orchestrator] %s", dataset_warning)
+                    else:
+                        # Exclude EVERY abandoned dataset, not just the current one,
+                        # otherwise a reroute can bounce straight back to another
+                        # dataset the AI already rejected.
+                        _alt = reroute_target(
+                            storage, region=reg_u, delay=dly,
+                            abandonded=_abandoned | {str(ds_sel)}, cfg=full_cfg,
+                        )
+                        if _alt:
+                            record_reroute(
+                                storage, region=reg_u, delay=dly,
+                                from_dataset=str(ds_sel), to_dataset=str(_alt),
+                                reason=str((_verdicts.get(str(ds_sel)) or {}).get("reason") or ""),
+                                cfg=full_cfg,
+                            )
+                            reroute_info = {
+                                "from": str(ds_sel),
+                                "to": str(_alt),
+                                "breaker": breaker_status(
+                                    storage, region=reg_u, delay=dly, cfg=full_cfg,
+                                ),
+                            }
+                            # keep the universe that belongs to the new dataset
+                            _u_row = None
+                            with storage._connect() as _conn:
+                                _u_row = _conn.execute(
+                                    "SELECT universe FROM datafields_cache WHERE region = ? "
+                                    "AND delay = ? AND dataset_id = ? "
+                                    "ORDER BY updated_at DESC LIMIT 1",
+                                    (reg_u, dly, str(_alt)),
+                                ).fetchone()
+                            if _u_row and _u_row[0]:
+                                univ_u = str(_u_row[0]).upper()
+                            ds_sel = str(_alt)
+                        else:
+                            dataset_warning = (
+                                f"dataset {ds_sel!r} is abandoned and no alternative "
+                                "candidate remains; pass --dataset explicitly"
+                            )
+        except Exception as exc:  # pragma: no cover - never block the conductor
+            logger.debug("[orchestrator] dataset reroute skipped: %s", exc)
 
     # P1-3: "ready for ranking" means PC below the configured ceiling AND still fresh,
     # matching what rank_payout/submit-alpha will actually accept.
@@ -217,6 +277,19 @@ def compute_next_action(
     }
     if dataset_warning:
         base_extra["warning"] = dataset_warning
+    if reroute_info:
+        base_extra["dataset_reroute"] = reroute_info
+    elif dataset_warning is None:
+        # A normal resolution (no abandon involved) means the streak is over, so the
+        # consecutive counter can go back to zero. Resetting also when the breaker is
+        # TRIPPED would erase the very counter that tripped it and re-arm the loop -
+        # the bug this guard exists to prevent.
+        try:
+            from wqb_harness.pipelines.dataset_reroute import reset_consecutive
+
+            reset_consecutive(storage, region=reg_u, delay=dly)
+        except Exception:
+            pass
 
     # 4. Complete field snapshot check
     cached_fields = storage.get_cached_datafields(
