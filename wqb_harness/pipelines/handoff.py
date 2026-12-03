@@ -1,6 +1,7 @@
 """Session Handoff & 3+1 Slot Allocation Summary (read-only).
 
 Generates a compact structured summary (JSON + Markdown) of:
+- Station-1 AI dataset verdicts (abandon / preferred / continue) as auditable evidence
 - OS pool counts (total, regular, PPA) by region
 - 30-day S_A / S_P / S_H scores and ATOM_RECOVERY_PRIORITY flag
 - 3+1 slot recommendations (PPA, PURE_ATOM, PYRAMID_RA, SUPER_ALPHA)
@@ -184,6 +185,10 @@ def build_handoff_summary(
     atom_escape = detect_atom_escape_datasets(storage, region=reg, delay=dly)
     crowded_families = _load_crowded_families(storage)
     undistilled_cnt = len(storage.fetch_undistilled_breakthroughs(region=reg))
+    # Station-1 AI dataset verdicts are auditable evidence, not a routing override.
+    # Surface them in handoff so the operator/AI can SEE the abandon decision and the
+    # recommended next dataset without silently rewriting the target.
+    dataset_verdicts = storage.latest_dataset_verdicts(region=reg, delay=dly)
 
     return {
         "generated_at": datetime.now(timezone.utc).isoformat(),
@@ -199,6 +204,7 @@ def build_handoff_summary(
         "atom_escape_datasets": atom_escape,
         "crowded_families": crowded_families,
         "inflight_batches": inflight_batches,
+        "dataset_verdicts": dataset_verdicts,
     }
 
 
@@ -237,6 +243,16 @@ def format_handoff_md(summary: dict[str, Any]) -> str:
     lines.append(f"## Crowded Families ({len(crowded)})")
     if crowded:
         lines.append("- " + ", ".join(str(x) for x in crowded[:15]))
+    else:
+        lines.append("- None")
+
+    verdicts = summary.get("dataset_verdicts", {})
+    lines.append("")
+    lines.append(f"## AI Dataset Verdicts ({len(verdicts)})")
+    if verdicts:
+        for ds, info in sorted(verdicts.items()):
+            reason = str(info.get("reason") or "").replace("\n", " ")[:120]
+            lines.append(f"- {ds}: **{info.get('verdict', '?')}** (source={info.get('source', '')}) {reason}")
     else:
         lines.append("- None")
 

@@ -167,7 +167,22 @@ def compute_next_action(
     #
     # The AI can still abandon a dataset, but that is a considered judgement recorded on
     # the spec (dataset_verdict) and surfaced in handoff - it does not silently rewrite
-    # the target behind the operator's back.
+    # the target behind the operator's back. However, an unattended loop would otherwise
+    # re-send the same abandoned dataset forever (each abandon returns an empty wave and
+    # closes its envelope). Emit a NON-BLOCKING warning for the caller/daemon to notice;
+    # rerouting stays an explicit operator decision (pass --dataset).
+    dataset_warning: str | None = None
+    if dataset_id is None:
+        try:
+            _verdicts = storage.latest_dataset_verdicts(region=reg_u, delay=dly)
+            _vi = _verdicts.get(str(ds_sel)) or {}
+            if str(_vi.get("verdict") or "").lower() == "abandon":
+                dataset_warning = (
+                    f"automatically selected dataset {ds_sel!r} has an 'abandon' verdict "
+                    f"from Station-1 AI; pass --dataset explicitly to override"
+                )
+        except Exception:  # pragma: no cover - warning must never block the conductor
+            dataset_warning = None
 
     # P1-3: "ready for ranking" means PC below the configured ceiling AND still fresh,
     # matching what rank_payout/submit-alpha will actually accept.
@@ -200,6 +215,8 @@ def compute_next_action(
         "slot_priority": active_slot,
         "ready_for_ranking_count": audited_ready,
     }
+    if dataset_warning:
+        base_extra["warning"] = dataset_warning
 
     # 4. Complete field snapshot check
     cached_fields = storage.get_cached_datafields(

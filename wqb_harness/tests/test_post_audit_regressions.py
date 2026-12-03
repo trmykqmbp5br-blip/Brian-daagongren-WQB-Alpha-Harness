@@ -336,3 +336,51 @@ def test_station1_prompt_prioritizes_clean_signals() -> None:
     assert "do NOT pad ops for Lesson 61 during QUICK exploration" in prompt
     assert "obey Lesson 61 slot constraints" not in prompt
 
+
+# ---------------------------------------------------------------------------
+# Follow-ups from deliberately NOT reintroducing Task 4B (dataset auto-skip)
+# ---------------------------------------------------------------------------
+
+def test_handoff_surfaces_ai_dataset_verdicts(tmp_path: Path) -> None:
+    """Handoff must show the auditable abandon/preferred evidence to the operator."""
+    from wqb_harness.pipelines.handoff import build_handoff_summary, format_handoff_md
+
+    st = StorageManager(db_path=tmp_path / "state.db", config=CFG)
+    st.record_dataset_verdict(
+        region="DEU", delay=1, dataset_id="model109", verdict="abandon", reason="no yield",
+    )
+    st.record_dataset_verdict(
+        region="DEU", delay=1, dataset_id="model26", verdict="preferred", reason="better yield",
+    )
+    summary = build_handoff_summary(st, region="DEU", delay=1, cfg=CFG)
+    verdicts = summary["dataset_verdicts"]
+    assert verdicts["model109"]["verdict"] == "abandon"
+    assert verdicts["model26"]["verdict"] == "preferred"
+    md = format_handoff_md(summary)
+    assert "AI Dataset Verdicts" in md
+    assert "model109" in md and "abandon" in md
+
+
+def test_orchestrator_warns_on_auto_selected_abandoned_dataset(tmp_path: Path) -> None:
+    """A non-blocking warning prevents silent unattended-loop spin; no reroute."""
+    from wqb_harness.core.task_exchange import TaskExchange
+    from wqb_harness.pipelines.orchestrator import compute_next_action
+
+    cfg = json.loads(json.dumps(CFG))
+    cfg["radar"] = dict(cfg.get("radar") or {})
+    cfg["radar"]["candidate_targets"] = ["DEU/1/TOP500/model109"]
+    st = StorageManager(db_path=tmp_path / "state.db", config=cfg)
+    ex = TaskExchange(tasks_dir=tmp_path / "tasks", config=cfg)
+    st.record_dataset_verdict(
+        region="DEU", delay=1, dataset_id="model109", verdict="abandon", reason="exhausted",
+    )
+    res = compute_next_action(st, ex, region="DEU", delay=1, cfg=cfg)
+    assert "warning" in res
+    assert "abandon" in res["warning"]
+
+    # Explicit --dataset is authoritative: never warn/override an operator choice.
+    res2 = compute_next_action(
+        st, ex, region="DEU", delay=1, dataset_id="model109", cfg=cfg,
+    )
+    assert "warning" not in res2
+
