@@ -60,7 +60,7 @@ quick_mode:                            # Quick Mode（低门槛预筛 -> promote
 
   # 2. QUICK_AMPLIFY（Rule A/B）抢救窗口（统一收口至配置，消除 .py 硬编码）
   amplify_pos_min_sharpe: 0.70         # 原硬编码 0.90
-  amplify_pos_max_sharpe: 1.25         # 原硬编码 1.25（与入池门槛对齐）
+  amplify_pos_max_sharpe: 1.25         # 原硬编码 1.25（覆盖 0.70~1.24 活种，含尚未达到晋级线的 QUICK_CANDIDATE）
   amplify_neg_max_sharpe: -0.90        # 原硬编码 -1.20
   amplify_neg_max_fitness: -0.40       # 原硬编码 -0.50
 

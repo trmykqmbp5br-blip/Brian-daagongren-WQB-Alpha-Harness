@@ -410,7 +410,10 @@ def _build_parser(default_max_sims: int) -> argparse.ArgumentParser:
     p_pq.add_argument("--max-batches", type=int, default=20)
     p_pq.add_argument("--carry-path", default=None, help="Optional carry-forward JSON for sub-minimum remainders")
     p_pq.add_argument("--no-coalesce-settings", action="store_true", help="Disable soft (decay/truncation) coalescing")
-    p_pq.add_argument("--allow-ppa", action="store_true", help="Relaxed Sharpe>=1.25 / Fitness>=0.70 (D1 PPA-eligible only)")
+    p_pq.add_argument("--allow-ppa", dest="allow_ppa", action="store_true", default=None,
+                      help="Enable PPA relaxed promotion tier (default: from settings.yaml)")
+    p_pq.add_argument("--no-allow-ppa", dest="allow_ppa", action="store_false",
+                      help="Force disable PPA relaxed promotion tier")
 
     p_rp = sub.add_parser("rank-payout", parents=[common], help="Rank VF/PC/OS payout & select orthogonal portfolio")
     p_rp.add_argument("--region", default="DEU")
@@ -985,7 +988,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 region=args.region,
                 delay=dly_arg,
                 out_path=args.out,
-                allow_ppa=bool(getattr(args, "allow_ppa", False)),
+                allow_ppa=getattr(args, "allow_ppa", None),
                 max_batches=int(args.max_batches),
                 carry_path=getattr(args, "carry_path", None),
                 coalesce_settings=(False if getattr(args, "no_coalesce_settings", False) else None),

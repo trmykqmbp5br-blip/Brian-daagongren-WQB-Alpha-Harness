@@ -447,6 +447,7 @@ class WQBAdapter:
         session_provider_mod: Any | None = None,  # deprecated (T03)
         storage: Any | None = None,
         enforce_official_settings: bool = False,
+        region: str | None = None,
     ) -> None:
         self.cfg = config if config is not None else load_settings(config_path)
         self.data_dir = Path(data_dir) if data_dir is not None else DEFAULT_DATA_DIR
@@ -486,8 +487,10 @@ class WQBAdapter:
         # The old fixed "2 is optimal" knob was calibrated under the _POLL_RAMP 60s-cap
         # bug and is no longer valid (see core/concurrency.py).
         from wqb_harness.core.concurrency import controller_from_cfg
-        self.concurrency = controller_from_cfg(self.cfg)
+        self.region = str(region).upper() if region else None
+        self.concurrency = controller_from_cfg(self.cfg, region=self.region)
         dc_cfg = sim_cfg.get("dynamic_concurrency") or {}
+        self._glb_max_concurrent = int(dc_cfg.get("glb_max_concurrent", 4))
         self._jitter_enabled = bool(dc_cfg.get("request_jitter", True))
         self.sim_pool = SimSlotPool(
             initial=self.concurrency.get_current_concurrent(),
@@ -826,6 +829,19 @@ class WQBAdapter:
         """
         from wqb_harness.core.batch_policy import batch_bounds
 
+        # Shared adapters may be built without a region (e.g. a run-wave worker that
+        # handles mixed regions). A GLB batch occupies two platform slots, so tighten
+        # the controller to the GLB ceiling the first time one is seen. This stays
+        # monotonic: once tightened we never loosen it back to the account ceiling.
+        if str(shared_settings.region).strip().upper() == "GLB" and (
+            self.concurrency.max_concurrent > self._glb_max_concurrent
+        ):
+            with self.concurrency._lock:
+                self.concurrency.max_concurrent = self._glb_max_concurrent
+                if self.concurrency.current_concurrent > self._glb_max_concurrent:
+                    self.concurrency.current_concurrent = self._glb_max_concurrent
+            self._sync_pool_limit()
+
         min_size, _default_size, max_size = batch_bounds(self.cfg, shared_settings.region)
         if not (min_size <= len(expressions) <= max_size):
             raise BatchSizeError(
@@ -883,11 +899,14 @@ class WQBAdapter:
             try:
                 resp = api_start_simulation(self.http, sim_payloads)
             except WQBRateLimitError as exc:
-                self._open_account_cooldown(retry_after_s=None, reason="start_429")
-                # KB 39224259294999: collapse concurrency to the floor on the first 429.
-                self.concurrency.record_failure_429(retry_count=0)
+                # KB 39224259294999: collapse concurrency to the floor on the first 429
+                # and carry first_429_wait into the cross-worker account cooldown.
+                wait_s = self.concurrency.record_failure_429(retry_count=0)
                 self._sync_pool_limit()
-                raise WQBRateLimitError(f"{exc} (account cooldown opened)") from exc
+                self._open_account_cooldown(retry_after_s=wait_s, reason="start_429")
+                raise WQBRateLimitError(
+                    f"{exc} (account cooldown opened: {wait_s:.0f}s)"
+                ) from exc
             # Capture the server quota snapshot BEFORE anything can raise: this is the
             # only response that carries the remaining-simulations count (KB 44644492783255).
             self._capture_quota_snapshot(resp)
@@ -906,8 +925,10 @@ class WQBAdapter:
                 raise RuntimeError(
                     f"Multi-simulation creation failed (HTTP {getattr(resp, 'status_code', 'unknown')})"
                 )
-            # Only a real ACCEPTED response earns a promotion streak.
+            # Only a real ACCEPTED response earns a promotion streak; immediately
+            # release the newly earned slot so waiting threads wake up.
             self.concurrency.record_success()
+            self._sync_pool_limit()
 
             location = resp.headers.get("Location", "")
             if not location:

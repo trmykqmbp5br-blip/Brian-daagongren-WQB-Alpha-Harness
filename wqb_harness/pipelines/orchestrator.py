@@ -407,8 +407,8 @@ def compute_next_action(
                 }
             base_extra["unpromotable_quick_summary"] = promote_preview.get("summary")
 
-    # 6.5 QUICK_AMPLIFY: zero-LLM Rule A/B amplification for live seeds outside the
-    #     QUICK_CANDIDATE pool (windows from quick_mode.amplify_*), QUICK still spends sim quota
+    # 6.5 QUICK_AMPLIFY: zero-LLM Rule A/B amplification for live seeds not yet
+    #     promoted to FULL (windows from quick_mode.amplify_*), QUICK still spends sim quota
     if quick_neg_cnt >= 1 or quick_pos_cnt >= 2:
         from wqb_harness.pipelines.auto_evolve_payout import evolve
 

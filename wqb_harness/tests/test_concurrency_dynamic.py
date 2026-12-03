@@ -75,7 +75,7 @@ def test_header_throttling_thresholds() -> None:
     c.update_from_response_header(20)
     assert c.get_current_concurrent() == 7   # <=20: -1
     c.update_from_response_header(10)
-    assert c.get_current_concurrent() == 6   # <=10: -1 (not floor in this impl)
+    assert c.get_current_concurrent() == 1   # <=10: collapse to floor (min)
     assert c.last_remaining == 10
 
 

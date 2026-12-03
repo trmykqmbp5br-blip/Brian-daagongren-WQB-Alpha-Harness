@@ -173,9 +173,9 @@ class DynamicConcurrencyController:
             self.last_remaining = rem
             if rem <= self.critical_remaining_threshold and self.current_concurrent > self.min_concurrent:
                 old = self.current_concurrent
-                self.current_concurrent = max(self.min_concurrent, self.current_concurrent - 1)
+                self.current_concurrent = self.min_concurrent
                 logger.warning(
-                    "[concurrency] quota critical (%d): %d -> %d",
+                    "[concurrency] quota critical (%d): %d -> %d (min)",
                     rem, old, self.current_concurrent,
                 )
             elif (

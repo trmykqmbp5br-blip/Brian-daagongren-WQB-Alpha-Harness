@@ -11,11 +11,9 @@ import json
 import logging
 import os
 import signal
-import subprocess
-import sys
-import tempfile
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -273,6 +271,8 @@ def run_wave_batches(
     carry_path: str | Path | None = None,
     sim_mode: str | None = None,
     claim_queue: Any | None = None,
+    adapter: Any | None = None,
+    storage: Any | None = None,
 ) -> dict[str, Any]:
     """Execute batches in one worker slot.
 
@@ -286,7 +286,8 @@ def run_wave_batches(
     """
     _validate_max_sims(max_sims)
     cfg = config if isinstance(config, dict) else load_settings(config)
-    storage, adapter = make_storage_and_adapter(cfg, dry_run=dry_run, db_path=db_path)
+    if storage is None or adapter is None:
+        storage, adapter = make_storage_and_adapter(cfg, dry_run=dry_run, db_path=db_path)
     if global_slots is None and not dry_run:
         global_slots = int((cfg.get("expression_gate") or {}).get("max_global_sim_slots", 4))
     _sg = cfg.get("expression_gate") or {}
@@ -560,19 +561,35 @@ def run_waves_parallel(
             "Raise expression_gate.max_global_sim_slots or lower --slots.",
             int(_gs), effective_slots, effective_slots - int(_gs),
         )
-    # Workers claim batches from a shared queue instead of walking a fixed round-robin
-    # shard: a fixed shard idles the whole worker whenever it happens to be holding the
-    # slow batches (KB 29411257264023). The set of batches and their contents are
-    # unchanged, so packing / batch_seal / per-batch settings are identical.
-    shards: list[list[dict[str, Any]]] = [[] for _ in range(effective_slots)]
-    for i, batch in enumerate(batches):
-        shards[i % effective_slots].append(batch)
+    # One WQBAdapter + DynamicConcurrencyController shared by all worker threads.
+    # run-wave is network-I/O bound (HTTP POST + long poll), so threads are not GIL
+    # bound and, crucially, share the 3->8 ramp / 429 collapse state. The previous
+    # subprocess model gave each worker its own controller, so the run started at
+    # 8-way fire instead of ramping from 3, and a 429 in one worker never quieted
+    # the others. SimSlotSemaphore stays for CROSS-COMMAND / cross-process capping.
+    batch_regions = {
+        str((b.get("settings") or {}).get("region") or "").strip().upper()
+        for b in batches
+    }
+    is_glb_wave = "GLB" in batch_regions
+    if is_glb_wave:
+        glb_cap = int(
+            (cfg.get("simulation") or {}).get("dynamic_concurrency", {}).get(
+                "glb_max_concurrent", 4
+            )
+        )
+        effective_slots = max(1, min(effective_slots, glb_cap))
 
     per_slot: dict[str, dict[str, Any]] = {}
     all_errors: list[str] = []
     t_start = time.time()
 
     if dry_run or effective_slots == 1:
+        # Single-thread path keeps the old static-shard behaviour (no shared adapter
+        # needed) and preserves dry-run semantics exactly.
+        shards: list[list[dict[str, Any]]] = [[] for _ in range(effective_slots)]
+        for i, batch in enumerate(batches):
+            shards[i % effective_slots].append(batch)
         for s_idx, shard in enumerate(shards, 1):
             slot_id = f"slot-{s_idx}"
             res = run_wave_batches(
@@ -588,61 +605,70 @@ def run_waves_parallel(
             per_slot[slot_id] = res
             all_errors.extend(res["errors"])
     else:
-        procs: list[tuple[str, subprocess.Popen[str], Path]] = []
-        with tempfile.TemporaryDirectory(prefix="wqb_wave_") as tmpdir:
-            tmp = Path(tmpdir)
-            # Every worker receives the FULL batch list and claims indices from a shared
-            # queue, so a worker that finishes early immediately picks up more work.
-            all_file = tmp / "all_batches.json"
-            all_file.write_text(json.dumps(list(batches), ensure_ascii=False), encoding="utf-8")
-            claim_file = tmp / "claim_queue.txt"
-            # P1-2: seed the claim queue in the PARENT before any worker starts, so the
-            # children only ever find it already initialised (WorkQueue also creates it
-            # atomically with O_EXCL, but pre-seeding removes the race entirely).
-            claim_file.write_text("0\n", encoding="utf-8")
-            for s_idx in range(1, effective_slots + 1):
-                slot_id = f"slot-{s_idx}"
-                shard_file = all_file
-                out_file = tmp / f"{slot_id}_out.json"
-                cmd = [
-                    sys.executable,
-                    "-c",
-                    (
-                        "import json, sys, logging; "
-                        "logging.basicConfig(level=logging.INFO, "
-                        "format='%(asctime)s [%(levelname)s] %(name)s: %(message)s'); "
-                        "from wqb_harness.core.config import load_settings; "
-                        "from wqb_harness.pipelines.wave_executor import WorkQueue, run_wave_batches; "
-                        "from wqb_harness.pipelines.payout_common import load_wave_batches; "
-                        "batches = load_wave_batches([sys.argv[1]], cfg=load_settings(sys.argv[6] or None)); "
-                        "wq = WorkQueue(sys.argv[8], len(batches)); "
-                        "res = run_wave_batches(batches, dry_run=False, db_path=sys.argv[2] or None, "
-                        "config=sys.argv[6] or None, "
-                        "slot_name=sys.argv[3], global_slots=int(sys.argv[4]) if sys.argv[4] else None, "
-                        "sim_mode=sys.argv[7] or None, "
-                        "claim_queue=wq, carry_path=None); "
-                        "open(sys.argv[5], 'w', encoding='utf-8').write(json.dumps(res, ensure_ascii=False))"
-                    ),
-                    str(shard_file),
-                    str(db_path or ""),
-                    slot_id,
-                    str(global_slots or ""),
-                    str(out_file),
-                    str(config) if isinstance(config, (str, Path)) else "",
-                    str(sim_mode or ""),
-                    str(claim_file),
-                ]
-                procs.append((slot_id, subprocess.Popen(cmd), out_file))
+        # Shared storage + adapter across all threads keeps the controller and its
+        # SimSlotPool authoritative. Threads that arrive while the pool is at its
+        # initial limit (3) block in adapter.sim_pool until success streaks raise it.
+        storage, adapter = make_storage_and_adapter(
+            cfg, dry_run=False, db_path=db_path,
+        )
+        # Make the GLB ceiling effective on the shared adapter even before the first
+        # GLB submission (controller_from_cfg already caps when region is known).
+        if is_glb_wave and adapter is not None:
+            glb_cap = int(
+                (cfg.get("simulation") or {}).get("dynamic_concurrency", {}).get(
+                    "glb_max_concurrent", 4
+                )
+            )
+            with adapter.concurrency._lock:
+                adapter.concurrency.max_concurrent = glb_cap
+                if adapter.concurrency.current_concurrent > glb_cap:
+                    adapter.concurrency.current_concurrent = glb_cap
+            adapter._sync_pool_limit()
 
-            for slot_id, proc, out_file in procs:
-                rc = proc.wait()
-                if out_file.is_file():
-                    res = json.loads(out_file.read_text(encoding="utf-8"))
-                    per_slot[slot_id] = res
-                    all_errors.extend(res.get("errors") or [])
-                else:
-                    all_errors.append(f"{slot_id} exited with code {rc} and no summary")
+        # Thread-safe in-memory claim queue. run_wave_batches already supports the
+        # `claim_queue` protocol (claim() -> index or None), so each worker pulls ONE
+        # batch at a time and a fast worker keeps taking work while a slow sibling is
+        # still busy (KB 29411257264023). This preserves the old dynamic sharding
+        # that draining the cursor upfront would have broken.
+        class _ThreadClaimQueue:
+            def __init__(self, total: int) -> None:
+                self.total = max(0, int(total))
+                self.lock = threading.Lock()
+                self.cursor = 0
 
+            def claim(self) -> int | None:
+                with self.lock:
+                    i = self.cursor
+                    if i >= self.total:
+                        return None
+                    self.cursor = i + 1
+                    return i
+
+        claim_queue = _ThreadClaimQueue(len(batches))
+
+        def _worker(s_idx: int) -> tuple[str, dict[str, Any]]:
+            slot_id = f"slot-{s_idx}"
+            res = run_wave_batches(
+                batches,
+                dry_run=False,
+                db_path=db_path,
+                config=cfg,
+                slot_name=slot_id,
+                global_slots=global_slots,
+                carry_path=None,
+                sim_mode=sim_mode,
+                adapter=adapter,
+                storage=storage,
+                claim_queue=claim_queue,
+            )
+            return slot_id, res
+
+        with ThreadPoolExecutor(max_workers=effective_slots) as pool:
+            futures = [pool.submit(_worker, i) for i in range(1, effective_slots + 1)]
+            for fut in as_completed(futures):
+                slot_id, res = fut.result()
+                per_slot[slot_id] = res
+                all_errors.extend(res.get("errors") or [])
     return {
         "slots": effective_slots,
         "total_batches": len(batches),

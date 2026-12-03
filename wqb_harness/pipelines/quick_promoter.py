@@ -141,8 +141,15 @@ def translate_quick_to_full_readiness(
     )
 
     has_numeric_translation = False
+    has_recoverable_only = False
     for c in fail_checks:
         cname = str(c.get("name") or "").strip().upper()
+        if cname in _RECOVERABLE_STRUCTURAL_CHECKS:
+            # Recoverable by Station 2 surgery (decay / neutralization / etc.).
+            # Do not let the fallback below veto a candidate whose ONLY failures
+            # are of this kind.
+            has_recoverable_only = True
+            continue
         if cname not in translatable:
             return False, "ra_or_margin"
         lim = c.get("limit")
@@ -165,10 +172,13 @@ def translate_quick_to_full_readiness(
                 if float(val) < min_2y:
                     return False, "ra_or_margin"
 
-    if fail_checks and not has_numeric_translation:
+    if fail_checks and not (has_numeric_translation or has_recoverable_only):
         return False, "ra_or_margin"
 
-    return True, "ra_translated"
+    return True, (
+        "ra_recoverable" if has_recoverable_only and not has_numeric_translation
+        else "ra_translated"
+    )
 
 
 def _parse_pnl(raw: str | None) -> dict[str, float]:
