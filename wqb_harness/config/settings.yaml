@@ -113,6 +113,13 @@ expression_gate:                       # 统一表达式守门员（所有生成
   sim_slot_timeout_s: 120              # 拿不到全局槽位时的等待上限（秒）。超时=FAIL CLOSED，不再静默直跑
   sim_slot_stale_after_s: 900          # 槽位 token 心跳过期即回收；进程被杀后不再永久占槽
 
+dataset_triage:                        # KB 44461992405015：连续 2 批无达标 -> 先分诊，别继续铺量
+  min_sims: 20                         # 少于这个样本数的数据集不下结论
+  hit_sharpe: 1.25                     # 算作「命中」的 Sharpe 门槛（与 quick_mode.candidate_min_sharpe 对齐）
+  max_consecutive_barren_batches: 2    # 连续 N 批零命中 -> 转 triage（先查字段池/假设/算子）
+  exhausted_after_sims: 0              # 0 = 只用统计判据（不含硬性条数下限）
+  exhausted_zero_hit_probability: 0.05 # 在区域基线命中率下，0/N 出现概率低于此值即判定「挖尽」
+
 run_wave:                              # P0: run-wave 接入配额账本与硬预算
   enforce_max_sims: true               # require --max-sims, positive multiple of 4
   default_max_sims: 16

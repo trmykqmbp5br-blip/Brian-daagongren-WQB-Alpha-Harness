@@ -360,6 +360,15 @@ def _build_parser(default_max_sims: int) -> argparse.ArgumentParser:
     p_rw.add_argument("--require-seal", action="store_true", help="Reject unsealed/hand-written wave JSON")
     p_rw.add_argument("--allow-unsealed-wave", action="store_true", help="Explicitly allow unsealed wave JSON in live mode")
 
+    p_dt = sub.add_parser("dataset-triage", parents=[common],
+                          help="Per-dataset yield: which datasets to stop pouring simulations into")
+    p_dt.add_argument("--region", default="DEU")
+    p_dt.add_argument("--delay", type=int, default=1)
+    p_dt.add_argument("--min-sims", type=int, default=None, help="Ignore datasets below this many sims")
+    p_dt.add_argument("--hit-sharpe", type=float, default=None, help="Sharpe counted as a hit")
+    p_dt.add_argument("--json", action="store_true", help="Emit machine-readable JSON")
+    p_dt.add_argument("--write-report", default=None, help="Write the markdown report to this path")
+
     p_sd = sub.add_parser("sem-doctor", parents=[common],
                           help="Inspect / reap the cross-process sim-slot tokens")
     p_sd.add_argument("--reap", action="store_true", help="Delete stale (dead pid or expired heartbeat) tokens")
@@ -1010,6 +1019,30 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(json.dumps(rows[: int(args.top_n)], ensure_ascii=False, indent=2))
             else:
                 print(format_library_ranking_md(rows, region=args.region, delay=int(args.delay), top_n=int(args.top_n)))
+            return 0
+
+        if args.command == "dataset-triage":
+            from wqb_harness.pipelines.dataset_triage import format_triage_md, triage_datasets
+
+            tri_cfg = cfg.get("dataset_triage") or {}
+            res = triage_datasets(
+                StorageManager(db_path=_resolve_db_path(args), config=cfg),
+                region=args.region,
+                delay=int(args.delay),
+                min_sims=int(args.min_sims if args.min_sims is not None
+                             else tri_cfg.get("min_sims", 20)),
+                hit_sharpe=float(args.hit_sharpe if args.hit_sharpe is not None
+                                 else tri_cfg.get("hit_sharpe", 1.25)),
+                cfg=cfg,
+            )
+            if getattr(args, "write_report", None):
+                target = Path(args.write_report)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(format_triage_md(res), encoding="utf-8")
+            if bool(getattr(args, "json", False)):
+                print(json.dumps(res, ensure_ascii=False, indent=2))
+            else:
+                print(format_triage_md(res))
             return 0
 
         if args.command == "sem-doctor":
