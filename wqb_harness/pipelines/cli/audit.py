@@ -278,6 +278,23 @@ def handle_prepare_audit(
     candidates_payload: list[dict[str, Any]] = []
     for item, _sim in stage4_3:
         used_fields = sorted(_safe_extract_fields(item.expression))
+        # Pre-compute the lossless compression ablation so Station 3 can flag redundant
+        # operators / non-load-bearing fields without spending extra simulations.
+        ablation_hint: dict[str, Any] = {}
+        try:
+            from wqb_harness.core.op_compressor import compress_expression
+
+            cr = compress_expression(item.expression, delay=int(_sim.settings.delay))
+            ablation_hint = {
+                "unique_ops": int(cr.before.genius_distinct_ops),
+                "total_calls": int(cr.before.total_calls),
+                "non_group_fields": int(cr.before.field_count),
+                "ppa_forced_route": bool(cr.before.ppa_forced_route),
+                "lossless_compressed": cr.compressed if cr.changed else None,
+                "applied_rules": list(cr.applied_rules),
+            }
+        except Exception:
+            ablation_hint = {}
         candidates_payload.append(
             {
                 "alpha_id": item.alpha_id,
@@ -299,6 +316,7 @@ def handle_prepare_audit(
                     "prod_corr": item.prod_corr,
                 },
                 "yearly_stats": item.yearly_stats,
+                "ablation_hint": ablation_hint,
             }
         )
 
@@ -327,6 +345,9 @@ def handle_prepare_audit(
             "Conduct a skeptical two-sided economic audit for EVERY candidate in payload.candidates.",
             "Guard against post-hoc rationalization: provide >= 2 concrete counter_arguments_and_risks per alpha.",
             "Set verdict to RECOMMEND, CAUTION, or REJECT. Keep platform_description concise English <= 300 chars.",
+            "Review payload.candidates[*].ablation_hint before signing off: flag any redundant "
+            "operators or non-load-bearing fields in counter_arguments_and_risks, and set "
+            "verdict=CAUTION if lossless_compressed simplifies the expression.",
             "Return strict JSON matching output_schema.",
         ],
         payload={"candidates": candidates_payload},

@@ -117,7 +117,7 @@ class SimSlotSemaphore:
         # reaper would steal its slot, breaking the mutual exclusion it exists for.
         self.heartbeat_s = max(0.0, float(heartbeat_s))
         self.stale_after_s = max(float(stale_after_s), self.heartbeat_s * 2.0, 1.0)
-        self._hb: dict[Path, threading.Event] = {}
+        self._hb: dict[Path, tuple[threading.Event, threading.Thread]] = {}
         self._hb_lock = threading.Lock()
 
     # -- token introspection ------------------------------------------------

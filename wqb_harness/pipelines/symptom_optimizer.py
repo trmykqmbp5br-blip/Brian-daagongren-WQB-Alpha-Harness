@@ -556,6 +556,13 @@ class SymptomOptimizerPipeline:
                 "round_number": rounds_done + 1,
                 "allowed_prescription_ids": allowed_pids,
                 "blocked_tactic_signatures": blocked_sigs,
+                "kb_pyramid": self.kb_store.build_pyramid_context(
+                    region=reg_upper,
+                    delay=int(parent_row["delay"]),
+                    category=cat_clean,
+                    slot_type=str(parent_row.get("slot_type") or "RA"),
+                    query_hint="symptom_optimization",
+                ),
             },
             instructions=[
                 f"Design EXACTLY {batch_slots} child expressions sharing one shared_settings.",

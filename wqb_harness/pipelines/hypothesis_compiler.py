@@ -921,6 +921,16 @@ def ingest_hypothesis_task(
     requested_ds = str(ctx.get("dataset_id") or "")
     verdict_reason = parsed.dataset_verdict_reason or ""
 
+    # A valid preferred_dataset is recorded as a structured verdict for the NEXT round.
+    # It cannot be honoured inside this envelope: the payload fields, category and probe
+    # profile all belong to the dataset the task was issued for, so silently swapping the
+    # target would compile a spec against the wrong field list.
+    preferred_ds = None
+    if parsed.preferred_dataset:
+        want = str(parsed.preferred_dataset).strip()
+        if want and want != requested_ds and (not known or want in known):
+            preferred_ds = want
+
     if parsed.dataset_verdict == "abandon":
         # Record it, then COMPLETE the envelope with an empty wave. Raising here left the
         # pending envelope un-ingested, so the next `next-action` returned
@@ -934,6 +944,15 @@ def ingest_hypothesis_task(
             reason=verdict_reason or "AI verdict: abandon",
             source="station1_ai",
         )
+        if preferred_ds:
+            storage.record_dataset_verdict(
+                region=reg_u,
+                delay=int(ctx["delay"]),
+                dataset_id=preferred_ds,
+                verdict="preferred",
+                reason=f"preferred over {requested_ds}: {verdict_reason}",
+                source="station1_ai",
+            )
         exchange.archive_task_pair(t_path, r_path)
         logger.warning(
             "[ingest-hypothesis] AI abandoned dataset %s: %s",
@@ -957,26 +976,24 @@ def ingest_hypothesis_task(
             },
         }
 
-    # A preferred_dataset CANNOT be honoured inside this envelope: the payload fields,
-    # category and probe profile all belong to the dataset the task was issued for, so
-    # silently swapping the target would compile a spec against the wrong field list.
-    # The preference is recorded as ADVICE for the next round instead of being pretended.
-    recommended_ds = None
-    if parsed.preferred_dataset:
-        want = str(parsed.preferred_dataset).strip()
-        if want and want != requested_ds:
-            if known and want not in known:
-                logger.warning(
-                    "[ingest-hypothesis] AI preferred %s but it has no measured yield; "
-                    "ignoring", want,
-                )
-            else:
-                recommended_ds = want
-                logger.info(
-                    "[ingest-hypothesis] AI recommends dataset %s next round (this wave "
-                    "still compiles for %s)", want, requested_ds,
-                )
-                verdict_reason = (verdict_reason + f" | recommended_dataset={want}").strip(" |")
+    if preferred_ds:
+        storage.record_dataset_verdict(
+            region=reg_u,
+            delay=int(ctx["delay"]),
+            dataset_id=preferred_ds,
+            verdict="preferred",
+            reason=verdict_reason,
+            source="station1_ai",
+        )
+        logger.info(
+            "[ingest-hypothesis] AI recommends dataset %s next round (this wave "
+            "still compiles for %s)", preferred_ds, requested_ds,
+        )
+    if parsed.preferred_dataset and not preferred_ds and str(parsed.preferred_dataset).strip() != requested_ds:
+        logger.warning(
+            "[ingest-hypothesis] AI preferred %s but it has no measured yield; ignoring",
+            str(parsed.preferred_dataset).strip(),
+        )
     storage.record_dataset_verdict(
         region=reg_u,
         delay=int(ctx["delay"]),

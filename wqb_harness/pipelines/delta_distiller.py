@@ -230,8 +230,11 @@ class DeltaDistillerPipeline:
 
         breakthrough_items: list[dict[str, Any]] = []
         run_context_map: dict[str, dict[str, Any]] = {}
+        envelope_delay = 1
         for r in runs:
             parent_row = self.storage.get_alpha_by_id(str(r["parent_alpha_id"])) or {}
+            if envelope_delay == 1 and parent_row.get("delay"):
+                envelope_delay = int(parent_row["delay"])
             parent_expr = parent_row.get("canonical_expression") or parent_row.get("expression") or ""
             breakthrough_items.append(
                 {
@@ -274,6 +277,13 @@ class DeltaDistillerPipeline:
                 "region": (region or runs[0]["region"]).upper(),
                 "dataset_id": dataset_id or runs[0]["dataset_id"],
                 "run_context_map": run_context_map,
+                "kb_pyramid": self.kb_store.build_pyramid_context(
+                    region=(region or runs[0]["region"]).upper(),
+                    delay=envelope_delay,
+                    category=str(dataset_id or runs[0]["dataset_id"]),
+                    slot_type="RA",
+                    query_hint="knowledge_distillation",
+                ),
             },
             instructions=[
                 "Distill each verified Delta-Gate breakthrough into a concise, reusable Layer 1 Playbook prescription.",

@@ -17,6 +17,7 @@ from typing import Any
 
 from datetime import datetime, timedelta, timezone
 
+from wqb_harness.core.batch_policy import batch_bounds
 from wqb_harness.core.config import DEFAULT_REPORTS_DIR, load_settings
 from wqb_harness.core.corr_policy import pc_hard_max, pc_ttl_hours
 from wqb_harness.core.kb_store import KBStore
@@ -58,6 +59,10 @@ def compute_next_action(
     reg_u = region.upper()
     dly = int(delay)
     distill_cfg = full_cfg.get("delta_distiller") or {}
+    min_batch = batch_bounds(full_cfg, reg_u)[0]
+    min_parent_sharpe = float(
+        (full_cfg.get("symptom_optimizer") or {}).get("min_parent_sharpe", 1.25)
+    )
 
     # 1. Pending TaskEnvelopes take strict precedence (WAITING_FOR_AI)
     pending_tasks = exchange.list_pending_tasks()
@@ -73,7 +78,37 @@ def compute_next_action(
             ),
         }
 
-    # 2. Undistilled Delta-Gate breakthroughs -> Station 4 (HARD BLOCKER)
+    # 2. Unaudited PROMISING -> Station 3 FinalAudit (submit-window priority).
+    # Ship-ready alphas must not be starved by a backlog of distillation work: the
+    # US-Eastern submission window is time-critical, knowledge capture is not.
+    with storage._connect() as conn:
+        early_prom = conn.execute(
+            """
+            SELECT dataset_id, COUNT(*) FROM alphas_record
+            WHERE region = ? AND delay = ? AND status = 'PROMISING'
+              AND review_json IS NULL AND alpha_id IS NOT NULL
+            GROUP BY dataset_id
+            ORDER BY COUNT(*) DESC
+            LIMIT 1
+            """,
+            (reg_u, dly),
+        ).fetchone()
+    if early_prom and int(early_prom[1] or 0) > 0:
+        top_ds = str(early_prom[0] or dataset_id or "")
+        return {
+            "stage": "FINAL_AUDIT",
+            "blocked_by_pending_tasks": False,
+            "count": int(early_prom[1]),
+            "audit_dataset_id": top_ds,
+            "region": reg_u,
+            "delay": dly,
+            "recommended_command": (
+                f"python -m wqb_harness.pipelines.harness_cli prepare-audit "
+                f"--region {reg_u} --dataset {top_ds}"
+            ),
+        }
+
+    # 3. Undistilled Delta-Gate breakthroughs -> Station 4 (HARD BLOCKER)
     #
     # This used to be a soft suggestion further down the chain, so a mining loop that
     # kept producing PREPARE_HYPOTHESIS simply starved it. The audit found 57
@@ -109,7 +144,7 @@ def compute_next_action(
             "dataset_id": dataset_id,
         }
 
-    # 3. Resolve target (region, delay, universe, dataset)
+    # 4. Resolve target (region, delay, universe, dataset)
     univ_u = universe.upper() if universe else ("TOP3000" if reg_u == "USA" else "TOP500")
     ds_sel = dataset_id
     if not ds_sel:
@@ -181,19 +216,8 @@ def compute_next_action(
             **base_extra,
         }
 
-    # 5. Unaudited PROMISING -> Station 3 FinalAudit
+    # 5. Gather candidate counts for QUICK promote / evolve / seed compile
     with storage._connect() as conn:
-        prom_row = conn.execute(
-            """
-            SELECT dataset_id, COUNT(*) FROM alphas_record
-            WHERE region = ? AND delay = ? AND status = 'PROMISING'
-              AND review_json IS NULL AND alpha_id IS NOT NULL
-            GROUP BY dataset_id
-            ORDER BY COUNT(*) DESC
-            LIMIT 1
-            """,
-            (reg_u, dly),
-        ).fetchone()
         quick_by_delay = conn.execute(
             """
             SELECT delay, COUNT(*) FROM alphas_record
@@ -208,11 +232,11 @@ def compute_next_action(
                 """
                 SELECT COUNT(*) FROM alphas_record
                 WHERE region = ? AND delay = ? AND alpha_id IS NOT NULL
-                  AND COALESCE(sharpe, 0) >= 1.40
+                  AND COALESCE(sharpe, 0) >= ?
                   AND (COALESCE(fail_ra_count, 0) > 0 OR COALESCE(prod_corr, 0) >= 0.58)
                   AND status NOT IN ('QUICK_SIMULATED', 'QUICK_CANDIDATE', 'QUICK_PROMOTED', 'REJECTED', 'REJECTED_BY_USER', 'APPROVED', 'PENDING_REVIEW')
                 """,
-                (reg_u, dly),
+                (reg_u, dly, min_parent_sharpe),
             ).fetchone()[0]
             or 0
         )
@@ -224,25 +248,12 @@ def compute_next_action(
             or 0
         )
 
-    if prom_row and int(prom_row[1] or 0) > 0:
-        top_ds = str(prom_row[0] or ds_sel)
-        return {
-            "stage": "FINAL_AUDIT",
-            "blocked_by_pending_tasks": False,
-            "count": int(prom_row[1]),
-            "audit_dataset_id": top_ds,
-            "recommended_command": (
-                f"python -m wqb_harness.pipelines.harness_cli prepare-audit --region {reg_u} --dataset {top_ds}"
-            ),
-            **base_extra,
-        }
-
-    # 6. QUICK_CANDIDATE >= 4 -> promote-quick (only emit when promotable batches > 0)
+    # 6. QUICK_CANDIDATE >= min_batch -> promote-quick (only emit when promotable batches > 0)
     if quick_by_delay:
         from wqb_harness.pipelines.quick_promoter import promote_quick_candidates
 
         for cand_dly_raw, cand_cnt in quick_by_delay:
-            if int(cand_cnt or 0) < 4:
+            if int(cand_cnt or 0) < min_batch:
                 continue
             cand_dly = int(cand_dly_raw if cand_dly_raw is not None else dly)
             promote_preview = promote_quick_candidates(
@@ -276,8 +287,8 @@ def compute_next_action(
             **base_extra,
         }
 
-    # 8. PENDING seed_signals >= 4 -> compile-seeds
-    if pending_seeds >= 4:
+    # 8. PENDING seed_signals >= min_batch -> compile-seeds
+    if pending_seeds >= min_batch:
         return {
             "stage": "COMPILE_SEEDS",
             "blocked_by_pending_tasks": False,

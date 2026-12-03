@@ -65,7 +65,7 @@ def _system_prompt_for(task_type: str) -> str:
     if task_type == "hypothesis_spec":
         return (
             "You are an AEGIS/AlphaForge Stage-1 Hypothesis Architect embedded in wqb_harness. "
-            "Ground your Spec in context.kb_pyramid, cite KB prescriptions, "
+            "Ground your Spec in context.kb_pyramid, prioritize clean 2-5 op signals (do NOT pad ops for Lesson 61 during QUICK exploration), cite KB prescriptions, "
             "and declare a concrete falsification_rule."
             + _RULEBOOK_HINT
         )

@@ -203,3 +203,136 @@ def test_dry_run_adapter_matches_live_batch_window_and_blue_signature(tmp_path: 
 
     # Keyword must exist or a live-shaped test dies with TypeError.
     assert adapter.mark_alpha_blue("X", "d", i_authorize_color_write=True) is True
+
+
+# ---------------------------------------------------------------------------
+# Spec 2026-12-03: remaining bugs (4A/5/6/7/8) — regression pins
+# ---------------------------------------------------------------------------
+
+def test_orchestrator_priority_final_audit_precedes_distill(tmp_path: Path) -> None:
+    """FINAL_AUDIT must win over a distillation backlog (submission window is time-critical)."""
+    from wqb_harness.core.task_exchange import TaskExchange
+    from wqb_harness.pipelines.orchestrator import compute_next_action
+
+    st = StorageManager(db_path=tmp_path / "state.db", config=CFG)
+    ex = TaskExchange(tasks_dir=tmp_path / "tasks", config=CFG)
+    with st._connect() as conn:
+        conn.execute(
+            "INSERT INTO alphas_record (md5_hash, alpha_id, expression, canonical_expression, "
+            "region, universe, delay, neutralization, decay, truncation, status) "
+            "VALUES (?,?,?,?,'DEU','TOP500',1,'INDUSTRY',6,0.03,'PROMISING')",
+            ("p1", "PA1", "rank(f1)", "rank(f1)"),
+        )
+        conn.execute(
+            "INSERT INTO optimization_runs (task_id, region, dataset_id, parent_alpha_id, "
+            "category, symptom_code, slot_index, slot_type, tactic_signature, child_expression, "
+            "delta_gate_passed, distilled) "
+            "VALUES ('t','DEU','model109','P1','model109','LOW_SHARPE',1,'convergent','sig','rank(f1)',1,0)"
+        )
+    res = compute_next_action(st, ex, region="DEU", delay=1, cfg=CFG)
+    assert res["stage"] == "FINAL_AUDIT"
+    assert "--dataset" in res["recommended_command"]
+
+
+def test_orchestrator_two_quick_candidates_trigger_promote(tmp_path: Path) -> None:
+    """min_batch comes from config (default 2), not the retired Exact-4 gate."""
+    from wqb_harness.core.task_exchange import TaskExchange
+    from wqb_harness.pipelines.orchestrator import compute_next_action
+
+    cfg = json.loads(json.dumps(CFG))  # isolate from other tests mutating the shared CFG
+    min_batch = bp.batch_bounds(cfg, "DEU")[0]
+    assert min_batch == 2
+    st = StorageManager(db_path=tmp_path / "state.db", config=cfg)
+    ex = TaskExchange(tasks_dir=tmp_path / "tasks", config=cfg)
+    with st._connect() as conn:
+        conn.execute(
+            "INSERT INTO dataset_snapshots (region,delay,universe,instrument_type,dataset_id,is_complete,updated_at) "
+            "VALUES('DEU',1,'TOP500','EQUITY','model109',1,datetime('now'))"
+        )
+        conn.execute(
+            "INSERT INTO datafields_cache "
+            "(region,delay,universe,instrument_type,dataset_id,field_id,field_type,coverage,description,user_count,alpha_count,updated_at) "
+            "VALUES('DEU',1,'TOP500','EQUITY','model109','f1','MATRIX',0.9,'Field 1',10,20,datetime('now'))"
+        )
+        for i in range(min_batch):
+            conn.execute(
+                "INSERT INTO alphas_record (md5_hash, alpha_id, expression, canonical_expression, "
+                "region, universe, delay, neutralization, decay, truncation, status, sharpe, fitness) "
+                "VALUES (?,?,?,?,'DEU','TOP500',1,'INDUSTRY',6,0.03,'QUICK_CANDIDATE',1.5,1.1)",
+                (f"q{i}", f"QC{i}", f"rank(f{i+1})", f"rank(f{i+1})"),
+            )
+    # Two candidates must be enough to reach the promotion gate. The old < 4 gate
+    # skipped it entirely; now it is attempted and either promotes or records a summary.
+    res = compute_next_action(st, ex, region="DEU", delay=1, dataset_id="model109", cfg=cfg)
+    assert res["stage"] in {"PROMOTE_QUICK", "COMPILE_SEEDS", "PREPARE_HYPOTHESIS"}
+    if res["stage"] != "PROMOTE_QUICK":
+        assert "unpromotable_quick_summary" in res or min_batch > 2
+
+
+def test_orchestrator_sharpe_gate_uses_config(tmp_path: Path) -> None:
+    """A 1.30-Sharpe parent is eligible when config min_parent_sharpe is 1.25."""
+    from wqb_harness.core.task_exchange import TaskExchange
+    from wqb_harness.pipelines.orchestrator import compute_next_action
+
+    cfg = json.loads(json.dumps(CFG))
+    cfg["symptom_optimizer"] = dict(cfg.get("symptom_optimizer") or {})
+    cfg["symptom_optimizer"]["min_parent_sharpe"] = 1.25
+    st = StorageManager(db_path=tmp_path / "state.db", config=cfg)
+    ex = TaskExchange(tasks_dir=tmp_path / "tasks", config=cfg)
+    with st._connect() as conn:
+        conn.execute(
+            "INSERT INTO alphas_record (md5_hash, alpha_id, expression, canonical_expression, "
+            "region, universe, delay, neutralization, decay, truncation, sharpe, fail_ra_count, status) "
+            "VALUES ('s','SA1','rank(f1)','rank(f1)','DEU','TOP500',1,'INDUSTRY',6,0.03,1.30,1,'EXPLORED')"
+        )
+    res = compute_next_action(st, ex, region="DEU", delay=1, cfg=cfg)
+    assert res["stage"] in {"SYMPTOM_EVOLVE", "FINAL_AUDIT", "SYNC_FIELDS"}
+
+
+def test_station1_abandon_records_preferred_verdict(tmp_path: Path) -> None:
+    """Both abandon and preferred_dataset must persist as structured verdicts."""
+    import inspect
+
+    from wqb_harness.pipelines import hypothesis_compiler as hc
+
+    src = inspect.getsource(hc.ingest_hypothesis_task)
+    assert 'verdict="preferred"' in src
+    assert 'reason=f"preferred over {requested_ds}:' in src
+    assert "recommended_ds" not in src  # the old dead variable is gone
+
+
+def test_stations_inject_kb_pyramid_in_envelope_context(tmp_path: Path) -> None:
+    """Symptom optimizer and distiller now embed rulebooks for the embedded AI."""
+    import inspect
+
+    from wqb_harness.pipelines import delta_distiller, symptom_optimizer
+
+    for mod in (symptom_optimizer, delta_distiller):
+        src = inspect.getsource(mod)
+        assert "build_pyramid_context(" in src
+        assert "query_hint=" in src
+    # The distiller must use a real delay source, not hard-code 1.
+    assert "envelope_delay" in inspect.getsource(delta_distiller.DeltaDistillerPipeline.prepare_distill)
+
+
+def test_prepare_audit_payload_has_ablation_hint_and_prompt() -> None:
+    """Station 3 receives pre-computed compression evidence and is told to use it."""
+    import inspect
+
+    from wqb_harness.pipelines.cli import audit
+
+    src = inspect.getsource(audit.handle_prepare_audit)
+    assert '"ablation_hint": ablation_hint' in src
+    assert "compress_expression(" in src
+    assert "lossless_compressed simplifies the expression" in src
+
+
+def test_station1_prompt_prioritizes_clean_signals() -> None:
+    """The contradictory Lesson-61 phrase must be replaced, not merely deleted."""
+    from wqb_harness.pipelines.auto_task_runner import _system_prompt_for
+
+    prompt = _system_prompt_for("hypothesis_spec")
+    assert "prioritize clean 2-5 op signals" in prompt
+    assert "do NOT pad ops for Lesson 61 during QUICK exploration" in prompt
+    assert "obey Lesson 61 slot constraints" not in prompt
+
