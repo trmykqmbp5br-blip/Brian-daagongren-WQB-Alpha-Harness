@@ -295,6 +295,8 @@ def _build_parser(default_max_sims: int) -> argparse.ArgumentParser:
     p_ks = sub.add_parser("kb-sync", parents=[common], help="Sync wqb_cli or import local corpus into Layer 2 FTS5")
     p_ks.add_argument("--source-dir", default=None, help="Local directory of .sqlite/.json/.md corpus files")
     p_ks.add_argument("--auto-clean", action="store_true", help="Run deterministic HTML/water cleaner after sync")
+    p_ks.add_argument("--force-reclean", action="store_true", help="Reimport all history with reset_cleaned and re-clean every item (0/1/-1), refresh notes")
+    p_ks.add_argument("--rebuild-digest", action="store_true", help="Rebuild kb_drive_export digest volumes after cleaning (default on with --force-reclean)")
 
     p_kac = sub.add_parser("kb-auto-clean", parents=[common], help="Strip HTML/water posts & compile memory notes (0 LLM)")
     p_kac.add_argument("--min-votes", type=int, default=3)
@@ -755,7 +757,18 @@ def main(argv: Sequence[str] | None = None) -> int:
             kb = KBStore(config=cfg, kb_dir=args.kb_dir)
             syncer = KBSyncManager(kb, config=cfg)
             if args.command == "kb-sync":
-                res = syncer.sync(source_dir=args.source_dir, auto_clean=bool(getattr(args, "auto_clean", False)))
+                force = bool(getattr(args, "force_reclean", False))
+                res = syncer.sync(
+                    source_dir=args.source_dir,
+                    auto_clean=bool(getattr(args, "auto_clean", False)),
+                    force_reclean=force,
+                    reset_cleaned=force,
+                )
+                if force and getattr(args, "rebuild_digest", True):
+                    from wqb_harness.core.kb_digest import build_volumes
+                    res["digest_volumes"] = build_volumes(
+                        kb_dir=kb.kb_dir, export_dir=kb.kb_dir.parent.parent / "kb_drive_export"
+                    )
                 print(json.dumps(res, ensure_ascii=False, indent=2))
                 return 0
             if args.command == "kb-auto-clean":

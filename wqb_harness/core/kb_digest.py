@@ -23,8 +23,10 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_KB = PACKAGE_ROOT / "kb"
 DEFAULT_EXPORT = PACKAGE_ROOT.parent / "kb_drive_export"
-MIN_CHARS = 350_000
-MAX_CHARS = 400_000
+# v2: full-length notes raised total corpus to ~25.8M chars. Cap lifted from
+# 400k to 560k so forum volumes stay under the NotebookLM 50-source limit.
+MIN_CHARS = 480_000
+MAX_CHARS = 560_000
 # Leave room for the volume title header so the FINAL file stays <= MAX_CHARS.
 HEADER_RESERVE = 500
 CORE_SUBDIRS = ("decision_trees", "playbooks", "blockers")

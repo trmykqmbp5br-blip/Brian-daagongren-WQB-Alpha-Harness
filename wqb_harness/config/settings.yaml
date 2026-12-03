@@ -318,6 +318,20 @@ knowledge_base:
   optional_embedding_enabled: false    # 默认关闭重型向量依赖，纯 SQLite FTS5 + 权重打分零延迟启动
   rule_usage_side_table: "kb/memory/rule_usage.json"  # P2: 规则/武器使用遥测（喂 KB/分配器）
   rulebook_max_chars: 6000             # kb/rules 分册进入任务包时每册截断长度（0=不截断）
+  # --- KB 清洗/截断修复（v2）-------------------------------------------------
+  forum_note_max_chars: 20000          # 写入 kb/memory/forum_insights/*.md 的单篇正文上限（0=不截断；超限时按标题/段落边界截断）
+  markdown_import_max_chars: 20000     # import_markdown_file 导入时的单篇上限（0=不截断）
+  cleaner_min_votes_without_code: 1    # 无代码/无标签帖子的最低点赞门槛（原为 3）
+  cleaner_min_body_chars: 25           # 过短正文过滤阈值
+  cleaner_long_post_keep_chars: 300    # 清洗去水后正文 >= 300 字符的长帖直接保底保留（免疫 0 票误杀）
+  cleaner_max_dup_line_ratio: 0.55     # Gopher 风格重复行比例上限（超过则视为刷屏/灌水）
+  cleaner_dedup_enabled: true          # 启用归一化正文指纹去重（防搬运帖重复入库）
+  cleaner_exclusion_log: "kb/external/clean_excluded.jsonl"  # DataTrove 风格排除审计日志
+  note_compile_min_votes: 2            # 编译为 forum_insights 笔记的最低点赞门槛（原为 5）
+  note_compile_min_body_chars: 250     # 有症状/概念标签且正文 >= 250 字符即编译为笔记
+  note_compile_long_post_chars: 400    # 纯长文免标签/免点赞直接编译门槛
+  cleaner_max_code_templates: 12       # 单帖最多提取代码模板数（原为 6）
+  cleaner_max_keywords: 20             # 单帖最多提取关键词数（原为 12）
 
 osmosis:                               # A6 Osmosis 点数分配（100,000 点按贡献分配）
   total_points: 100000                 # 每期可分配总点数

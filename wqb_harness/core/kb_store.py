@@ -951,6 +951,12 @@ class KBStore:
             l2_cleaned = int(
                 conn.execute("SELECT COUNT(*) FROM community_items WHERE is_cleaned = 1").fetchone()[0]
             )
+            l2_excluded = int(
+                conn.execute("SELECT COUNT(*) FROM community_items WHERE is_cleaned = -1").fetchone()[0]
+            )
+            l2_uncleaned = int(
+                conn.execute("SELECT COUNT(*) FROM community_items WHERE is_cleaned = 0").fetchone()[0]
+            )
 
         dt_prescriptions = 0
         dt_file = self.decision_trees_dir / "SYMPTOM_PRESCRIPTIONS.md"
@@ -964,6 +970,8 @@ class KBStore:
             "layer1_blockers": l1_blockers,
             "layer2_items": l2_total,
             "layer2_cleaned": l2_cleaned,
+            "excluded_items": l2_excluded,
+            "uncleaned_items": l2_uncleaned,
         }
 
     def build_pyramid_context(
