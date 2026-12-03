@@ -438,14 +438,25 @@ def promote_quick_candidates(
                 }
             )
 
-    by_sig: dict[str, list[dict[str, Any]]] = {}
+    # Lesson 61 is decided per EXPRESSION, not per batch, and wave_executor validates
+    # every expression at FULL with enforce_lesson61="hard". If a PPA candidate and a
+    # PURE_ATOM candidate land in the same batch, one of them always fails and the
+    # whole batch is dropped. So the route label is part of the grouping key.
     for item in kept:
-        by_sig.setdefault(settings_signature(item["settings"]), []).append(item)
+        item["slot_type"] = _slot_type_for(
+            str(item["expression"]), int(item["settings"].delay),
+        )
+
+    by_sig: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for item in kept:
+        by_sig.setdefault(
+            (settings_signature(item["settings"]), str(item["slot_type"])), []
+        ).append(item)
 
     batches: list[dict[str, Any]] = []
     pass1_leftovers: list[dict[str, Any]] = []
     rule_base = "promote_quick_ppa" if allow_ppa else "promote_quick_ra"
-    for _ssig, items in by_sig.items():
+    for _group_key, items in by_sig.items():
         batch_size = resolve_batch_size(full_cfg, items[0]["settings"].region)
         groups, remainder = chunk_expressions(
             list(range(len(items))), batch_size, min_size=min_batch_size
@@ -460,7 +471,7 @@ def promote_quick_candidates(
                     chunk[0]["settings"],
                     chunk[0]["dataset_id"],
                     rule=rule_base,
-                    slot_type=_slot_type_for(chunk[0]["expression"], int(chunk[0]["settings"].delay)),
+                    slot_type=str(chunk[0]["slot_type"]),
                     source_alpha_ids=[c["alpha_id"] for c in chunk if c.get("alpha_id")],
                     parent_alpha_ids_per_item=[[c["alpha_id"]] if c.get("alpha_id") else [] for c in chunk],
                 )
@@ -472,10 +483,13 @@ def promote_quick_candidates(
     coalesced_batches = 0
     final_leftovers: list[dict[str, Any]] = []
     if coalesce and len(pass1_leftovers) >= min_batch_size and len(batches) < int(max_batches):
-        by_hard: dict[tuple[str, int, str, str, str], list[dict[str, Any]]] = {}
+        # slot_type belongs in the coalescing key for exactly the same reason as above:
+        # soft-setting coalescing must never merge a PPA route with a non-PPA route.
+        by_hard: dict[tuple[str, int, str, str, str, str], list[dict[str, Any]]] = {}
         for item in pass1_leftovers:
             s = item["settings"]
-            hkey = (s.region, int(s.delay), s.universe, s.neutralization, s.max_trade)
+            hkey = (s.region, int(s.delay), s.universe, s.neutralization, s.max_trade,
+                    str(item["slot_type"]))
             by_hard.setdefault(hkey, []).append(item)
 
         for _hkey, group in by_hard.items():
@@ -512,7 +526,7 @@ def promote_quick_candidates(
                         aligned_s,
                         chunk[0]["dataset_id"],
                         rule="promote_quick_ppa" if allow_ppa else "promote_quick_coalesced",
-                        slot_type=_slot_type_for(chunk[0]["expression"], int(aligned_s.delay)),
+                        slot_type=str(chunk[0]["slot_type"]),
                         source_alpha_ids=[c["alpha_id"] for c in chunk if c.get("alpha_id")],
                         parent_alpha_ids_per_item=[[c["alpha_id"]] if c.get("alpha_id") else [] for c in chunk],
                     )

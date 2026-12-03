@@ -107,7 +107,6 @@ def compute_next_action(
             "region": reg_u,
             "delay": dly,
             "dataset_id": dataset_id,
-            "blocked_by_pending_tasks": False,
         }
 
     # 3. Resolve target (region, delay, universe, dataset)

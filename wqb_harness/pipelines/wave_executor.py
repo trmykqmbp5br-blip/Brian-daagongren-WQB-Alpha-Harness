@@ -421,6 +421,12 @@ def run_wave_batches(
                 # FAIL CLOSED. The old code let the batch run anyway after burning the
                 # full timeout, which silently turned a leaked slot into a permanent
                 # 300s tax on every batch while still looking successful.
+                #
+                # The quota was ALREADY reserved above (try_reserve), so bailing out here
+                # must return it. Without this, every slot timeout permanently leaks
+                # `sims_reserved` in the ledger and the daily budget silently shrinks.
+                if use_quota:
+                    quota.release(batch_n)
                 slot_timeouts += 1
                 msg = (
                     f"batch #{idx}: no global sim slot within {slot_timeout_s:.0f}s "

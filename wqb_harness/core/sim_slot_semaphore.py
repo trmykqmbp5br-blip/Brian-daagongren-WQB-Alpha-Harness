@@ -135,10 +135,14 @@ class SimSlotSemaphore:
             pass
 
     def _read_owner(self, path: Path) -> tuple[int, float]:
-        """Return (pid, timestamp). Tolerates the legacy bare-PID file format."""
+        """Return (pid, freshness_ts). Tolerates the legacy bare-PID file format.
+
+        Freshness is ``max(json ts, mtime)`` because the heartbeat now only touches the
+        mtime (os.utime) and never rewrites the JSON body. Reading just the JSON ts would
+        make a perfectly live slot look stale.
+        """
         try:
-            stat = path.stat()
-            mtime = float(stat.st_mtime)
+            mtime = float(path.stat().st_mtime)
         except OSError:
             return 0, 0.0
         try:
@@ -148,7 +152,7 @@ class SimSlotSemaphore:
         try:
             data = json.loads(raw)
             if isinstance(data, dict):
-                return int(data.get("pid") or 0), float(data.get("ts") or mtime)
+                return int(data.get("pid") or 0), max(float(data.get("ts") or 0.0), mtime)
         except (ValueError, TypeError):
             pass
         try:
@@ -211,24 +215,33 @@ class SimSlotSemaphore:
 
         def _beat() -> None:
             while not stop.wait(self.heartbeat_s):
+                # Refresh only the MTIME. `write_text` would open(path, "w"), and if the
+                # main thread had just released the slot, that would RECREATE the token -
+                # or worse, clobber a slot another worker had already claimed with
+                # O_EXCL. os.utime on a deleted path raises FileNotFoundError and the
+                # thread exits, which is exactly the behaviour we want.
                 try:
-                    token.write_text(
-                        json.dumps({"pid": os.getpid(), "ts": time.time()}),
-                        encoding="utf-8",
-                    )
+                    os.utime(token, None)
                 except OSError:
                     return
 
         thread = threading.Thread(target=_beat, name="sim-slot-heartbeat", daemon=True)
         with self._hb_lock:
-            self._hb[token] = stop
+            self._hb[token] = (stop, thread)
         thread.start()
 
     def _stop_heartbeat(self, token: Path) -> None:
         with self._hb_lock:
-            stop = self._hb.pop(token, None)
-        if stop is not None:
-            stop.set()
+            entry = self._hb.pop(token, None)
+        if entry is None:
+            return
+        stop, thread = entry
+        stop.set()
+        # Join BEFORE release() unlinks, so no beat can race the deletion.
+        try:
+            thread.join(timeout=1.0)
+        except RuntimeError:  # pragma: no cover - joining self is not possible
+            pass
 
     # -- acquisition --------------------------------------------------------
     def _try_take(self, index: int) -> Path | None:

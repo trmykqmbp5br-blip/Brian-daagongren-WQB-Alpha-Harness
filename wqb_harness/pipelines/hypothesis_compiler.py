@@ -922,6 +922,10 @@ def ingest_hypothesis_task(
     verdict_reason = parsed.dataset_verdict_reason or ""
 
     if parsed.dataset_verdict == "abandon":
+        # Record it, then COMPLETE the envelope with an empty wave. Raising here left the
+        # pending envelope un-ingested, so the next `next-action` returned
+        # WAITING_FOR_AI on the same file forever: the run deadlocked on a decision that
+        # was, by design, a valid outcome. An abandoned dataset is not an error.
         storage.record_dataset_verdict(
             region=reg_u,
             delay=int(ctx["delay"]),
@@ -930,26 +934,49 @@ def ingest_hypothesis_task(
             reason=verdict_reason or "AI verdict: abandon",
             source="station1_ai",
         )
-        raise TaskResultValidationError(
-            "AI abandoned dataset " + repr(requested_ds) + ": "
-            + (verdict_reason or "no reason given")
-            + ". The conductor will pick a different dataset; no wave was compiled."
+        exchange.archive_task_pair(t_path, r_path)
+        logger.warning(
+            "[ingest-hypothesis] AI abandoned dataset %s: %s",
+            requested_ds, verdict_reason or "no reason given",
         )
+        return {
+            "abandoned": True,
+            "dataset_id": requested_ds,
+            "region": reg_u,
+            "delay": int(ctx["delay"]),
+            "reason": verdict_reason or "AI verdict: abandon",
+            "batches": [],
+            "total_sims": 0,
+            "summary": {
+                "dataset_id": requested_ds,
+                "abandoned": True,
+                "reason": verdict_reason or "AI verdict: abandon",
+                "total_batches": 0,
+                "total_sims": 0,
+                "total_remainder": 0,
+            },
+        }
 
-    effective_ds = requested_ds
+    # A preferred_dataset CANNOT be honoured inside this envelope: the payload fields,
+    # category and probe profile all belong to the dataset the task was issued for, so
+    # silently swapping the target would compile a spec against the wrong field list.
+    # The preference is recorded as ADVICE for the next round instead of being pretended.
+    recommended_ds = None
     if parsed.preferred_dataset:
         want = str(parsed.preferred_dataset).strip()
         if want and want != requested_ds:
             if known and want not in known:
                 logger.warning(
                     "[ingest-hypothesis] AI preferred %s but it has no measured yield; "
-                    "keeping %s", want, requested_ds,
+                    "ignoring", want,
                 )
             else:
+                recommended_ds = want
                 logger.info(
-                    "[ingest-hypothesis] AI switched dataset %s -> %s", requested_ds, want,
+                    "[ingest-hypothesis] AI recommends dataset %s next round (this wave "
+                    "still compiles for %s)", want, requested_ds,
                 )
-                effective_ds = want
+                verdict_reason = (verdict_reason + f" | recommended_dataset={want}").strip(" |")
     storage.record_dataset_verdict(
         region=reg_u,
         delay=int(ctx["delay"]),
