@@ -22,12 +22,18 @@ simulation:
   default_batch_size: 10               # 非 GLB 单区默认 10 条/批
   max_batch_size: 10                   # 非 GLB 单区上限
   glb_max_batch_size: 5                # GLB 单独覆写：1 个任务占 2 个并发槽，禁止 10 条打满
-  default_mode: "QUICK"                # 默认使用 QUICK 模式（不限日额度）；可通过 --sim-mode QUICK|FULL 切换
+  default_mode: "QUICK"                # 默认 QUICK 快速预筛（门槛宽松、check 用 warn、可就地升级 FULL）；QUICK 仍消耗仿真额度，可通过 --sim-mode QUICK|FULL 切换
   poll_max_wait_seconds: 1800          # T02 长轮询总超时（秒）；超过抛 WQBPollTimeoutError
   cancel_on_timeout: true              # Forum Post 45324233283863: 超时主动 DELETE 释放并发槽位
+  result_fetch_workers: 4              # 每批内并行拉取子结果(child/PnL/yearly)的线程数；1=退回串行
   # 实测（2026-12-03, DEU/D1, QUICK, 10条/批）：并发 1→7.1、2→8.2、3→6.1、4→5.8 sims/min。
   # 峰值在 2；>=3 时平台把超出批次放进账号级队列串行消化，单批等效耗时由 73s 涨到 98~104s。
   # 批大小上限 10、批次串行，所以单账号吞吐上限约 10/73s = 8.2 sims/min，加并发只会更慢。
+  # 注意：以上是早期短窗实测；2026-12-03 07:18-07:48 UTC 的 69 条 QUICK 实测单批墙钟
+  # 达 175~589s（3/5 条小批也要 271~589s），吞吐降到 ~3.0 sims/min。
+  # 根因是本地串行轮询：每批 10 个子结果逐个 poll(child→PnL→yearly)，
+  # http_client._POLL_RAMP 退避到 60s 后封顶，任一慢子任务拖累整批；不是单纯平台限流。
+  # 避免把批拆小（小批固定轮询开销最不划算）。
   max_concurrent_batches: 2            # 实测最优；不要调高（KB 45324233283863「同时开再多并发也没用—限流按账号算」）
   default_language: "FASTEXPR"
   default_pasteurization: "ON"
@@ -36,7 +42,7 @@ simulation:
   default_decay_grid: [0, 6, 12, 21, 63]
   default_truncation_grid: [0.05, 0.08, 0.15]
 
-quick_mode:                            # Quick Mode（无限额度初筛 -> promote-quick -> Full 正式验证）
+quick_mode:                            # Quick Mode（低门槛预筛 -> promote-quick -> FULL 正式验证；同样占仿真额度，零配额只存在于 Labs 本地回测）
   candidate_min_sharpe: 1.25           # QUICK_CANDIDATE 标记门槛（宽松，兼容后续 RA 或 PPA 晋级）
   candidate_min_fitness: 0.70
   candidate_d0_min_sharpe: 1.65        # D0 QUICK_CANDIDATE 门槛

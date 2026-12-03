@@ -15,8 +15,10 @@ import logging
 import os
 import re
 import sys
+import threading
 import time
 import warnings
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -914,83 +916,80 @@ class WQBAdapter:
             raw = str(ref)
             return raw if raw.startswith("http") else f"{BRAIN_API_URL}/simulations/{raw}"
 
-        results: list[SimResult] = []
-        # BUG-08: children already drained by this loop; every OTHER child still holds a
-        # server-side concurrency slot, so a timeout must cancel the whole batch.
+        # Pull child results concurrently: the old serial loop made one slow child
+        # (and its PnL/yearly poll, each capped at 60s) stall the whole batch. Workers
+        # only do GETs; storage writes and the cancel-sweep stay in the parent thread.
+        max_wait = float(self.cfg.get("simulation", {}).get("poll_max_wait_seconds", 1800))
+        workers = max(1, int(self.cfg.get("simulation", {}).get("result_fetch_workers", 4)))
+        # BUG-08: children positively drained must not be cancelled by the timeout sweep.
         completed_children: set[str] = set()
-        for expr, child_ref in zip(expressions, children):
-            child_url = _child_url(child_ref)
-            max_wait = float(self.cfg.get("simulation", {}).get("poll_max_wait_seconds", 1800))
-            try:
-                child_resp = self.http.poll(
-                    child_url,
-                    max_wait_s=max_wait,
-                    done=lambda r: ("alpha" in (r.json() or {})) or (r.json() or {}).get("status") in {"ERROR", "FAIL"},
-                )
-            except WQBPollTimeoutError as exc:
-                if cancel_on_timeout:
-                    # Cancel the current child first, then EVERY remaining sibling so no
-                    # orphaned child keeps occupying a concurrent-simulation slot.
-                    cancel_targets = [child_url]
-                    for sibling in children:
-                        sibling_url = _child_url(sibling)
-                        if sibling_url in completed_children or sibling_url in cancel_targets:
-                            continue
-                        cancel_targets.append(sibling_url)
-                    for target in cancel_targets:
-                        try:
-                            api_cancel_simulation(self.http, target)
-                        except Exception as cancel_exc:  # never let one failure abort the sweep
-                            logger.warning(
-                                "[WQBAdapter] cancel failed for %s during timeout sweep: %s",
-                                target,
-                                cancel_exc,
-                            )
-                    if location:
-                        try:
-                            api_cancel_simulation(self.http, location)
-                        except Exception as cancel_exc:
-                            logger.warning(
-                                "[WQBAdapter] cancel failed for parent %s during timeout sweep: %s",
-                                location,
-                                cancel_exc,
-                            )
-                if self.storage is not None:
-                    self.storage.update_inflight_batch(
-                        batch_hash,
-                        status="CANCELLED_TIMEOUT",
-                        error_message=str(exc),
-                    )
-                raise
-            completed_children.add(child_url)
-            child_data = child_resp.json() or {}
+        _done_lock = threading.Lock()
+        child_urls = [_child_url(ref) for ref in children]
 
+        def _fetch_one(expr: str, child_url: str) -> SimResult:
+            child_resp = self.http.poll(
+                child_url,
+                max_wait_s=max_wait,
+                done=lambda r: ("alpha" in (r.json() or {})) or (r.json() or {}).get("status") in {"ERROR", "FAIL"},
+            )
+            with _done_lock:
+                completed_children.add(child_url)
+            child_data = child_resp.json() or {}
             alpha_id = child_data.get("alpha")
             if not alpha_id:
                 err_msg = child_data.get("message") or child_data.get("status") or "Simulation produced no alpha ID"
-                results.append(
-                    SimResult(
-                        alpha_id=None,
-                        expression=expr,
-                        settings=shared_settings,
-                        raw_error=str(err_msg),
-                    )
+                return SimResult(
+                    alpha_id=None, expression=expr, settings=shared_settings, raw_error=str(err_msg),
                 )
-                continue
-
             detail = api_get_simulation_result(self.http, alpha_id)
-
             pnl = self.get_alpha_pnl(alpha_id) if fetch_pnl else None
             yearly = self.get_alpha_yearly_stats(alpha_id) if fetch_yearly_stats else None
-            results.append(
-                _parse_alpha_detail_to_sim_result(
-                    detail,
-                    expr,
-                    shared_settings,
-                    pnl_series=pnl,
-                    yearly_stats=yearly,
-                )
+            return _parse_alpha_detail_to_sim_result(
+                detail, expr, shared_settings, pnl_series=pnl, yearly_stats=yearly,
             )
+
+        results: list[SimResult] = []
+        # Warm the shared session BEFORE workers start: _get_session() is not locked and
+        # concurrent first-use could trigger duplicate logins.
+        self._ensure_session()
+        try:
+            with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="wqb-child-fetch") as pool:
+                # executor.map yields in submission order -> result ordering is preserved.
+                for result in pool.map(_fetch_one, expressions, child_urls):
+                    results.append(result)
+        except WQBPollTimeoutError as exc:
+            if cancel_on_timeout:
+                # Cancel EVERY child not positively drained + the parent so no orphaned
+                # child keeps occupying a server-side concurrency slot (BUG-08). A child
+                # whose fetch never started is not in completed_children -> cancelled.
+                cancel_targets = [
+                    u for u in child_urls if u not in completed_children
+                ]
+                for target in cancel_targets:
+                    try:
+                        api_cancel_simulation(self.http, target)
+                    except Exception as cancel_exc:  # never let one failure abort the sweep
+                        logger.warning(
+                            "[WQBAdapter] cancel failed for %s during timeout sweep: %s",
+                            target,
+                            cancel_exc,
+                        )
+                if location:
+                    try:
+                        api_cancel_simulation(self.http, location)
+                    except Exception as cancel_exc:
+                        logger.warning(
+                            "[WQBAdapter] cancel failed for parent %s during timeout sweep: %s",
+                            location,
+                            cancel_exc,
+                        )
+            if self.storage is not None:
+                self.storage.update_inflight_batch(
+                    batch_hash,
+                    status="CANCELLED_TIMEOUT",
+                    error_message=str(exc),
+                )
+            raise
         if self.storage is not None:
             self.storage.update_inflight_batch(batch_hash, status="COMPLETED", children=children)
         return results
