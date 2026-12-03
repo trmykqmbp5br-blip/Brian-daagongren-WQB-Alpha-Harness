@@ -1025,10 +1025,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0
 
         if args.command == "dataset-triage":
-            from wqb_harness.pipelines.dataset_triage import format_triage_md, triage_datasets
+            from wqb_harness.pipelines.dataset_triage import dataset_report, format_report_md
 
-            tri_cfg = cfg.get("dataset_triage") or {}
-            res = triage_datasets(
+            tri_cfg = cfg.get("dataset_report") or {}
+            res = dataset_report(
                 StorageManager(db_path=_resolve_db_path(args), config=cfg),
                 region=args.region,
                 delay=int(args.delay),
@@ -1041,11 +1041,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             if getattr(args, "write_report", None):
                 target = Path(args.write_report)
                 target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_text(format_triage_md(res), encoding="utf-8")
+                target.write_text(format_report_md(res), encoding="utf-8")
             if bool(getattr(args, "json", False)):
                 print(json.dumps(res, ensure_ascii=False, indent=2))
             else:
-                print(format_triage_md(res))
+                print(format_report_md(res))
             return 0
 
         if args.command == "sem-doctor":

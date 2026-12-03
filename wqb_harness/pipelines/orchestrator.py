@@ -125,42 +125,15 @@ def compute_next_action(
     if not ds_sel:
         ds_sel = "fundamental6" if reg_u == "USA" else "model109"
 
-    # KB 44461992405015: stop pouring simulation budget into datasets that never pay
-    # off. Without this the conductor happily hands out the same dead dataset every
-    # round (the 2026-12-03 audit found 73% of QUICK sims spent on datasets with a
-    # 0.0% hit rate). An explicitly requested --dataset is always honoured; only the
-    # automatic choice is redirected.
-    exhausted_ds = set()
-    if dataset_id is None:
-        try:
-            from wqb_harness.pipelines.dataset_triage import exhausted_dataset_ids
-
-            exhausted_ds = exhausted_dataset_ids(storage, region=reg_u, delay=dly, cfg=full_cfg)
-            # The Station-1 AI may have ABANDONED a dataset outright (KB: the AI owns the
-            # direction call). Honour it alongside the statistical triage so the AI is not
-            # asked the same question every round and then ignored.
-            try:
-                for _ds, _v in storage.latest_dataset_verdicts(region=reg_u, delay=dly).items():
-                    if _v.get("verdict") == "abandon":
-                        exhausted_ds.add(_ds)
-            except Exception:
-                pass
-            if ds_sel in exhausted_ds:
-                fresh = [
-                    str(c).split("/")[3]
-                    for c in (full_cfg.get("radar", {}).get("candidate_targets", []) or [])
-                    if str(c).upper().startswith(f"{reg_u}/{dly}/")
-                    and len(str(c).split("/")) >= 4
-                    and str(c).split("/")[3] not in exhausted_ds
-                ]
-                if fresh:
-                    logger.info(
-                        "[orchestrator] %s is exhausted (no hits in its history); "
-                        "switching the suggested target to %s", ds_sel, fresh[0],
-                    )
-                    ds_sel = fresh[0]
-        except Exception as exc:  # triage must never block the conductor
-            logger.debug("[orchestrator] dataset triage skipped: %s", exc)
+    # NOTE: this used to skip datasets flagged "exhausted" by a statistical test and by
+    # the Station-1 AI verdict. That auto-skip was removed: the corpus only spans 4 days
+    # and each dataset was explored for 1-2 of them, so "0 hits" was mostly "not shipped
+    # yet" rather than "dead". Automatic selection is owned by Allocator (Beta-Bernoulli
+    # over portfolio_score); see pipelines/dataset_triage.py for the yield REPORT only.
+    #
+    # The AI can still abandon a dataset, but that is a considered judgement recorded on
+    # the spec (dataset_verdict) and surfaced in handoff - it does not silently rewrite
+    # the target behind the operator's back.
 
     # P1-3: "ready for ranking" means PC below the configured ceiling AND still fresh,
     # matching what rank_payout/submit-alpha will actually accept.

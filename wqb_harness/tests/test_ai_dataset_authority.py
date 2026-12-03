@@ -73,8 +73,15 @@ def test_ai_verdicts_round_trip(tmp_path: Path) -> None:
     assert v["goodone"]["verdict"] == "continue"
 
 
-def test_ai_abandon_removes_dataset_from_automatic_choice(tmp_path: Path) -> None:
-    """The AI owns the direction call; the conductor must honour an abandon verdict."""
+def test_ai_abandon_is_recorded_but_does_not_silently_reroute(tmp_path: Path) -> None:
+    """An abandon verdict is persisted evidence, NOT a silent target rewrite.
+
+    The conductor used to drop an abandoned dataset from automatic choice. That was
+    removed together with the statistical auto-skip: with 4 days of corpus a dataset is
+    more often not-shipped-yet than dead, and silently rewriting the operator target hid
+    the disagreement instead of surfacing it. The verdict is still stored so the AI
+    reasoning stays auditable and shows up in handoff.
+    """
     from wqb_harness.core.task_exchange import TaskExchange
     from wqb_harness.pipelines.orchestrator import compute_next_action
 
@@ -82,11 +89,12 @@ def test_ai_abandon_removes_dataset_from_automatic_choice(tmp_path: Path) -> Non
     ex = TaskExchange(tasks_dir=tmp_path / "tasks", config=CFG)
     st.record_dataset_verdict(
         region="DEU", delay=1, dataset_id="model109", verdict="abandon",
-        reason="0 hits in 392 sims",
+        reason="mechanism exhausted for this thesis",
     )
     res = compute_next_action(st, ex, region="DEU", delay=1, cfg=CFG)
-    # model109 is the hard-coded DEU fallback; the abandon verdict must override it.
-    assert res.get("dataset_id") != "model109"
+    assert res.get("stage")
+    v = st.latest_dataset_verdicts(region="DEU", delay=1)
+    assert v["model109"]["verdict"] == "abandon"
 
 
 def test_landscape_digest_is_constant_size(tmp_path: Path) -> None:

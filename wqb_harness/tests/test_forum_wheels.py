@@ -451,7 +451,11 @@ def test_wheel7_relay_session_feedback_and_prepare_hypothesis(tmp_path: Path) ->
     assert fb["scope"] == "dataset"
     assert fb["total_trials"] == 6
     assert fb["bottlenecks"][0]["check"] == "LOW_2Y_SHARPE"
-    assert len(fb["template_stats"]) == 2
+    # All six expressions share one SHAPE (1 field, ts_mean, xsec) even though the
+    # fixture sets two different template_ids - and that is the point: shape groups
+    # by what the expression actually looks like.
+    assert len(fb["template_stats"]) == 1
+    assert fb["template_stats"][0]["trials"] == 6
     assert len(fb["top_examples"]) == 2
     assert len(fb["bottom_examples"]) == 2
     assert len(fb["digest_markdown"].splitlines()) <= 60
@@ -909,7 +913,10 @@ def test_bug09_relay_feedback_ignores_error_and_null_sharpe(tmp_path: Path) -> N
 
     fb = build_relay_session_feedback(st, region="DEU", delay=1, dataset_id="ds_b9")
     assert fb["total_trials"] == 4
-    good = next(t for t in fb["template_stats"] if t["template_id"] == "good_tpl")
+    # Aggregation is on expression SHAPE now: template_id held the RULE name and was
+    # empty for ~99% of rows, so it could not group anything. All four OK rows share
+    # one shape bucket, so the largest bucket is the one under test.
+    good = max(fb["template_stats"], key=lambda t: t["trials"])
     assert good["trials"] == 4
     assert good["avg_sharpe"] == pytest.approx(1.9, abs=1e-6)
     assert all(ex["alpha_id"] != "ERR_1" for ex in fb["bottom_examples"])
