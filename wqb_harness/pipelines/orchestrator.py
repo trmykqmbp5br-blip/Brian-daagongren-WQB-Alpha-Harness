@@ -271,6 +271,32 @@ def compute_next_action(
             ).fetchone()[0]
             or 0
         )
+        quick_neg_cnt = int(
+            conn.execute(
+                """
+                SELECT COUNT(*) FROM alphas_record
+                WHERE region = ? AND delay = ? AND alpha_id IS NOT NULL
+                  AND status IN ('QUICK_SIMULATED', 'QUICK_CANDIDATE')
+                  AND sharpe <= -1.20 AND COALESCE(fitness, 0) <= -0.50
+                  AND expression NOT LIKE 'reverse(%'
+                """,
+                (reg_u, dly),
+            ).fetchone()[0]
+            or 0
+        )
+        quick_pos_cnt = int(
+            conn.execute(
+                """
+                SELECT COUNT(*) FROM alphas_record
+                WHERE region = ? AND delay = ? AND alpha_id IS NOT NULL
+                  AND status IN ('QUICK_SIMULATED', 'QUICK_CANDIDATE')
+                  AND sharpe >= 0.90 AND sharpe < 1.25
+                  AND LENGTH(expression) <= 140
+                """,
+                (reg_u, dly),
+            ).fetchone()[0]
+            or 0
+        )
 
     # 6. QUICK_CANDIDATE >= min_batch -> promote-quick (only emit when promotable batches > 0)
     if quick_by_delay:
@@ -298,6 +324,38 @@ def compute_next_action(
                     **base_extra,
                 }
             base_extra["unpromotable_quick_summary"] = promote_preview.get("summary")
+
+    # 6.5 QUICK_AMPLIFY: zero-LLM, zero-quota Rule A/B amplification for 0.90~1.24 live seeds
+    if quick_neg_cnt >= 1 or quick_pos_cnt >= 2:
+        from wqb_harness.pipelines.auto_evolve_payout import evolve
+
+        amp_preview = evolve(
+            storage,
+            region=reg_u,
+            delay=dly,
+            max_batches=4,
+            enable_rules=("A", "B"),
+            cfg=full_cfg,
+            sim_mode="QUICK",
+        )
+        if len(amp_preview.get("batches") or []) >= 1:
+            return {
+                "stage": "QUICK_AMPLIFY",
+                "blocked_by_pending_tasks": False,
+                "quick_neg_count": quick_neg_cnt,
+                "quick_pos_count": quick_pos_cnt,
+                "amplifiable_batches": len(amp_preview["batches"]),
+                "reason": (
+                    "QUICK live seeds found; amplify with zero-LLM, zero-quota "
+                    "Rule A (reverse) + Rule B (orthogonal pair -> 4+ fields) before FULL"
+                ),
+                "recommended_command": (
+                    f"python -m wqb_harness.pipelines.harness_cli evolve-payout "
+                    f"--region {reg_u} --rules A,B --sim-mode QUICK "
+                    f"--out workspace/waves/quick_amplify_{reg_u}_D{dly}.json"
+                ),
+                **base_extra,
+            }
 
     # 7. Stuck high-potential parents -> Station 2 prepare-evolve
     if stuck_cnt > 0:

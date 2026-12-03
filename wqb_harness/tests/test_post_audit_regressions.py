@@ -468,4 +468,92 @@ def test_enhancer_imports_still_intact() -> None:
 
     assert SimBudgetTracker is not None and TieredEnhancerPipeline is not None
 
+# ---------------------------------------------------------------------------
+# QUICK_AMPLIFY + handoff low-signal false-positive patch
+# ---------------------------------------------------------------------------
+
+def _pnl_for_amplify(days: int = 40, seed: int = 7) -> dict[str, float]:
+    import math
+    from datetime import date, timedelta
+
+    out: dict[str, float] = {}
+    cum = 0.0
+    start = date(2025, 1, 1)
+    for i in range(days):
+        # Deterministic pseudo-random walk: different seeds give |corr| < 0.50.
+        cum += (((i * (seed + 3)) % 11) - 5) * 0.07
+        out[(start + timedelta(days=i)).isoformat()] = cum
+    return out
+
+
+def test_orchestrator_emits_quick_amplify_on_live_seeds(tmp_path: Path) -> None:
+    """Three QUICK live seeds must trigger zero-quota Rule A/B amplification.
+
+    Rule B pairs seeds within a dataset; 3 seeds make 3 pair candidates, which
+    clears the min_batch window. 2 seeds make only 1 candidate and cannot form a
+    legal batch - the patch brief's "2 seeds" fixture was too small.
+    """
+    from wqb_harness.core.task_exchange import TaskExchange
+    from wqb_harness.pipelines.orchestrator import compute_next_action
+
+    cfg = json.loads(json.dumps(CFG))
+    st = StorageManager(db_path=tmp_path / "state.db", config=cfg)
+    ex = TaskExchange(tasks_dir=tmp_path / "tasks", config=cfg)
+    settings = SimSettings(
+        region="DEU", universe="TOP500", delay=1,
+        neutralization="INDUSTRY", decay=6, truncation=0.03,
+        simulation_mode="QUICK",
+    )
+    with st._connect() as conn:
+        conn.execute(
+            "INSERT INTO dataset_snapshots (region,delay,universe,instrument_type,dataset_id,is_complete,updated_at) "
+            "VALUES('DEU',1,'TOP500','EQUITY','model109',1,datetime('now'))"
+        )
+        for fid in ("f1", "f2", "f3", "f4"):
+            conn.execute(
+                "INSERT INTO datafields_cache "
+                "(region,delay,universe,instrument_type,dataset_id,field_id,field_type,coverage,description,user_count,alpha_count,updated_at) "
+                "VALUES('DEU',1,'TOP500','EQUITY','model109',?,'MATRIX',0.9,'field',10,20,datetime('now'))",
+                (fid,),
+            )
+    for i, expr in enumerate(("rank(f1)", "rank(f2)", "rank(f4)")):
+        st.record_sim_result(
+            SimResult(
+                alpha_id=f"LIVE{i}", expression=expr, settings=settings,
+                sharpe=1.05, fitness=0.95, margin_bps=12.0,
+                checks=[{"name": "LOW_SHARPE", "result": "PASS"}],
+                pnl_series=_pnl_for_amplify(seed=3 + i),
+            ),
+            dataset_id="model109", status="QUICK_SIMULATED",
+        )
+    res = compute_next_action(st, ex, region="DEU", delay=1, dataset_id="model109", cfg=cfg)
+    assert res["stage"] == "QUICK_AMPLIFY"
+    assert "evolve-payout" in res["recommended_command"]
+    assert "--rules A,B --sim-mode QUICK" in res["recommended_command"]
+
+
+def test_handoff_low_signal_excludes_productive_dataset_with_quick_candidates(tmp_path: Path) -> None:
+    """Promoted QUICK_CANDIDATEs must count as signal, not be reported as low."""
+    from wqb_harness.pipelines.handoff import build_handoff_summary
+
+    st = StorageManager(db_path=tmp_path / "state.db", config=CFG)
+    with st._connect() as conn:
+        for i in range(20):
+            conn.execute(
+                "INSERT INTO alphas_record (md5_hash, alpha_id, expression, canonical_expression, "
+                "region, universe, delay, neutralization, decay, truncation, sharpe, status, dataset_id, created_at) "
+                "VALUES (?,?,?,?,'DEU','TOP500',1,'INDUSTRY',6,0.03,0.30,'QUICK_SIMULATED','model109',datetime('now'))",
+                (f"lo{i}", f"LO{i}", "rank(f1)", "rank(f1)"),
+            )
+        for i in range(3):
+            conn.execute(
+                "INSERT INTO alphas_record (md5_hash, alpha_id, expression, canonical_expression, "
+                "region, universe, delay, neutralization, decay, truncation, sharpe, status, dataset_id, created_at) "
+                "VALUES (?,?,?,?,'DEU','TOP500',1,'INDUSTRY',6,0.03,1.80,'QUICK_CANDIDATE','model109',datetime('now'))",
+                (f"hi{i}", f"HI{i}", "rank(f2)", "rank(f2)"),
+            )
+    summary = build_handoff_summary(st, region="DEU", delay=1, cfg=CFG)
+    assert not any(d["dataset_id"] == "model109" for d in summary["low_signal_datasets"])
+
+
 

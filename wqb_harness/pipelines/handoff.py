@@ -212,7 +212,7 @@ def build_handoff_summary(
     # sims/zero_sharpe_ratio/max_abs_sharpe are computed by SQL, not stored.
     low_signal_datasets: list[dict[str, Any]] = []
     try:
-        cutoff = (datetime.now(timezone.utc) - timedelta(days=7)).isoformat()
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=7)).strftime("%Y-%m-%d %H:%M:%S")
         with storage._connect() as conn:
             rows = conn.execute(
                 """
@@ -221,7 +221,8 @@ def build_handoff_summary(
                        SUM(CASE WHEN ABS(COALESCE(sharpe, 0)) < 1e-9 THEN 1 ELSE 0 END) * 1.0 / COUNT(*) AS zero_ratio,
                        MAX(ABS(COALESCE(sharpe, 0))) AS max_abs_sharpe
                 FROM alphas_record
-                WHERE region = ? AND delay = ? AND status = 'QUICK_SIMULATED'
+                WHERE region = ? AND delay = ?
+                  AND status IN ('QUICK_SIMULATED', 'QUICK_CANDIDATE', 'QUICK_PROMOTED')
                   AND created_at >= ?
                 GROUP BY dataset_id
                 HAVING COUNT(*) >= 20
