@@ -109,11 +109,14 @@ def rule_a_reverse(
     weapons_cfg: dict[str, Any] | None = None,
     sim_mode: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Rule A: Flip strong negative signals (sharpe <= -1.20 AND fitness <= -0.50) via reverse(expr)."""
+    """Rule A: Flip strong negative signals via reverse(expr); windows from quick_mode.amplify_*."""
     full_cfg = cfg if cfg is not None else load_settings()
     wcfg = weapons_cfg if weapons_cfg is not None else load_weapons_config()
     mode = _resolve_sim_mode(full_cfg, sim_mode)
     reg = region.upper()
+    qcfg = full_cfg.get("quick_mode") or {}
+    amp_neg_max_sh = float(qcfg.get("amplify_neg_max_sharpe", -0.90))
+    amp_neg_max_fit = float(qcfg.get("amplify_neg_max_fitness", -0.40))
     with storage._connect() as conn:
         rows = conn.execute(
             """
@@ -121,7 +124,7 @@ def rule_a_reverse(
                    neutralization, decay, truncation
             FROM alphas_record
             WHERE region = ? AND delay = ?
-              AND sharpe <= -1.20 AND fitness <= -0.50
+              AND sharpe <= ? AND fitness <= ?
               AND alpha_id IS NOT NULL
               AND status NOT IN ('REJECTED', 'ERROR', 'QUICK_PROMOTED')
               AND (long_count IS NULL OR COALESCE(long_count, 0) + COALESCE(short_count, 0) >= 50)
@@ -129,7 +132,7 @@ def rule_a_reverse(
             ORDER BY sharpe ASC
             LIMIT 40
             """,
-            (reg, int(delay)),
+            (reg, int(delay), amp_neg_max_sh, amp_neg_max_fit),
         ).fetchall()
 
     out: list[dict[str, Any]] = []
@@ -196,6 +199,8 @@ def rule_b_ortho_pairs(
     wcfg = weapons_cfg if weapons_cfg is not None else load_weapons_config()
     mode = _resolve_sim_mode(full_cfg, sim_mode)
     reg = region.upper()
+    qcfg = full_cfg.get("quick_mode") or {}
+    amp_pos_min_sh = float(qcfg.get("amplify_pos_min_sharpe", 0.70))
     excl = {d.strip() for d in (exclude_datasets or []) if d.strip()}
     atom_lock = bool((full_cfg.get("anti_overfit_and_dedup") or {}).get("atom_single_dataset_lock", True))
     cross_ok = (not atom_lock) if allow_cross_dataset is None else bool(allow_cross_dataset)
@@ -213,7 +218,7 @@ def rule_b_ortho_pairs(
             """
             SELECT alpha_id, expression, dataset_id, universe, sharpe, pnl_json
             FROM alphas_record
-            WHERE region = ? AND delay = ? AND sharpe >= 0.90
+            WHERE region = ? AND delay = ? AND sharpe >= ?
               AND alpha_id IS NOT NULL
               AND status NOT IN ('REJECTED', 'ERROR', 'QUICK_PROMOTED')
               AND (long_count IS NULL OR COALESCE(long_count, 0) + COALESCE(short_count, 0) >= 50)
@@ -221,7 +226,7 @@ def rule_b_ortho_pairs(
             ORDER BY sharpe DESC
             LIMIT 60
             """,
-            (reg, int(delay)),
+            (reg, int(delay), amp_pos_min_sh),
         ).fetchall()
 
     by_ds: dict[str, list[tuple[str, str, str, float, dict[str, float]]]] = {}

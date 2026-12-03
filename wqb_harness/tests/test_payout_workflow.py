@@ -259,12 +259,18 @@ def test_evolve_rule_a_reverse_and_rule_c_matrix(tmp_path: Path) -> None:
     # evolve outputs must pass the unified expression_gate: seed all fields,
     # including the crowding field used by the KB weapons.
     _seed_fields(st, [("f1", "MATRIX", "ds1"), ("f2", "MATRIX", "ds2"), ("global_institutional_preference_rank", "MATRIX", "ds9")])
-    # Rule A requires BOTH sharpe <= -1.20 AND fitness <= -0.50 (decision-tree rule).
+    # Rule A requires BOTH sharpe <= amplify_neg_max_sharpe AND
+    # fitness <= amplify_neg_max_fitness (config-driven, decision-tree rule).
     # _seed_alpha sets fitness = sharpe * 0.9, so -1.30 gives -1.17.
-    _seed_alpha(st, "NEG1", "rank(f1)", sharpe=-1.30, dataset="ds1")
-    # Weak negative: sharpe -0.95, fitness -0.855 -> must NOT be flipped.
+    qcfg = CFG.get("quick_mode") or {}
+    neg_sh = float(qcfg.get("amplify_neg_max_sharpe", -0.90))
+    neg_fit = float(qcfg.get("amplify_neg_max_fitness", -0.40))
+    _seed_alpha(st, "NEG1", "rank(f1)", sharpe=neg_sh - 0.40, dataset="ds1")
+    # Too-weak negative: just above the config window so BOTH metrics stay out.
+    # _seed_alpha sets fitness = sharpe * 0.9; pick a value where fitness > cap too.
     # Use a distinct expression so MD5 dedup does not overwrite NEG1.
-    _seed_alpha(st, "WEAKNEG", "zscore(f1)", sharpe=-0.95, dataset="ds1")
+    weak_sh = max(neg_sh, neg_fit / 0.9) + 0.05
+    _seed_alpha(st, "WEAKNEG", "zscore(f1)", sharpe=weak_sh, dataset="ds1")
     _seed_alpha(st, "HI1", "rank(f2)", sharpe=1.80, dataset="ds2", prod_corr=0.65)
 
     rev = evolve_mod.rule_a_reverse(st, region="DEU")

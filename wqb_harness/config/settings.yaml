@@ -52,20 +52,30 @@ simulation:
   default_truncation_grid: [0.05, 0.08, 0.15]
 
 quick_mode:                            # Quick Mode（低门槛预筛 -> promote-quick -> FULL 正式验证；同样占仿真额度，零配额只存在于 Labs 本地回测）
-  candidate_min_sharpe: 1.25           # QUICK_CANDIDATE 标记门槛（宽松，兼容后续 RA 或 PPA 晋级）
-  candidate_min_fitness: 0.70
-  candidate_d0_min_sharpe: 1.65        # D0 QUICK_CANDIDATE 门槛
-  candidate_d0_min_fitness: 1.00
-  promote_ra_min_sharpe: 1.50          # promote-quick 默认 RA 严格档
-  promote_ra_min_fitness: 1.00
-  promote_d0_ra_min_sharpe: 1.80       # D0 RA 门槛
-  promote_d0_ra_min_fitness: 1.30
+  # 1. QUICK 入池门槛（适配 2-4 算子裸信号；原 1.25/0.70、D0 1.65/1.00）
+  candidate_min_sharpe: 0.95           # QUICK_CANDIDATE 标记门槛（原 1.25）
+  candidate_min_fitness: 0.50          # 原 0.70
+  candidate_d0_min_sharpe: 1.35        # D0 QUICK_CANDIDATE 门槛（原 1.65）
+  candidate_d0_min_fitness: 0.80       # 原 1.00
+
+  # 2. QUICK_AMPLIFY（Rule A/B）抢救窗口（统一收口至配置，消除 .py 硬编码）
+  amplify_pos_min_sharpe: 0.70         # 原硬编码 0.90
+  amplify_pos_max_sharpe: 1.25         # 原硬编码 1.25（与入池门槛对齐）
+  amplify_neg_max_sharpe: -0.90        # 原硬编码 -1.20
+  amplify_neg_max_fitness: -0.40       # 原硬编码 -0.50
+
+  # 3. promote-quick 晋级 FULL 门槛（与 Station 2 min_parent_sharpe=1.20 对齐）
+  promote_ra_min_sharpe: 1.25          # promote-quick 默认 RA 严格档（原 1.50）
+  promote_ra_min_fitness: 0.75         # 原 1.00
+  promote_d0_ra_min_sharpe: 1.55       # D0 RA 门槛（原 1.80）
+  promote_d0_ra_min_fitness: 1.00      # 原 1.30
   promote_ra_atom_limit_discount: 0.68 # Quick PPA 主题高门槛 -> FULL ATOM 门槛折算系数
   promote_ra_multi_limit_discount: 0.85
-  promote_min_2y_sharpe: 0.70          # 拒绝近2年严重塌缩候选
+  promote_min_2y_sharpe: 0.50          # 原 0.70（初筛留出调参空间，终审再严卡）
   coalesce_soft_settings: true         # 软设置(decay/truncation)余数归并凑满一批（>= min_batch_size）
-  promote_ppa_min_sharpe: 1.25         # promote-quick --allow-ppa 宽松档（不卡 Quick RA FAIL）
-  promote_ppa_min_fitness: 0.70
+  promote_ppa_min_sharpe: 1.15         # promote-quick --allow-ppa 宽松档（原 1.25，不卡 Quick RA FAIL）
+  promote_ppa_min_fitness: 0.60        # 原 0.70
+  promote_allow_ppa_default: true      # 调度器默认放行 PPA 通道（按 slot_type 分桶，不混批 403）
   dedup_vs_existing_corr: 0.80         # 与已有 FULL/OS 因子日增量 SelfCorr 超过此值则跳过晋级
   cluster_corr_threshold: 0.85         # [legacy/unused by orchestrator] 候选池内部按日增量相关性聚类，每簇取代表
   max_per_cluster: 2                   # [legacy/unused by orchestrator]

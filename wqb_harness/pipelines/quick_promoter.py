@@ -1,10 +1,11 @@
 """Promote Quick-Mode candidates into FULL verification batches (0 WQB quota).
 
-Supports two promotion tiers:
-  - Default RA strict (`allow_ppa=False`): fail_ra_count == 0, Sharpe >= 1.50, Fitness >= 1.00,
-    and Margin >= region margin_min_bps.
+Supports two promotion tiers (thresholds from `quick_mode` in settings.yaml):
+  - RA strict (`allow_ppa=False`): fail_ra_count == 0, Sharpe/Fitness above the
+    configured `promote_ra_*` thresholds, and Margin >= region margin_min_bps.
   - PPA relaxed (`allow_ppa=True`): ignores Quick RA FAIL (since Quick does not recognize
-    PowerPool themes), requiring Sharpe >= 1.25 and Fitness >= 0.70.
+    PowerPool themes), using the configured `promote_ppa_*` thresholds. When the
+    caller omits `allow_ppa`, `quick_mode.promote_allow_ppa_default` decides.
 
 Applies local daily-increment SelfCorr dedup against existing FULL/OS alphas and greedy
 clustering within the candidate pool before packing FULL batches.
@@ -40,10 +41,17 @@ from wqb_harness.pipelines.payout_common import (
 logger = logging.getLogger("wqb_harness.quick_promoter")
 
 _HARD_STRUCTURAL_FAIL_CHECKS: frozenset[str] = frozenset({
+    # Only truly unrecoverable structural faults stay as hard vetoes at promotion time.
     "CONCENTRATED_WEIGHT",
     "UNITS",
-    "HIGH_TURNOVER",
     "LOW_TURNOVER",
+})
+
+# These are fixable by Station 2 symptom surgery (decay / neutralization / etc.).
+# Let them through into FULL with a translatable symptom instead of losing the
+# very mothers that need the surgery most.
+_RECOVERABLE_STRUCTURAL_CHECKS: frozenset[str] = frozenset({
+    "HIGH_TURNOVER",
     "LOW_SUB_UNIVERSE_SHARPE",
     "LOW_ROBUST_UNIVERSE_SHARPE",
 })
@@ -78,8 +86,9 @@ def translate_quick_to_full_readiness(
 ) -> tuple[bool, str]:
     """Translate QUICK-mode metrics & checks into FULL-verification readiness.
 
-    - Hard structural FAILs (CONCENTRATED_WEIGHT, UNITS, HIGH/LOW_TURNOVER,
-      LOW_SUB/ROBUST_UNIVERSE_SHARPE) are vetoed for BOTH RA and PPA.
+    - Hard structural FAILs (CONCENTRATED_WEIGHT, UNITS, LOW_TURNOVER) are vetoed
+      for BOTH RA and PPA. HIGH_TURNOVER / LOW_SUB / LOW_ROBUST_UNIVERSE_SHARPE are
+      recoverable via Station 2 surgery and are allowed into FULL.
     - ``allow_ppa=True`` only grants relaxed thresholds for D1 PPA-eligible expressions
       (``unique_ops <= 8 and non_group_fields <= 3``, KB 42973293006231).
     - Otherwise applies delay-aware RA translation across Quick's PPA-inflated thresholds.
@@ -194,7 +203,7 @@ def promote_quick_candidates(
     *,
     region: str = "DEU",
     delay: int | None = 1,
-    allow_ppa: bool = False,
+    allow_ppa: bool | None = None,
     max_batches: int = 20,
     carry_path: str | Path | None = None,
     coalesce_settings: bool | None = None,
@@ -206,6 +215,10 @@ def promote_quick_candidates(
     reg = region.upper()
     dly_filter = None if (delay is None or int(delay) < 0) else int(delay)
     qcfg = full_cfg.get("quick_mode") or {}
+    # Caller may not pass allow_ppa explicitly; fall back to the config default.
+    # PPA / PURE_ATOM batches are bucketed by slot_type, so no mixed-batch 403.
+    if allow_ppa is None:
+        allow_ppa = bool(qcfg.get("promote_allow_ppa_default", False))
     reg_cfg = get_region_config(full_cfg, reg)
 
     query_min_sh = min(
@@ -576,7 +589,7 @@ def promote_quick_to_file(
     region: str = "DEU",
     delay: int | None = 1,
     out_path: str | Path,
-    allow_ppa: bool = False,
+    allow_ppa: bool | None = None,
     max_batches: int = 20,
     carry_path: str | Path | None = None,
     coalesce_settings: bool | None = None,

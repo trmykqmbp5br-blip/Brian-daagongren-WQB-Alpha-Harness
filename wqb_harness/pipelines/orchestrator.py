@@ -59,10 +59,17 @@ def compute_next_action(
     reg_u = region.upper()
     dly = int(delay)
     distill_cfg = full_cfg.get("delta_distiller") or {}
+    qcfg = full_cfg.get("quick_mode") or {}
     min_batch = batch_bounds(full_cfg, reg_u)[0]
     min_parent_sharpe = float(
         (full_cfg.get("symptom_optimizer") or {}).get("min_parent_sharpe", 1.25)
     )
+    # QUICK_AMPLIFY windows are config-driven (no .py hardcodes).
+    amp_neg_max_sh = float(qcfg.get("amplify_neg_max_sharpe", -0.90))
+    amp_neg_max_fit = float(qcfg.get("amplify_neg_max_fitness", -0.40))
+    amp_pos_min_sh = float(qcfg.get("amplify_pos_min_sharpe", 0.70))
+    amp_pos_max_sh = float(qcfg.get("amplify_pos_max_sharpe", 1.25))
+    allow_ppa = bool(qcfg.get("promote_allow_ppa_default", False))
 
     # 1. Pending TaskEnvelopes take strict precedence (WAITING_FOR_AI)
     pending_tasks = exchange.list_pending_tasks()
@@ -350,10 +357,10 @@ def compute_next_action(
                 SELECT COUNT(*) FROM alphas_record
                 WHERE region = ? AND delay = ? AND alpha_id IS NOT NULL
                   AND status IN ('QUICK_SIMULATED', 'QUICK_CANDIDATE')
-                  AND sharpe <= -1.20 AND COALESCE(fitness, 0) <= -0.50
+                  AND sharpe <= ? AND COALESCE(fitness, 0) <= ?
                   AND expression NOT LIKE 'reverse(%'
                 """,
-                (reg_u, dly),
+                (reg_u, dly, amp_neg_max_sh, amp_neg_max_fit),
             ).fetchone()[0]
             or 0
         )
@@ -363,10 +370,10 @@ def compute_next_action(
                 SELECT COUNT(*) FROM alphas_record
                 WHERE region = ? AND delay = ? AND alpha_id IS NOT NULL
                   AND status IN ('QUICK_SIMULATED', 'QUICK_CANDIDATE')
-                  AND sharpe >= 0.90 AND sharpe < 1.25
+                  AND sharpe >= ? AND sharpe < ?
                   AND LENGTH(expression) <= 140
                 """,
-                (reg_u, dly),
+                (reg_u, dly, amp_pos_min_sh, amp_pos_max_sh),
             ).fetchone()[0]
             or 0
         )
@@ -381,6 +388,7 @@ def compute_next_action(
             cand_dly = int(cand_dly_raw if cand_dly_raw is not None else dly)
             promote_preview = promote_quick_candidates(
                 storage, region=reg_u, delay=cand_dly, cfg=full_cfg,
+                allow_ppa=allow_ppa,
             )
             if len(promote_preview.get("batches") or []) >= 1:
                 return {
@@ -393,12 +401,14 @@ def compute_next_action(
                         f"python -m wqb_harness.pipelines.harness_cli promote-quick --region {reg_u} --delay {cand_dly} "
                         f"--carry-path workspace/waves/promote_carry_{reg_u}_D{cand_dly}.json "
                         f"--out workspace/waves/promote_{reg_u}_D{cand_dly}.json"
+                        + (" --allow-ppa" if allow_ppa else "")
                     ),
                     **base_extra,
                 }
             base_extra["unpromotable_quick_summary"] = promote_preview.get("summary")
 
-    # 6.5 QUICK_AMPLIFY: zero-LLM Rule A/B amplification for 0.90~1.24 live seeds (QUICK still spends sim quota)
+    # 6.5 QUICK_AMPLIFY: zero-LLM Rule A/B amplification for live seeds outside the
+    #     QUICK_CANDIDATE pool (windows from quick_mode.amplify_*), QUICK still spends sim quota
     if quick_neg_cnt >= 1 or quick_pos_cnt >= 2:
         from wqb_harness.pipelines.auto_evolve_payout import evolve
 
