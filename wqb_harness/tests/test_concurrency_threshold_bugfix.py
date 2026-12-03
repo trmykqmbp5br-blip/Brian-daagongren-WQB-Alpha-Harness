@@ -180,3 +180,77 @@ def test_glb_wave_caps_slots_to_four(tmp_path: Path, monkeypatch) -> None:
     summary = we.run_waves_parallel([wave], slots=8, dry_run=False,
                                     db_path=tmp_path / "g.db", config=CFG)
     assert summary["slots"] == 4
+
+
+# ---------------------------------------------------------------------------
+# 6. Lock order: sim_pool acquired BEFORE the cross-process global semaphore.
+# ---------------------------------------------------------------------------
+def test_sim_pool_acquired_before_global_slot(tmp_path: Path, monkeypatch) -> None:
+    """An idle thread waiting on sim_pool must not hold a global file slot."""
+    from wqb_harness.core.models import SimResult
+
+    order: list[str] = []
+
+    class _Pool:
+        def __enter__(self):
+            order.append("sim_pool")
+            return self
+
+        def __exit__(self, *_exc):
+            return None
+
+    class _Adapter:
+        sim_pool = _Pool()
+
+        def submit_multi_simulation(self, exprs, settings, **kwargs):
+            return [SimResult(alpha_id=f"a{i}", expression=e, settings=settings,
+                              sharpe=1.9, fitness=1.3, margin_bps=25.0,
+                              checks=[{"name": "LOW_SHARPE", "result": "PASS"}])
+                    for i, e in enumerate(exprs)]
+
+    class _Sem:
+        max_slots = 1
+
+        def acquire(self, **kwargs):
+            order.append("global_sem")
+            return tmp_path / "slot.token"
+
+        def release(self, token):
+            pass
+
+        def _live_tokens(self):
+            return []
+
+    st = StorageManager(db_path=tmp_path / "lock.db", config=CFG)
+    _seed_fields(st, [("f1", "MATRIX", "ds"), ("f2", "MATRIX", "ds")])
+    batches = [{
+        "dataset_id": "ds",
+        "settings": {"region": "DEU", "delay": 1, "universe": "TOP500",
+                     "neutralization": "INDUSTRY", "decay": 3, "truncation": 0.03,
+                     "simulation_mode": "QUICK"},
+        "expressions": ["rank(f1)", "rank(f2)"],
+    }]
+    monkeypatch.setattr(we, "make_storage_and_adapter",
+                        lambda cfg, dry_run, db_path=None: (st, _Adapter()))
+    monkeypatch.setattr(we, "SimSlotSemaphore", lambda *a, **kw: _Sem())
+
+    res = we.run_wave_batches(batches, dry_run=False, db_path=tmp_path / "lock.db",
+                              config=CFG, global_slots=1)
+    assert order[:2] == ["sim_pool", "global_sem"], order
+
+
+# ---------------------------------------------------------------------------
+# 7. Signal handlers installed on the main thread, not swallowed in workers.
+# ---------------------------------------------------------------------------
+def test_signal_handlers_installed_on_main_thread() -> None:
+    we._SIGNAL_HANDLERS_INSTALLED = False
+    we._install_signal_handlers()
+    assert we._SIGNAL_HANDLERS_INSTALLED is True
+    # Installing from a worker thread is a silent no-op (no exception, no flag change).
+    import threading
+
+    called: list[bool] = []
+    t = threading.Thread(target=lambda: called.append(we._install_signal_handlers()))
+    t.start()
+    t.join()
+    assert called == [None]

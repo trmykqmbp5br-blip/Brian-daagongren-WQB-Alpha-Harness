@@ -720,9 +720,18 @@ class WQBAdapter:
         *,
         fetch_pnl: bool = True,
         fetch_yearly_stats: bool = True,
+        slot_context: Any | None = None,
     ) -> list[SimResult]:
-        """Bounded multi-simulation submission (one concurrency slot held)."""
-        with self.sim_pool:
+        """Bounded multi-simulation submission (one concurrency slot held).
+
+        `slot_context`, when supplied by run-wave, is a composite context that
+        acquires the in-process sim_pool FIRST and the cross-process
+        SimSlotSemaphore token INSIDE it. Callers must never hold a global file
+        slot while merely waiting on sim_pool: that would let idle threads starve
+        other run-wave processes of the shared slot budget.
+        """
+        ctx = slot_context if slot_context is not None else self.sim_pool
+        with ctx:
             return self._submit_multi_simulation_impl(
                 expressions, shared_settings,
                 fetch_pnl=fetch_pnl, fetch_yearly_stats=fetch_yearly_stats,

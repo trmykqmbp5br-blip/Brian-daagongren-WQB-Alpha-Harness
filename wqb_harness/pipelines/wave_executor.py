@@ -14,6 +14,7 @@ import signal
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -50,6 +51,16 @@ __all__ = [
 # ---------------------------------------------------------------------------
 # Crash-safe slot release
 # ---------------------------------------------------------------------------
+class _GlobalSlotTimeout(Exception):
+    """Raised when the cross-process SimSlotSemaphore could not be acquired."""
+
+    def __init__(self, live: int, max_slots: int, timeout_s: float) -> None:
+        self.live = int(live)
+        self.max_slots = int(max_slots)
+        self.timeout_s = float(timeout_s)
+        super().__init__(f"no global sim slot within {timeout_s:.0f}s")
+
+
 _HELD_TOKENS: dict[Path, "SimSlotSemaphore"] = {}
 _HELD_LOCK = threading.Lock()
 
@@ -63,13 +74,10 @@ def _register_token_release(sem: SimSlotSemaphore, token: Path) -> None:
     """
     with _HELD_LOCK:
         _HELD_TOKENS[Path(token)] = sem
-    for sig in (getattr(signal, "SIGTERM", None), getattr(signal, "SIGINT", None)):
-        if sig is None:
-            continue
-        try:
-            signal.signal(sig, _on_terminate_signal)
-        except (ValueError, OSError):  # not the main thread / unsupported platform
-            pass
+    # NOTE: signal.signal() is only legal in the MAIN thread. Worker threads used
+    # to call it here and silently swallow ValueError, leaving tokens to leak on
+    # Ctrl+C / SIGTERM. run_waves_parallel now installs the handlers once on the
+    # main thread via _install_signal_handlers() before any worker starts.
 
 
 def _unregister_token_release(token: Path) -> None:
@@ -91,6 +99,32 @@ def _release_all_held() -> None:
 def _on_terminate_signal(signum: int, _frame: Any) -> None:
     _release_all_held()
     raise SystemExit(128 + int(signum))
+
+
+_SIGNAL_HANDLERS_INSTALLED = False
+
+
+def _install_signal_handlers() -> None:
+    """Install SIGTERM/SIGINT token-release handlers ONCE, from the main thread.
+
+    Python refuses signal.signal() outside the main thread (ValueError), which is
+    why calling it from each worker silently did nothing. atexit still covers a
+    normal exit; this makes an abrupt Ctrl+C / SIGTERM release every held global
+    slot immediately instead of waiting for sem-doctor --reap or stale expiry.
+    """
+    global _SIGNAL_HANDLERS_INSTALLED
+    if _SIGNAL_HANDLERS_INSTALLED:
+        return
+    if threading.current_thread() is not threading.main_thread():
+        return
+    for sig in (getattr(signal, "SIGTERM", None), getattr(signal, "SIGINT", None)):
+        if sig is None:
+            continue
+        try:
+            signal.signal(sig, _on_terminate_signal)
+        except (ValueError, OSError):  # pragma: no cover - unsupported platform
+            pass
+    _SIGNAL_HANDLERS_INSTALLED = True
 
 
 # Registered exactly once: registering inside the loop would queue one callback per
@@ -415,46 +449,78 @@ def run_wave_batches(
             logger.warning("[%s] Daily quota exhausted; stopping wave execution", slot_name)
             break
 
-        token = None
-        if sem is not None:
-            token = sem.acquire(timeout_s=float(slot_timeout_s))
-            if token is None:
-                # FAIL CLOSED. The old code let the batch run anyway after burning the
-                # full timeout, which silently turned a leaked slot into a permanent
-                # 300s tax on every batch while still looking successful.
-                #
-                # The quota was ALREADY reserved above (try_reserve), so bailing out here
-                # must return it. Without this, every slot timeout permanently leaks
-                # `sims_reserved` in the ledger and the daily budget silently shrinks.
-                if use_quota:
-                    quota.release(batch_n)
-                slot_timeouts += 1
-                msg = (
-                    f"batch #{idx}: no global sim slot within {slot_timeout_s:.0f}s "
-                    f"(live={len(sem._live_tokens())}/{sem.max_slots}). "
-                    "Stale tokens? run `harness_cli sem-doctor --reap`."
+        # LOCK ORDER: acquire the in-process sim_pool FIRST (threads may block
+        # there for many seconds while the controller ramps 3 -> 8), and only
+        # THEN take the cross-process SimSlotSemaphore token. The old order took
+        # the global file slot first, so idle threads waiting on sim_pool held
+        # the shared budget and starved other run-wave processes / daemons.
+        #
+        # We enter the ordered context HERE in run_wave_batches (not inside the
+        # adapter) so mocks and alternate adapters that ignore slot_context still
+        # get correct behaviour. A no-op slot_context is passed to the real
+        # adapter so its own `with self.sim_pool` does not re-acquire the pool.
+        @contextmanager
+        def _no_op_slot():
+            yield
+
+        @contextmanager
+        def _ordered_slot():
+            # 1) in-process gate first when the adapter exposes a sim_pool.
+            # Mock/legacy adapters without one keep their original semantics.
+            in_proc = getattr(adapter, "sim_pool", None)
+            if in_proc is None:
+                with _acquire_and_yield():
+                    yield
+                return
+            with in_proc:
+                with _acquire_and_yield():
+                    yield
+
+        @contextmanager
+        def _acquire_and_yield():
+            tok = sem.acquire(timeout_s=float(slot_timeout_s))  # 2) global slot
+            if tok is None:
+                raise _GlobalSlotTimeout(
+                    len(sem._live_tokens()), sem.max_slots, slot_timeout_s,
                 )
-                errors.append(msg)
-                logger.error("[%s] %s", slot_name, msg)
-                continue
-            _register_token_release(sem, token)
+            _register_token_release(sem, tok)
+            try:
+                yield
+            finally:
+                sem.release(tok)
+                _unregister_token_release(tok)
+
+        # When there is no semaphore the adapter owns its sim_pool as before.
+        ordered = _ordered_slot() if sem is not None else _no_op_slot()
         try:
-            results = adapter.submit_multi_simulation(
-                repaired_exprs,
-                settings,
-                fetch_pnl=True,
-                fetch_yearly_stats=True,
+            with ordered:
+                results = adapter.submit_multi_simulation(
+                    repaired_exprs,
+                    settings,
+                    fetch_pnl=True,
+                    fetch_yearly_stats=True,
+                    slot_context=_no_op_slot() if sem is not None else None,
+                )
+        except _GlobalSlotTimeout as exc:
+            # FAIL CLOSED. The quota was ALREADY reserved (try_reserve), so a
+            # slot timeout must return it or the daily budget silently shrinks.
+            if use_quota:
+                quota.release(batch_n)
+            slot_timeouts += 1
+            msg = (
+                f"batch #{idx}: no global sim slot within {slot_timeout_s:.0f}s "
+                f"(live={exc.live}/{exc.max_slots}). "
+                "Stale tokens? run `harness_cli sem-doctor --reap`."
             )
+            errors.append(msg)
+            logger.error("[%s] %s", slot_name, msg)
+            continue
         except Exception as exc:
             if use_quota:
                 quota.release(batch_n)
             errors.append(f"batch #{idx} ({dataset_id}): {exc}")
             logger.error("[%s] Batch %d FAILED: %s", slot_name, idx, exc)
             continue
-        finally:
-            if sem is not None and token is not None:
-                sem.release(token)
-                _unregister_token_release(token)
 
         if use_quota:
             quota.commit(batch_n)
@@ -529,6 +595,9 @@ def run_waves_parallel(
     require_seal: bool = False,
 ) -> dict[str, Any]:
     """Load wave JSON file(s) and execute across 1..N worker slots."""
+    # Install token-release signal handlers on the main thread BEFORE workers
+    # start holding global slots (worker threads cannot register signals).
+    _install_signal_handlers()
     _validate_max_sims(max_sims)
     cfg = config if isinstance(config, dict) else load_settings(config)
     batches = load_wave_batches(wave_paths, require_seal=require_seal, cfg=cfg)
