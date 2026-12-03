@@ -9,7 +9,7 @@ Python (`next-action` / `daemon`) is the sole state-machine controller. AI NEVER
 Use `solve-task --task <path> --ingest` for `auto_llm` / `agy` execution.
 
 ## 2. Single-Trunk State & Ops Toolkit
-`QUICK_CANDIDATE` (`run-wave` QUICK) -> `PROMISING` (`promote-quick` + FULL 0-FAIL, `dsr`, `portfolio_score`, `family_id`) -> `PENDING_REVIEW` (`FinalAuditor` + ablation) -> `APPROVED` (`submit-alpha --i-authorize-submit`).
+`QUICK_CANDIDATE` (`run-wave` QUICK / `QUICK_AMPLIFY`) -> `PROMISING` (`promote-quick` + FULL 0-FAIL, `dsr`, `portfolio_score`, `family_id`) -> `PENDING_REVIEW` (`FinalAuditor` + ablation) -> `APPROVED` (`submit-alpha --i-authorize-submit`).
 - **Ops**: `sync-quota`, `submit-ledger` (account-wide 4 Regular + 1 Super / US-Eastern day), `rank-payout` (MWIS `abs(corr)`), `osmosis-plan`, `replace-radar`, `handoff --write` (`S_A/S_P/S_H`, `ATOM_RECOVERY_PRIORITY`).
 - **Detailed rules (load on demand)**: every threshold lives in `config/settings.yaml` (single source of truth). Read `kb/rules/` on demand: PPA+ATOM dual tags, Pyramid 3-per-bucket diversity, expression hygiene, `decay` vs `ts_mean`, `maxTrade`, AQP descriptions, operator-diversity N>=3, GLB specifics.
 

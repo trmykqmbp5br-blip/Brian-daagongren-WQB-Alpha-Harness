@@ -223,7 +223,7 @@ def format_mining_brief_md(brief: dict[str, Any]) -> str:
     lines = [
         f"# WQB Mining Brief ({brief['region']} / D{brief['delay']})",
         "",
-        f"- **Quota (FULL mode)**: `{q['remaining_today']}` / `{q['daily_sim_limit']}` remaining today | **Default Mode**: `{brief.get('default_sim_mode', 'QUICK')}` (QUICK = unlimited daily quota)",
+        f"- **Quota (FULL mode)**: `{q['remaining_today']}` / `{q['daily_sim_limit']}` remaining today | **Default Mode**: `{brief.get('default_sim_mode', 'QUICK')}` (QUICK shares the same daily platform quota; zero-quota only in Labs)",
         f"- **DB Pool**: `{c['total_sims']}` sims | `{c['zero_fail']}` FULL ZERO-FAIL | "
         f"`{c['tier_a']}` Tier A (PC<{g['pc_ceiling']:.2f}) | `{c['tier_b_pending_pc']}` Tier B (pending PC) | "
         f"`{c['quick_candidates']}` Quick Candidates (`{c['quick_simulated']}` Quick Sim) | "

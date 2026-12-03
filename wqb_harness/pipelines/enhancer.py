@@ -194,7 +194,7 @@ class TieredEnhancerPipeline:
             ).fetchone()
         return int(row["n"]) if row else 0
 
-    def _submit_candidates_exact4(
+    def _submit_candidates_batched(
         self,
         candidates: list[AlphaCandidate],
         *,
@@ -327,6 +327,9 @@ class TieredEnhancerPipeline:
                     deferred_count += 1
 
         return results, skipped_md5, deferred_count
+
+    # Backward-compatible alias for external callers using the old Exact-4 name.
+    _submit_candidates_exact4 = _submit_candidates_batched
 
     def _filter_and_prune_tier(
         self,
@@ -489,7 +492,7 @@ class TieredEnhancerPipeline:
             for seed in pending_seeds
         ]
 
-        t0_sims, t0_skipped, t0_deferred = self._submit_candidates_exact4(
+        t0_sims, t0_skipped, t0_deferred = self._submit_candidates_batched(
             tier0_candidates, tier=0, dataset_id=dataset_id, budget=tracker
         )
         if t0_sims or pending_seeds:
@@ -531,7 +534,7 @@ class TieredEnhancerPipeline:
         t1_candidates = self._expand_templates(
             t0_survivors, tier1_templates, dataset_id=dataset_id, summary=summary
         )
-        t1_sims, t1_skipped, t1_deferred = self._submit_candidates_exact4(
+        t1_sims, t1_skipped, t1_deferred = self._submit_candidates_batched(
             t1_candidates, tier=1, dataset_id=dataset_id, budget=tracker
         )
         summary.tiers_executed.append(1)
@@ -560,7 +563,7 @@ class TieredEnhancerPipeline:
         t2_candidates = self._expand_templates(
             t1_survivors, tier2_templates, dataset_id=dataset_id, summary=summary
         )
-        t2_sims, t2_skipped, t2_deferred = self._submit_candidates_exact4(
+        t2_sims, t2_skipped, t2_deferred = self._submit_candidates_batched(
             t2_candidates, tier=2, dataset_id=dataset_id, budget=tracker
         )
         summary.tiers_executed.append(2)
@@ -597,7 +600,7 @@ class TieredEnhancerPipeline:
             summary=summary,
             alt_neutralizations=alt_neuts,
         )
-        t3_sims, t3_skipped, t3_deferred = self._submit_candidates_exact4(
+        t3_sims, t3_skipped, t3_deferred = self._submit_candidates_batched(
             t3_candidates, tier=3, dataset_id=dataset_id, budget=tracker
         )
         summary.tiers_executed.append(3)

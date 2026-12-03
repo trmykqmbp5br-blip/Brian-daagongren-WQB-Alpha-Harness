@@ -196,7 +196,7 @@ def resolve_best_prior_settings(
     return base
 
 
-def _pack_candidates_to_exact4(
+def _pack_candidates_to_batches(
     items: list[dict[str, Any]],
     storage: StorageManager,
     *,
@@ -233,6 +233,10 @@ def _pack_candidates_to_exact4(
     for (ds, _ssig), group in buckets.items():
         batches.extend(_pack_group(group, ds, cfg=cfg, rule_label=rule_label))
     return batches
+
+
+# Backward-compatible alias for external callers using the old Exact-4 name.
+_pack_candidates_to_exact4 = _pack_candidates_to_batches
 
 
 def _pack_group(
@@ -344,7 +348,7 @@ def build_stepwise_sweep_wave(
             encoding="utf-8",
         )
 
-    batches = _pack_candidates_to_exact4(
+    batches = _pack_candidates_to_batches(
         items, storage, cfg=full_cfg, sim_mode=sim_mode, rule_label=f"sweep_{axis_l}"
     )
     return {
