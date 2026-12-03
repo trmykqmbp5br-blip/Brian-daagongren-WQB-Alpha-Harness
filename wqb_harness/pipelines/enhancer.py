@@ -1,4 +1,4 @@
-"""Task 3: Hard Budget Control, elastic batch scheduling, Multi-Channel Pruning, and 1/2/3-Tier Enhancement."""
+"""LEGACY / STANDALONE: Deterministic Tier 0-3 enhancer (kept for run_phase2, SimBudgetTracker, and legacy tests; NOT invoked by orchestrator main loop - main loop uses evolve-payout QUICK + settings-sweep)."""
 from __future__ import annotations
 
 import json

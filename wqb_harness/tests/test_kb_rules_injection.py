@@ -81,7 +81,7 @@ def test_every_station_prompt_points_at_the_rulebooks() -> None:
     from wqb_harness.pipelines.auto_task_runner import _system_prompt_for
 
     for task_type in (
-        "seed_generation",
+        # seed_generation is intentionally minimal (GM/AEGIS cold start): no rulebooks.
         "hypothesis_spec",
         "symptom_optimization",
         "evolve_plan",
@@ -91,6 +91,13 @@ def test_every_station_prompt_points_at_the_rulebooks() -> None:
     ):
         prompt = _system_prompt_for(task_type)
         assert "rulebooks" in prompt, task_type
+
+    # GM/AEGIS cold start: seed prompts must stay minimal and explicitly NOT
+    # promise rulebooks that the envelope deliberately omits.
+    seed_prompt = _system_prompt_for("seed_generation")
+    assert "1-2 field" in seed_prompt and "2-4 basic ops" in seed_prompt
+    assert "NO rulebooks" in seed_prompt
+    assert "rulebooks" not in seed_prompt.lower().replace("no rulebooks", "")
 
 
 def test_station3_requires_the_ablation() -> None:

@@ -264,7 +264,7 @@ def test_orchestrator_two_quick_candidates_trigger_promote(tmp_path: Path) -> No
     # Two candidates must be enough to reach the promotion gate. The old < 4 gate
     # skipped it entirely; now it is attempted and either promotes or records a summary.
     res = compute_next_action(st, ex, region="DEU", delay=1, dataset_id="model109", cfg=cfg)
-    assert res["stage"] in {"PROMOTE_QUICK", "COMPILE_SEEDS", "PREPARE_HYPOTHESIS"}
+    assert res["stage"] in {"PROMOTE_QUICK", "COMPILE_SEEDS", "PREPARE_HYPOTHESIS", "PREPARE_SEEDS"}
     if res["stage"] != "PROMOTE_QUICK":
         assert "unpromotable_quick_summary" in res or min_batch > 2
 
@@ -383,4 +383,89 @@ def test_orchestrator_warns_on_auto_selected_abandoned_dataset(tmp_path: Path) -
         st, ex, region="DEU", delay=1, dataset_id="model109", cfg=cfg,
     )
     assert "warning" not in res2
+
+# ---------------------------------------------------------------------------
+# GM/AEGIS rearchitecture spec: cold start, thresholds, handoff observability
+# ---------------------------------------------------------------------------
+
+def test_orchestrator_defaults_to_prepare_seeds_on_cold_start(tmp_path: Path) -> None:
+    """Empty seed pool must emit PREPARE_SEEDS; hypothesis mode stays opt-in."""
+    from wqb_harness.core.task_exchange import TaskExchange
+    from wqb_harness.pipelines.orchestrator import compute_next_action
+
+    cfg = json.loads(json.dumps(CFG))
+    cfg.setdefault("harness", {})["default_discovery_mode"] = "seeds"
+    st = StorageManager(db_path=tmp_path / "state.db", config=cfg)
+    ex = TaskExchange(tasks_dir=tmp_path / "tasks", config=cfg)
+    with st._connect() as conn:
+        conn.execute(
+            "INSERT INTO dataset_snapshots (region,delay,universe,instrument_type,dataset_id,is_complete,updated_at) "
+            "VALUES('DEU',1,'TOP500','EQUITY','model109',1,datetime('now'))"
+        )
+        conn.execute(
+            "INSERT INTO datafields_cache "
+            "(region,delay,universe,instrument_type,dataset_id,field_id,field_type,coverage,description,user_count,alpha_count,updated_at) "
+            "VALUES('DEU',1,'TOP500','EQUITY','model109','f1','MATRIX',0.9,'Field 1',10,20,datetime('now'))"
+        )
+    res = compute_next_action(st, ex, region="DEU", delay=1, dataset_id="model109", cfg=cfg)
+    assert res["stage"] == "PREPARE_SEEDS"
+    assert res["existing_seeds_count"] == 0
+    assert "--dataset model109" in res["recommended_command"]
+
+    cfg["harness"]["default_discovery_mode"] = "hypothesis"
+    res2 = compute_next_action(st, ex, region="DEU", delay=1, dataset_id="model109", cfg=cfg)
+    assert res2["stage"] == "PREPARE_HYPOTHESIS"
+
+
+def test_evolve_parent_threshold_unified_between_orchestrator_and_prepare_evolve(tmp_path: Path) -> None:
+    """A FULL sharpe=1.25 mother with RA fail is eligible in both places."""
+    import inspect
+
+    from wqb_harness.pipelines import auto_evolve_payout as aep
+
+    src = inspect.getsource(aep.prepare_evolve_task)
+    assert 'get("min_parent_sharpe", 1.20)' in src
+    assert "COALESCE(sharpe, 0) >= ?" in src
+    assert "QUICK_SIMULATED', 'QUICK_CANDIDATE" in src
+
+
+def test_handoff_surfaces_dataset_verdicts_and_stale_distill_alert(tmp_path: Path) -> None:
+    """Verdicts + stale distill backlog + low-signal datasets all visible."""
+    from wqb_harness.pipelines.handoff import build_handoff_summary, format_handoff_md
+
+    cfg = json.loads(json.dumps(CFG))
+    st = StorageManager(db_path=tmp_path / "state.db", config=cfg)
+    st.record_dataset_verdict(
+        region="DEU", delay=1, dataset_id="model109", verdict="abandon", reason="no yield",
+    )
+    with st._connect() as conn:
+        conn.execute(
+            "INSERT INTO optimization_runs (task_id, region, dataset_id, parent_alpha_id, "
+            "category, symptom_code, slot_index, slot_type, tactic_signature, child_expression, "
+            "delta_gate_passed, distilled, created_at) "
+            "VALUES ('t','DEU','model109','P1','model109','LOW_SHARPE',1,'convergent','sig','rank(f1)',1,0,"
+            "'2020-01-01 00:00:00')"
+        )
+        for i in range(20):
+            conn.execute(
+                "INSERT INTO alphas_record (md5_hash, alpha_id, expression, canonical_expression, "
+                "region, universe, delay, neutralization, decay, truncation, sharpe, status, dataset_id, created_at) "
+                "VALUES (?,?,?,?,'DEU','TOP500',1,'INDUSTRY',6,0.03,0.0,'QUICK_SIMULATED','model109',datetime('now'))",
+                (f"lo{i}", f"LO{i}", "rank(f1)", "rank(f1)"),
+            )
+    summary = build_handoff_summary(st, region="DEU", delay=1, cfg=cfg)
+    assert summary["dataset_verdicts"]["model109"]["verdict"] == "abandon"
+    assert summary["stale_breakthrough_alert"] is True
+    assert any(d["dataset_id"] == "model109" for d in summary["low_signal_datasets"])
+    md = format_handoff_md(summary)
+    assert "AI Dataset Verdicts" in md and "[STALE" in md
+    assert "Low-Signal Datasets (Early-Stop Advisory)" in md
+
+
+def test_enhancer_imports_still_intact() -> None:
+    """Marking enhancer.py LEGACY must not break its public imports."""
+    from wqb_harness.pipelines.enhancer import SimBudgetTracker, TieredEnhancerPipeline
+
+    assert SimBudgetTracker is not None and TieredEnhancerPipeline is not None
+
 

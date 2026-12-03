@@ -184,11 +184,63 @@ def build_handoff_summary(
 
     atom_escape = detect_atom_escape_datasets(storage, region=reg, delay=dly)
     crowded_families = _load_crowded_families(storage)
-    undistilled_cnt = len(storage.fetch_undistilled_breakthroughs(region=reg))
+    breakthroughs = storage.fetch_undistilled_breakthroughs(region=reg)
+    undistilled_cnt = len(breakthroughs)
     # Station-1 AI dataset verdicts are auditable evidence, not a routing override.
     # Surface them in handoff so the operator/AI can SEE the abandon decision and the
     # recommended next dataset without silently rewriting the target.
     dataset_verdicts = storage.latest_dataset_verdicts(region=reg, delay=dly)
+
+    # Delta-Gate breakthrough backlog staleness: advisory only, never blocks.
+    stale_h = float((full_cfg.get("delta_distiller") or {}).get("stale_alert_hours", 12.0))
+    stale_breakthrough_age_h: float | None = None
+    stale_breakthrough_alert = False
+    if breakthroughs:
+        try:
+            oldest = str(breakthroughs[0].get("created_at") or "")
+            stamp = datetime.fromisoformat(oldest.replace("Z", "+00:00"))
+            if stamp.tzinfo is None:
+                stamp = stamp.replace(tzinfo=timezone.utc)
+            stale_breakthrough_age_h = round(
+                (datetime.now(timezone.utc) - stamp).total_seconds() / 3600.0, 1
+            )
+            stale_breakthrough_alert = stale_breakthrough_age_h > stale_h
+        except (ValueError, TypeError, KeyError):
+            stale_breakthrough_age_h = None
+
+    # AEGIS low-signal early-stop advisory: derived metrics, no new schema columns.
+    # sims/zero_sharpe_ratio/max_abs_sharpe are computed by SQL, not stored.
+    low_signal_datasets: list[dict[str, Any]] = []
+    try:
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=7)).isoformat()
+        with storage._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT dataset_id,
+                       COUNT(*) AS sims,
+                       SUM(CASE WHEN ABS(COALESCE(sharpe, 0)) < 1e-9 THEN 1 ELSE 0 END) * 1.0 / COUNT(*) AS zero_ratio,
+                       MAX(ABS(COALESCE(sharpe, 0))) AS max_abs_sharpe
+                FROM alphas_record
+                WHERE region = ? AND delay = ? AND status = 'QUICK_SIMULATED'
+                  AND created_at >= ?
+                GROUP BY dataset_id
+                HAVING COUNT(*) >= 20
+                   AND (zero_ratio > 0.50 OR max_abs_sharpe < 0.80)
+                ORDER BY sims DESC
+                """,
+                (reg, dly, cutoff),
+            ).fetchall()
+        low_signal_datasets = [
+            {
+                "dataset_id": str(r[0]),
+                "sims": int(r[1]),
+                "zero_sharpe_ratio": round(float(r[2] or 0.0), 3),
+                "max_abs_sharpe": round(float(r[3] or 0.0), 3),
+            }
+            for r in rows
+        ]
+    except Exception:  # pragma: no cover - observability must never block handoff
+        low_signal_datasets = []
 
     return {
         "generated_at": datetime.now(timezone.utc).isoformat(),
@@ -205,6 +257,10 @@ def build_handoff_summary(
         "crowded_families": crowded_families,
         "inflight_batches": inflight_batches,
         "dataset_verdicts": dataset_verdicts,
+        "stale_breakthrough_alert": stale_breakthrough_alert,
+        "stale_breakthrough_age_h": stale_breakthrough_age_h,
+        "stale_alert_hours": stale_h,
+        "low_signal_datasets": low_signal_datasets,
     }
 
 
@@ -223,7 +279,12 @@ def format_handoff_md(summary: dict[str, Any]) -> str:
         "## Funnel Status",
         f"- QUICK_CANDIDATE={fc.get('QUICK_CANDIDATE', 0)}, PROMISING={fc.get('PROMISING', 0)}, "
         f"PENDING_REVIEW={fc.get('PENDING_REVIEW', 0)}, APPROVED={fc.get('APPROVED', 0)}, "
-        f"UNDISTILLED_BREAKTHROUGHS={summary.get('undistilled_breakthroughs_count', 0)}",
+        f"UNDISTILLED_BREAKTHROUGHS={summary.get('undistilled_breakthroughs_count', 0)}"
+        + (
+            f" **[STALE > {summary.get('stale_alert_hours', 12)}h"
+            f" / {summary.get('stale_breakthrough_age_h')}h]**"
+            if summary.get("stale_breakthrough_alert") else ""
+        ),
         "",
         "## 3+1 Slot Recommendations",
     ]
@@ -252,7 +313,23 @@ def format_handoff_md(summary: dict[str, Any]) -> str:
     if verdicts:
         for ds, info in sorted(verdicts.items()):
             reason = str(info.get("reason") or "").replace("\n", " ")[:120]
-            lines.append(f"- {ds}: **{info.get('verdict', '?')}** (source={info.get('source', '')}) {reason}")
+            created = str(info.get("created_at") or "")
+            lines.append(
+                f"- {ds}: **{info.get('verdict', '?')}** "
+                f"(source={info.get('source', '')}, at={created}) {reason}"
+            )
+    else:
+        lines.append("- None")
+
+    low_signal = summary.get("low_signal_datasets", [])
+    lines.append("")
+    lines.append(f"## Low-Signal Datasets (Early-Stop Advisory) ({len(low_signal)})")
+    if low_signal:
+        for d in low_signal:
+            lines.append(
+                f"- {d['dataset_id']}: sims={d['sims']}, zero_sharpe_ratio={d['zero_sharpe_ratio']}, "
+                f"max_abs_sharpe={d['max_abs_sharpe']} -> consider switching data source (advisory only)"
+            )
     else:
         lines.append("- None")
 

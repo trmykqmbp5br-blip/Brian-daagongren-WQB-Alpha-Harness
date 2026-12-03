@@ -264,6 +264,13 @@ def compute_next_action(
             ).fetchone()[0]
             or 0
         )
+        total_seeds_for_ds = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM seed_signals WHERE region = ? AND delay = ? AND universe = ? AND dataset_id = ?",
+                (reg_u, dly, univ_u, ds_sel),
+            ).fetchone()[0]
+            or 0
+        )
 
     # 6. QUICK_CANDIDATE >= min_batch -> promote-quick (only emit when promotable batches > 0)
     if quick_by_delay:
@@ -318,7 +325,26 @@ def compute_next_action(
             **base_extra,
         }
 
-    # 9. Default: Station 1 prepare-hypothesis
+    # 9. Default discovery entry: GM/AEGIS bare-signal cold start (PREPARE_SEEDS)
+    # or legacy thematic template expansion (PREPARE_HYPOTHESIS) by config.
+    discovery_mode = str(
+        (full_cfg.get("harness") or {}).get("default_discovery_mode", "seeds")
+    ).strip().lower()
+    if discovery_mode == "seeds":
+        return {
+            "stage": "PREPARE_SEEDS",
+            "blocked_by_pending_tasks": False,
+            "existing_seeds_count": total_seeds_for_ds,
+            "reason": (
+                f"No pending seeds for {reg_u}/D{dly}/{ds_sel}; generate 30-50 clean "
+                "2-4 op bare economic signals first (GM/AEGIS Stage-0)"
+            ),
+            "recommended_command": (
+                f"python -m wqb_harness.pipelines.harness_cli prepare-seeds "
+                f"--region {reg_u} --delay {dly} --universe {univ_u} --dataset {ds_sel}"
+            ),
+            **base_extra,
+        }
     return {
         "stage": "PREPARE_HYPOTHESIS",
         "blocked_by_pending_tasks": False,

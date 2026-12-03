@@ -37,7 +37,9 @@ def test_diagnose_alpha_symptoms_detects_subuniverse_and_low_margin() -> None:
     syms = diagnose_alpha_symptoms(row, usa_cfg, cfg)
     assert syms == ["LOW_SUB_UNIVERSE_SHARPE", "LOW_MARGIN"]
 
-    row_weak = {"sharpe": 0.95, "margin": 14.0, "checks_json": "[]"}
+    # min_parent_sharpe is now 1.20 (single authoritative value with prepare_evolve);
+    # keep the weak-but-promising band [1.20, 1.25) inside the diagnostic window.
+    row_weak = {"sharpe": 1.22, "margin": 14.0, "checks_json": "[]"}
     assert diagnose_alpha_symptoms(row_weak, usa_cfg, cfg) == ["WEAK_SHARPE_WITH_POTENTIAL"]
 
 

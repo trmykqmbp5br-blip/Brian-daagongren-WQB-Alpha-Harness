@@ -14,7 +14,6 @@ from typing import Any, Sequence
 from wqb_harness.core.ast_corrector import extract_identifiers, repair_expression
 from wqb_harness.core.config import (DEFAULT_DATA_DIR, DEFAULT_REPORTS_DIR, PACKAGE_ROOT, get_region_config, load_settings, load_enhancement_templates)
 from wqb_harness.core.gates import (build_rank_sign_pair_batch, build_rank_sign_single_batch, check_dataset_health, check_prod_corr_eligibility, check_step1_funnel, evaluate_ra_checks)
-from wqb_harness.core.kb_store import KBStore
 from wqb_harness.core.kb_sync import KBSyncManager
 from wqb_harness.core.llm_client import create_llm_client
 from wqb_harness.core.local_corr import compute_local_self_corr
@@ -85,8 +84,11 @@ def handle_prepare_seeds(
 
     written_paths: list[Path] = []
     instructions = [
-        "Design simple, pure bare-signal FastExpr hypotheses (prefer 1-2 core fields + basic arithmetic/ts ops).",
-        "Cover diverse economic mechanisms (profitability, efficiency, leverage, growth, quality, accruals).",
+        "GM/AEGIS bare-signal mode: each signal uses ONLY 1-2 fields and 2-4 basic ops, "
+        "at most ONE nested ts_* layer; NEVER pad operators to satisfy Lesson 61 during exploration.",
+        "NO constant weights (e.g. 0.5*a + 0.5*b) and NO constant offsets (e.g. +0.001); "
+        "VECTOR fields must be wrapped in a vec_* operator.",
+        "Every signal MUST carry a clear, falsifiable economic hypothesis and a negative_control.",
         "Use ONLY the provided allowed_basic_operators and provided field IDs.",
         "Return strict JSON matching output_schema.",
     ]
@@ -99,16 +101,12 @@ def handle_prepare_seeds(
     }
 
     from wqb_harness.pipelines.handoff import build_handoff_summary
-    kb = KBStore(config=cfg, kb_dir=getattr(args, "kb_dir", None))
     handoff_summary = build_handoff_summary(storage, region=region_upper, delay=int(args.delay), cfg=cfg)
     active_slot = "PURE_ATOM" if handoff_summary.get("atom_recovery_priority") else "RA"
-    kb_pyramid = kb.build_pyramid_context(
-        region=region_upper,
-        delay=int(args.delay),
-        category=category,
-        slot_type=active_slot,
-        query_hint=dataset_id,
-    )
+    # GM/AEGIS cold start deliberately keeps the envelope minimal: field names +
+    # descriptions only (the established sanitize_fields_for_prompt contract).
+    # NO kb/rules full text, NO dataset_landscape - forum experience shows extra
+    # input degrades signal purity.
 
     for idx, raw_batch in enumerate(batches, start=1):
         clean_fields = sanitize_fields_for_prompt(raw_batch)
@@ -130,8 +128,6 @@ def handle_prepare_seeds(
                 "batch_index": idx,
                 "total_batches": len(batches),
                 "slot_type": active_slot,
-                "slot_recommendation": handoff_summary.get("slot_recommendations", []),
-                "kb_pyramid": kb_pyramid,
             },
             instructions=instructions,
             payload={

@@ -52,8 +52,8 @@ quick_mode:                            # Quick Mode（无限额度初筛 -> prom
   promote_ppa_min_sharpe: 1.25         # promote-quick --allow-ppa 宽松档（不卡 Quick RA FAIL）
   promote_ppa_min_fitness: 0.70
   dedup_vs_existing_corr: 0.80         # 与已有 FULL/OS 因子日增量 SelfCorr 超过此值则跳过晋级
-  cluster_corr_threshold: 0.85         # 候选池内部按日增量相关性聚类，每簇取代表
-  max_per_cluster: 2
+  cluster_corr_threshold: 0.85         # [legacy/unused by orchestrator] 候选池内部按日增量相关性聚类，每簇取代表
+  max_per_cluster: 2                   # [legacy/unused by orchestrator]
 
 regions:
   USA:
@@ -123,7 +123,7 @@ dataset_report:                        # 数据集产出【报告】，不做自
   review_after_sims: 200               # 证据充分且零命中 -> 标记「值得一看」（仅提示，不阻断）
 
 run_wave:                              # P0: run-wave 接入配额账本与硬预算
-  enforce_max_sims: true               # require --max-sims, positive multiple of 4
+  enforce_max_sims: true               # require --max-sims, positive int (elastic 2..max batching)
   default_max_sims: 16
   default_quick_max_sims: 800          # QUICK 默认上限；实测 8.2 sims/min 下 800 条约 98 分钟，与单次挖掘窗口匹配
 
@@ -172,15 +172,15 @@ anti_overfit_and_dedup:
   soft_turnover_hint: 0.20             # 换手率超过 20% 时附加可尝试加 decay 提升 Fitness 提示
   max_operator_count_early: 8          # Tier 0~2 初阶算子数上限 <= 8
   max_operator_count_optimize: 12      # 症状手术与融合阶段算子数上限放宽至 <= 12
-  max_total_operator_count: 20         # 单表达式算子总调用次数硬上限
-  max_conditional_count: 2             # 条件分支算子（if_else / trade_when / ?:）上限
-  max_distinct_windows: 5              # 独立时间窗口参数个数上限
+  max_total_operator_count: 20         # [legacy/unused by orchestrator] 单表达式算子总调用次数硬上限
+  max_conditional_count: 2             # [legacy/unused by orchestrator] 条件分支算子（if_else / trade_when / ?:）上限
+  max_distinct_windows: 5              # [legacy/unused by orchestrator] 独立时间窗口参数个数上限
   canonical_windows: [1, 2, 3, 5, 10, 20, 21, 40, 60, 63, 120, 126, 160, 252, 500]
 
 funnel_gates:
   step1_min_abs_sharpe: 1.0            # 群体首轮无任意变体达标则立即熔断
-  bare_signal_min_sharpe: 0.6          # GM 裸信号初筛阈值
-  bare_signal_min_fitness: 0.4
+  bare_signal_min_sharpe: 0.6          # [legacy/unused by orchestrator] GM 裸信号初筛阈值
+  bare_signal_min_fitness: 0.4         # [legacy/unused by orchestrator]
   min_long_short_count: 50             # 剔除覆盖度过低的无效因子
   trailing_zero_pnl_days: 20           # PnL 末尾连续 N 天为 0 判定为横线/死因子
   max_interior_flat_days: 200          # Forum Post 32761924007703: 厂字型中间段连续零收益横线天数上限
@@ -273,6 +273,7 @@ phase2:
     tier3: { min_sharpe: 1.25, min_fitness: 0.85 }
 
 harness:
+  default_discovery_mode: "seeds"   # seeds=GM/AEGIS 裸信号冷启动；hypothesis=手动主题模板展开
   mode: "auto_llm"               # T11: 守护进程默认 AI 全自动；可选 host_harness / api_client                 # 默认零 Key 宿主模式；可选 fallback: "api_client"
   tasks_dir: "workspace/tasks"
   archive_completed_tasks: true
@@ -350,7 +351,7 @@ optimization_guard:                     # T07 官方阈值乘数（默认 1.0 = 
 
 symptom_optimizer:
   parent_rank_by: "portfolio_score"         # T06: portfolio_score | sharpe（旧行为）
-  min_parent_sharpe: 0.80              # 触发查库优化的母本最低 Sharpe
+  min_parent_sharpe: 1.20              # Station 2 FULL 母本最低 Sharpe（orchestrator 与 prepare_evolve 共用此单一权威值）
   max_rounds_per_parent: 2             # 单母本最多允许查库优化 2 轮，防陷入局部过拟合
   evolve_max_rounds_per_parent: 1      # Station 2 默认每父限 1 轮（仅当通过 DeltaGate 时才允许第 2 轮）
   convergent_slots: 3                  # 一批中 3 个槽位严格按知识库处方收敛修改

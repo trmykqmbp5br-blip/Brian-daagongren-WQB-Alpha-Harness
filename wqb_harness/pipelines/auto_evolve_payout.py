@@ -888,6 +888,7 @@ def prepare_evolve_task(
 
     # 3. High-Sharpe mothers + KB prescriptions & blockers (attribution-first, dead-filtered, 1-round cap)
     opt_cfg = full_cfg.get("symptom_optimizer") or {}
+    min_parent_sharpe = float(opt_cfg.get("min_parent_sharpe", 1.20))
     max_evolve_rounds = int(opt_cfg.get("evolve_max_rounds_per_parent", 1))
     max_hard_rounds = int(opt_cfg.get("max_rounds_per_parent", 2))
     with storage._connect() as conn:
@@ -899,14 +900,15 @@ def prepare_evolve_task(
                    yearly_stats_json, long_count, short_count, pnl_json
             FROM alphas_record
             WHERE region = ? AND delay = ? AND alpha_id IS NOT NULL
-              AND status NOT IN ('REJECTED', 'ERROR', 'QUICK_PROMOTED')
+              AND status NOT IN ('QUICK_SIMULATED', 'QUICK_CANDIDATE', 'QUICK_PROMOTED',
+                                  'REJECTED', 'ERROR', 'REJECTED_BY_USER', 'APPROVED', 'PENDING_REVIEW')
               AND (long_count IS NULL OR COALESCE(long_count, 0) + COALESCE(short_count, 0) >= 50)
-              AND COALESCE(sharpe, 0) >= 1.40
+              AND COALESCE(sharpe, 0) >= ?
               AND (fail_ra_count > 0 OR prod_corr IS NULL OR prod_corr >= 0.58)
             ORDER BY sharpe DESC
             LIMIT 40
             """,
-            (reg_u, dly),
+            (reg_u, dly, min_parent_sharpe),
         ).fetchall()
 
     mothers_payload: list[dict[str, Any]] = []

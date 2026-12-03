@@ -28,7 +28,11 @@ from wqb_harness.pipelines.seed_generator import compile_pending_seeds_to_wave
 
 
 def _cfg() -> dict[str, Any]:
-    return load_settings()
+    cfg = load_settings()
+    # Preserve the legacy cold-start contract asserted in this module: the default
+    # discovery mode is now PREPARE_SEEDS, so pin the thematic path explicitly.
+    cfg.setdefault("harness", {})["default_discovery_mode"] = "hypothesis"
+    return cfg
 
 
 def _mk_storage(tmp_path: Path, name: str = "v3.db") -> StorageManager:
