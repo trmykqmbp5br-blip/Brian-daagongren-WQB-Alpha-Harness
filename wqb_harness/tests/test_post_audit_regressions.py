@@ -487,7 +487,7 @@ def _pnl_for_amplify(days: int = 40, seed: int = 7) -> dict[str, float]:
 
 
 def test_orchestrator_emits_quick_amplify_on_live_seeds(tmp_path: Path) -> None:
-    """Three QUICK live seeds must trigger zero-quota Rule A/B amplification.
+    """Three QUICK live seeds must trigger zero-LLM QUICK Rule A/B amplification.
 
     Rule B pairs seeds within a dataset; 3 seeds make 3 pair candidates, which
     clears the min_batch window. 2 seeds make only 1 candidate and cannot form a

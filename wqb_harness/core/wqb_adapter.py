@@ -18,7 +18,7 @@ import sys
 import threading
 import time
 import warnings
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -455,6 +455,7 @@ class WQBAdapter:
         self.operators_cache_path = self.data_dir / "operators_registry.json"
         self.sim_options_cache_path = self.data_dir / "sim_options_snapshot.json"
         self.session = session
+        self._session_lock = threading.RLock()  # guards lazy session init / reauth
         self._credentials = credentials
         self.storage = storage
         self.enforce_official_settings = enforce_official_settings
@@ -514,15 +515,19 @@ class WQBAdapter:
 
     def _force_reauthenticate(self) -> None:
         """Drop the cached session so the next factory call performs a fresh login."""
-        self.session = None
-        self.authenticate()
+        with self._session_lock:
+            self.session = None
+            self.authenticate()
 
     def _ensure_session(self) -> Any:
-        if self.session is None:
-            self.authenticate()
-        if self.session is None:
-            raise WQBAuthError("No active WQB session available")
-        return self.session
+        if self.session is not None:
+            return self.session
+        with self._session_lock:
+            if self.session is None:
+                self.authenticate()
+            if self.session is None:
+                raise WQBAuthError("No active WQB session available")
+            return self.session
 
     # ------------------------------------------------------------------
     # §4.1 Required Public Interface
@@ -948,23 +953,36 @@ class WQBAdapter:
                 detail, expr, shared_settings, pnl_series=pnl, yearly_stats=yearly,
             )
 
-        results: list[SimResult] = []
-        # Warm the shared session BEFORE workers start: _get_session() is not locked and
-        # concurrent first-use could trigger duplicate logins.
+        # Warm BOTH sessions before workers start to avoid concurrent first-use logins.
         self._ensure_session()
         try:
-            with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="wqb-child-fetch") as pool:
-                # executor.map yields in submission order -> result ordering is preserved.
-                for result in pool.map(_fetch_one, expressions, child_urls):
-                    results.append(result)
+            self.http._get_session()
+        except AttributeError:
+            pass  # injected/fake http in tests may not expose _get_session
+
+        ordered_results: list[SimResult | None] = [None] * len(expressions)
+        pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="wqb-child-fetch")
+        aborted = False
+        try:
+            future_to_idx = {
+                pool.submit(_fetch_one, expr, child_url): idx
+                for idx, (expr, child_url) in enumerate(zip(expressions, child_urls))
+            }
+            # as_completed surfaces a failure immediately instead of head-of-line
+            # blocking on child #0 the way pool.map did.
+            for fut in as_completed(future_to_idx):
+                ordered_results[future_to_idx[fut]] = fut.result()
         except WQBPollTimeoutError as exc:
+            aborted = True
+            # Fire DELETEs WITHOUT waiting for slow siblings: the old `with` block
+            # ran shutdown(wait=True) first, delaying BUG-08 slot release by up to
+            # poll_max_wait_seconds. cancel_futures only stops PENDING work; RUNNING
+            # siblings are covered by the sweep below.
+            pool.shutdown(wait=False, cancel_futures=True)
+            with _done_lock:
+                drained_snapshot = set(completed_children)
             if cancel_on_timeout:
-                # Cancel EVERY child not positively drained + the parent so no orphaned
-                # child keeps occupying a server-side concurrency slot (BUG-08). A child
-                # whose fetch never started is not in completed_children -> cancelled.
-                cancel_targets = [
-                    u for u in child_urls if u not in completed_children
-                ]
+                cancel_targets = [u for u in child_urls if u not in drained_snapshot]
                 for target in cancel_targets:
                     try:
                         api_cancel_simulation(self.http, target)
@@ -990,6 +1008,15 @@ class WQBAdapter:
                     error_message=str(exc),
                 )
             raise
+        except Exception:
+            aborted = True
+            pool.shutdown(wait=False, cancel_futures=True)
+            raise
+        finally:
+            if not aborted:
+                pool.shutdown(wait=True)
+
+        results = [r for r in ordered_results if r is not None]
         if self.storage is not None:
             self.storage.update_inflight_batch(batch_hash, status="COMPLETED", children=children)
         return results

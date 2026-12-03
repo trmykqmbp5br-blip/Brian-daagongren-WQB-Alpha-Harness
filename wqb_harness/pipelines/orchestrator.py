@@ -325,7 +325,7 @@ def compute_next_action(
                 }
             base_extra["unpromotable_quick_summary"] = promote_preview.get("summary")
 
-    # 6.5 QUICK_AMPLIFY: zero-LLM, zero-quota Rule A/B amplification for 0.90~1.24 live seeds
+    # 6.5 QUICK_AMPLIFY: zero-LLM Rule A/B amplification for 0.90~1.24 live seeds (QUICK still spends sim quota)
     if quick_neg_cnt >= 1 or quick_pos_cnt >= 2:
         from wqb_harness.pipelines.auto_evolve_payout import evolve
 
@@ -346,7 +346,7 @@ def compute_next_action(
                 "quick_pos_count": quick_pos_cnt,
                 "amplifiable_batches": len(amp_preview["batches"]),
                 "reason": (
-                    "QUICK live seeds found; amplify with zero-LLM, zero-quota "
+                    "QUICK live seeds found; amplify with zero-LLM QUICK pre-screen "
                     "Rule A (reverse) + Rule B (orthogonal pair -> 4+ fields) before FULL"
                 ),
                 "recommended_command": (

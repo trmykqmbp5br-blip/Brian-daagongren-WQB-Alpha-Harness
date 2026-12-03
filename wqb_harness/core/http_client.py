@@ -96,6 +96,7 @@ class BrainHttp:
         self._recorder = recorder
         self._session: Any = None  # lazily created on first request
         self._auth_lock = __import__("threading").Lock()
+        self._auth_generation: int = 0  # bumped on each reauth for 401 storm dedup
         http_cfg = cfg.get("http", {})
         self._quota_markers = list(http_cfg.get(
             "quota_exceeded_markers", ["SIMULATION_LIMIT", "daily limit", "quota"]
@@ -130,17 +131,15 @@ class BrainHttp:
         return delay * random.uniform(0.8, 1.2)
 
     def reauthenticate(self) -> None:
-        """Create a fresh authenticated session (called under _auth_lock)."""
+        """Create a fresh authenticated session (called under _auth_lock).
+
+        Do NOT close the previous session immediately: sibling worker threads may
+        still be dispatching on it. Left to GC once their references drop.
+        """
         if self._reauth_hook is not None:
             self._reauth_hook()
-        old = self._session
         self._session = self._session_factory()
-        close = getattr(old, "close", None)
-        if callable(close):
-            try:
-                close()
-            except Exception:  # pragma: no cover - defensive
-                pass
+        self._auth_generation += 1
 
     def request(self, method: str, url: str, **kw: Any) -> Any:
         full_url = self._url(url)
@@ -148,6 +147,7 @@ class BrainHttp:
         reauth_done = False
         last_exc: Exception | None = None
         for attempt in range(self.policy.max_attempts):
+            gen_before = self._auth_generation
             try:
                 resp = self._dispatch(method.upper(), full_url, **kw)
             except (requests.ConnectionError, requests.Timeout) as exc:
@@ -164,9 +164,11 @@ class BrainHttp:
                 if reauth_done:
                     raise WQBAuthError("Authentication failed after re-authentication")
                 with self._auth_lock:
-                    if not reauth_done:
+                    # Only re-login if no sibling already refreshed the session
+                    # since this failing request was dispatched (401 storm dedup).
+                    if self._auth_generation == gen_before:
                         self.reauthenticate()
-                        reauth_done = True
+                    reauth_done = True
                 self._sleep(self._backoff(0))
                 continue
 
@@ -205,7 +207,9 @@ class BrainHttp:
 
     def _get_session(self) -> Any:
         if self._session is None:
-            self._session = self._session_factory()
+            with self._auth_lock:
+                if self._session is None:
+                    self._session = self._session_factory()
         return self._session
 
     def _dispatch(self, method: str, url: str, **kw: Any) -> Any:
@@ -247,10 +251,10 @@ class BrainHttp:
     ) -> Any:
         """GET url repeatedly until done(resp) or total wait budget expires.
 
-        Wait policy: obey ``Retry-After`` verbatim when the platform sends one
-        (it knows its own queue depth), but never poll faster than the exponential
-        ramp. Taking ``max`` of the two keeps fast completions fast while removing
-        the steady-state request storm on long simulations.
+        Wait policy: when the platform sends ``Retry-After``, obey it (floor 2.0s
+        to avoid hammering); only when absent fall back to the exponential ramp.
+        The old ``max(Retry-After, ramp)`` let the 60s ramp cap override an
+        explicit 5s hint, adding minutes of tail latency to every slow child.
         """
         elapsed = 0.0
         attempt = 0
@@ -258,7 +262,8 @@ class BrainHttp:
             resp = self.request("GET", url)
             if done(resp):
                 return resp
-            wait = max(self._retry_after(resp), self._poll_interval(attempt))
+            retry_after = self._retry_after(resp)
+            wait = max(retry_after, 2.0) if retry_after > 0 else self._poll_interval(attempt)
             elapsed += wait
             if elapsed > max_wait_s:
                 raise WQBPollTimeoutError(
