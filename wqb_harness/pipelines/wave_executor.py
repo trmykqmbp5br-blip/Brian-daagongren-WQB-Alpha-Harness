@@ -608,7 +608,9 @@ def run_waves_parallel(
                     sys.executable,
                     "-c",
                     (
-                        "import json, sys; "
+                        "import json, sys, logging; "
+                        "logging.basicConfig(level=logging.INFO, "
+                        "format='%(asctime)s [%(levelname)s] %(name)s: %(message)s'); "
                         "from wqb_harness.core.config import load_settings; "
                         "from wqb_harness.pipelines.wave_executor import WorkQueue, run_wave_batches; "
                         "from wqb_harness.pipelines.payout_common import load_wave_batches; "
