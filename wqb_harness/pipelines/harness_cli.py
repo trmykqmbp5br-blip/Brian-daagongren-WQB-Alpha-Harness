@@ -350,13 +350,22 @@ def _build_parser(default_max_sims: int) -> argparse.ArgumentParser:
     # 9. Payout workflow modules (process reengineering handover)
     p_rw = sub.add_parser("run-wave", parents=[common], help="Run wave JSON with multi-slot workers")
     p_rw.add_argument("--wave", action="append", required=True, help="Wave JSON path (repeatable)")
-    p_rw.add_argument("--slots", type=int, default=4)
+    # Default 2 matches the measured throughput optimum (see
+    # settings.yaml: simulation.max_concurrent_batches). More workers only queue.
+    p_rw.add_argument("--slots", type=int, default=2)
     p_rw.add_argument("--max-sims", type=int, default=None, help="Hard simulation budget in sims, any positive int (optional in QUICK mode)")
     p_rw.add_argument("--global-slots", type=int, default=None, help="Cross-process sim slot cap")
     p_rw.add_argument("--carry-path", default=None, help="Carry-forward file for sub-minimum leftovers")
     p_rw.add_argument("--sim-mode", choices=["QUICK", "FULL"], default=None, help="Override simulationMode (QUICK|FULL)")
     p_rw.add_argument("--require-seal", action="store_true", help="Reject unsealed/hand-written wave JSON")
     p_rw.add_argument("--allow-unsealed-wave", action="store_true", help="Explicitly allow unsealed wave JSON in live mode")
+
+    p_sd = sub.add_parser("sem-doctor", parents=[common],
+                          help="Inspect / reap the cross-process sim-slot tokens")
+    p_sd.add_argument("--reap", action="store_true", help="Delete stale (dead pid or expired heartbeat) tokens")
+    p_sd.add_argument("--stale-after", type=float, default=None,
+                      help="Heartbeat age in seconds after which a token is stale (default from settings)")
+    p_sd.add_argument("--json", action="store_true", help="Emit machine-readable JSON")
 
     p_pcd = sub.add_parser("prodcorr-daemon", parents=[common], help="300s-locked ProdCorr audit daemon")
     p_pcd.add_argument("--region", default="DEU")
@@ -1001,6 +1010,47 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(json.dumps(rows[: int(args.top_n)], ensure_ascii=False, indent=2))
             else:
                 print(format_library_ranking_md(rows, region=args.region, delay=int(args.delay), top_n=int(args.top_n)))
+            return 0
+
+        if args.command == "sem-doctor":
+            from wqb_harness.core.sim_slot_semaphore import SimSlotSemaphore
+
+            eg = cfg.get("expression_gate") or {}
+            stale_after = getattr(args, "stale_after", None)
+            if stale_after is None:
+                stale_after = float(eg.get("sim_slot_stale_after_s", 900.0))
+            sem = SimSlotSemaphore(
+                max_slots=int(eg.get("max_global_sim_slots", 4)),
+                stale_after_s=float(stale_after),
+            )
+            before = sem.describe()
+            reaped = sem.reap_stale() if bool(getattr(args, "reap", False)) else 0
+            after = sem.describe() if reaped else before
+            payload = {
+                "token_dir": str(sem.token_dir),
+                "max_slots": sem.max_slots,
+                "stale_after_s": sem.stale_after_s,
+                "tokens_before": len(before),
+                "reaped": reaped,
+                "tokens_after": len(after),
+                "tokens": after,
+            }
+            if bool(getattr(args, "json", False)):
+                print(json.dumps(payload, ensure_ascii=False, indent=2))
+            else:
+                print(f"token_dir = {payload['token_dir']}")
+                print(f"max_slots = {payload['max_slots']}  stale_after = {payload['stale_after_s']:.0f}s")
+                print(f"tokens    = {payload['tokens_after']} live (reaped {reaped})")
+                for row in after:
+                    mark = "STALE" if row.get("stale") else "held "
+                    print(
+                        f"  [{mark}] {row['token']}  pid={row['pid']}  "
+                        f"alive={row['alive']}  age={row['age_s']}s"
+                    )
+                if reaped:
+                    print(f"reaped {reaped} stale token(s); slots are free again.")
+                elif any(r.get("stale") for r in after):
+                    print("stale tokens detected; re-run with --reap to clear them.")
             return 0
 
         if args.command == "compress-expr":

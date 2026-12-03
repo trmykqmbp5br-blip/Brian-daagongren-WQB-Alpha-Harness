@@ -6,12 +6,15 @@ Never implements or calls `submit_alpha` or `mark_alpha_blue`.
 """
 from __future__ import annotations
 
+import atexit
 import json
 import logging
 import os
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import Any, Sequence
@@ -46,7 +49,55 @@ __all__ = [
     "_validate_max_sims",
 ]
 
+# ---------------------------------------------------------------------------
+# Crash-safe slot release
+# ---------------------------------------------------------------------------
+_HELD_TOKENS: dict[Path, "SimSlotSemaphore"] = {}
+_HELD_LOCK = threading.Lock()
 
+
+def _register_token_release(sem: SimSlotSemaphore, token: Path) -> None:
+    """Make sure a held slot is returned even if the worker dies abruptly.
+
+    ``finally`` covers exceptions, but not SIGTERM/SIGINT or an interpreter that
+    is killed mid-batch. Without this, every killed worker leaks a slot and the
+    next run pays a full semaphore timeout per batch (the 6-hour / 1600-sim run).
+    """
+    with _HELD_LOCK:
+        _HELD_TOKENS[Path(token)] = sem
+    for sig in (getattr(signal, "SIGTERM", None), getattr(signal, "SIGINT", None)):
+        if sig is None:
+            continue
+        try:
+            signal.signal(sig, _on_terminate_signal)
+        except (ValueError, OSError):  # not the main thread / unsupported platform
+            pass
+
+
+def _unregister_token_release(token: Path) -> None:
+    with _HELD_LOCK:
+        _HELD_TOKENS.pop(Path(token), None)
+
+
+def _release_all_held() -> None:
+    with _HELD_LOCK:
+        held = list(_HELD_TOKENS.items())
+        _HELD_TOKENS.clear()
+    for token, sem in held:
+        try:
+            sem.release(token)
+        except Exception:  # pragma: no cover - never mask the exit path
+            pass
+
+
+def _on_terminate_signal(signum: int, _frame: Any) -> None:
+    _release_all_held()
+    raise SystemExit(128 + int(signum))
+
+
+# Registered exactly once: registering inside the loop would queue one callback per
+# batch, so a long run would hold thousands of headless atexit entries.
+atexit.register(_release_all_held)
 
 
 class WorkQueue:
@@ -238,16 +289,26 @@ def run_wave_batches(
     storage, adapter = make_storage_and_adapter(cfg, dry_run=dry_run, db_path=db_path)
     if global_slots is None and not dry_run:
         global_slots = int((cfg.get("expression_gate") or {}).get("max_global_sim_slots", 4))
-    sem = SimSlotSemaphore(max_slots=int(global_slots)) if global_slots else None
+    _sg = cfg.get("expression_gate") or {}
+    sem = (
+        SimSlotSemaphore(
+            max_slots=int(global_slots),
+            stale_after_s=float(_sg.get("sim_slot_stale_after_s", 900.0)),
+        )
+        if global_slots
+        else None
+    )
     quota = QuotaGuard(storage, cfg) if not dry_run else None
 
     effective_batches = _merge_carry_batches(batches, carry_path, cfg=cfg)
 
+    slot_timeout_s = float(_sg.get("sim_slot_timeout_s", 120.0))
     sims_done = 0
     zero_fail = 0
     skipped_dups = 0
     gate_rejected = 0
     step1_broken_cnt = 0
+    slot_timeouts = 0
     broken_seed_groups: set[str] = set()
     errors: list[str] = []
     t_start = time.time()
@@ -315,6 +376,9 @@ def run_wave_batches(
                 universe=settings.universe,
                 slot_type=batch.get("slot_type"),
                 cfg=cfg,
+                # QUICK is exploration: the platform decides routing at submit time, so
+                # blocking the seed here only empties the funnel. FULL is the gate.
+                enforce_lesson61="warn" if is_quick else "hard",
             )
             if not gr.ok:
                 gate_ok = False
@@ -350,7 +414,23 @@ def run_wave_batches(
             logger.warning("[%s] Daily quota exhausted; stopping wave execution", slot_name)
             break
 
-        token = sem.acquire(timeout_s=300.0) if sem is not None else None
+        token = None
+        if sem is not None:
+            token = sem.acquire(timeout_s=float(slot_timeout_s))
+            if token is None:
+                # FAIL CLOSED. The old code let the batch run anyway after burning the
+                # full timeout, which silently turned a leaked slot into a permanent
+                # 300s tax on every batch while still looking successful.
+                slot_timeouts += 1
+                msg = (
+                    f"batch #{idx}: no global sim slot within {slot_timeout_s:.0f}s "
+                    f"(live={len(sem._live_tokens())}/{sem.max_slots}). "
+                    "Stale tokens? run `harness_cli sem-doctor --reap`."
+                )
+                errors.append(msg)
+                logger.error("[%s] %s", slot_name, msg)
+                continue
+            _register_token_release(sem, token)
         try:
             results = adapter.submit_multi_simulation(
                 repaired_exprs,
@@ -367,6 +447,7 @@ def run_wave_batches(
         finally:
             if sem is not None and token is not None:
                 sem.release(token)
+                _unregister_token_release(token)
 
         if use_quota:
             quota.commit(batch_n)
@@ -418,6 +499,9 @@ def run_wave_batches(
         "zero_fail": zero_fail,
         "skipped_dups": skipped_dups,
         "gate_rejected": gate_rejected,
+        # Non-zero means workers stalled on the global slot semaphore. It used to be
+        # invisible: the batch silently ran anyway after burning the timeout.
+        "slot_timeouts": slot_timeouts,
         "step1_circuit_broken": step1_broken_cnt,
         "errors": errors,
         "elapsed_s": round(time.time() - t_start, 2),
@@ -457,6 +541,19 @@ def run_waves_parallel(
         batches = kept
 
     effective_slots = max(1, min(int(slots), len(batches) if batches else 1))
+
+    # A worker that cannot get a global slot idles for the whole acquire timeout. If the
+    # global cap is below the worker count the extra workers are pure dead weight, so the
+    # mismatch is surfaced instead of being discovered from a slow wall clock.
+    _gs = global_slots
+    if _gs is None:
+        _gs = int((cfg.get("expression_gate") or {}).get("max_global_sim_slots", 4))
+    if _gs and int(_gs) < effective_slots:
+        logger.warning(
+            "[run-wave] max_global_sim_slots=%d < slots=%d: %d worker(s) will idle. "
+            "Raise expression_gate.max_global_sim_slots or lower --slots.",
+            int(_gs), effective_slots, effective_slots - int(_gs),
+        )
     # Workers claim batches from a shared queue instead of walking a fixed round-robin
     # shard: a fixed shard idles the whole worker whenever it happens to be holding the
     # slow batches (KB 29411257264023). The set of batches and their contents are
