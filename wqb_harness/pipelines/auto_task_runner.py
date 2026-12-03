@@ -26,6 +26,45 @@ from wqb_harness.core.task_exchange import TaskExchange
 logger = logging.getLogger(__name__)
 
 
+def _mock_slots(
+    *,
+    expected_conv: int,
+    expected_exp: int,
+    pid: str,
+    tsig: str,
+    expr: str,
+    conv_tactics: tuple[str, ...] | None = None,
+) -> list[dict[str, Any]]:
+    """Build schema-valid mock slots honoured the envelope's declared split."""
+    conv = conv_tactics or ("quantile", "winsorize", "hump", "trade_when")
+    slots: list[dict[str, Any]] = []
+    idx = 1
+    for i in range(expected_conv):
+        tactic = conv[i % len(conv)]
+        ex = (
+            f"quantile({expr}, driver='gaussian')" if tactic == "quantile"
+            else f"winsorize({expr}, std=3)" if tactic == "winsorize"
+            else f"hump({expr}, hump=0.01)" if tactic == "hump"
+            else f"trade_when({expr}, {expr}, -1)"
+        )
+        rationale = f"KB-guided {tactic} repair per prescription."
+        slots.append({
+            "slot_index": idx, "slot_type": "convergent", "prescription_id": pid,
+            "tactic_signature": tsig, "expression": ex, "rationale": rationale,
+        })
+        idx += 1
+    for i in range(expected_exp):
+        slots.append({
+            "slot_index": idx, "slot_type": "exploration", "prescription_id": None,
+            "tactic_signature": f"explore_{i + 1}",
+            "expression": f"quantile({expr}, driver='cauchy')" if i % 2 == 0
+                          else f"ts_zscore({expr}, 20)",
+            "rationale": "Free controlled exploration slot.",
+        })
+        idx += 1
+    return slots
+
+
 class AutoSolveError(RuntimeError):
     """Raised when the LLM cannot produce a schema-valid result."""
 
@@ -74,7 +113,9 @@ def _system_prompt_for(task_type: str) -> str:
     if task_type in {"symptom_optimization", "evolve_plan"}:
         return (
             "You are a KB-governed Alpha Optimization Specialist. "
-            "Enforce 3 convergent slots (citing allowed prescription_id) + 1 exploration slot (prescription_id=null), "
+            "Follow the exact convergent/exploration slot counts specified in context/mother "
+            "(expected_convergent_slots + expected_exploration_slots; default 2+2, may be 1+3 or 0+4); "
+            "convergent slots must cite an allowed prescription_id and exploration slots must set prescription_id=null; "
             "never use blocked_tactic_signatures, and strip crowded exposure on PROD_CORRELATION."
             + _RULEBOOK_HINT
         )
@@ -118,6 +159,7 @@ def build_dry_run_mock_handler(exchange: TaskExchange) -> Any:
                 payload = {}
 
         env_sha = ""
+        ctx_obj: dict[str, Any] = {}
         ctx_marker = "\n\nContext:\n"
         if ctx_marker in user_prompt and marker in user_prompt:
             ctx_raw = user_prompt.split(ctx_marker, 1)[1].split(marker, 1)[0].strip()
@@ -175,14 +217,12 @@ def build_dry_run_mock_handler(exchange: TaskExchange) -> Any:
             pid = str(prescs[0].get("prescription_id") or "DT-WQR-001") if prescs else "DT-WQR-001"
             tsig = str(prescs[0].get("tactic_signature") or "wqr_ts_rank_126_group_rank_subind") if prescs else "wqr_mock"
             p_expr = str((payload.get("parent_alpha") or {}).get("expression") or "rank(f1)")
-            return response_model.model_validate({
-                "slots": [
-                    {"slot_index": 1, "slot_type": "convergent", "prescription_id": pid, "tactic_signature": tsig, "expression": f"quantile({p_expr}, driver='gaussian')", "rationale": "Apply Gaussian quantile compression per prescription."},
-                    {"slot_index": 2, "slot_type": "convergent", "prescription_id": pid, "tactic_signature": tsig, "expression": f"winsorize({p_expr}, std=3)", "rationale": "Suppress tail concentration per prescription."},
-                    {"slot_index": 3, "slot_type": "convergent", "prescription_id": pid, "tactic_signature": tsig, "expression": f"hump({p_expr}, hump=0.01)", "rationale": "Reduce turnover drag per prescription."},
-                    {"slot_index": 4, "slot_type": "exploration", "prescription_id": None, "tactic_signature": "explore_cauchy", "expression": f"quantile({p_expr}, driver='cauchy')", "rationale": "Exploratory Cauchy tail compression."},
-                ]
-            })
+            slots = _mock_slots(
+                expected_conv=int(ctx_obj.get("expected_convergent_slots", 3)),
+                expected_exp=int(ctx_obj.get("expected_exploration_slots", 1)),
+                pid=pid, tsig=tsig, expr=p_expr,
+            )
+            return response_model.model_validate({"slots": slots})
         if name == "EvolvePlanResponse":
             pair_decs = [
                 {"pair_id": str(p["pair_id"]), "approved": True, "rationale": "Orthogonal economic pair."}
@@ -196,12 +236,11 @@ def build_dry_run_mock_handler(exchange: TaskExchange) -> Any:
                 expr = str(m.get("expression") or "rank(f1)")
                 parent_prescs.append({
                     "parent_alpha_id": str(m["alpha_id"]),
-                    "slots": [
-                        {"slot_index": 1, "slot_type": "convergent", "prescription_id": pid, "tactic_signature": tsig, "expression": f"quantile({expr}, driver='gaussian')", "rationale": "Apply KB Gaussian orthogonalization."},
-                        {"slot_index": 2, "slot_type": "convergent", "prescription_id": pid, "tactic_signature": tsig, "expression": f"winsorize({expr}, std=3)", "rationale": "Apply KB tail winsorization."},
-                        {"slot_index": 3, "slot_type": "convergent", "prescription_id": pid, "tactic_signature": tsig, "expression": f"hump({expr}, hump=0.01)", "rationale": "Apply KB turnover hump."},
-                        {"slot_index": 4, "slot_type": "exploration", "prescription_id": None, "tactic_signature": "explore_cauchy", "expression": f"quantile({expr}, driver='cauchy')", "rationale": "Explore Cauchy transform."},
-                    ],
+                    "slots": _mock_slots(
+                        expected_conv=int(m.get("expected_convergent_slots", 3)),
+                        expected_exp=int(m.get("expected_exploration_slots", 1)),
+                        pid=pid, tsig=tsig, expr=expr,
+                    ),
                 })
             return response_model.model_validate({
                 "envelope_sha256": env_sha,

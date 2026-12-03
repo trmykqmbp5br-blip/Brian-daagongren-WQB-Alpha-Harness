@@ -389,8 +389,15 @@ symptom_optimizer:
   min_parent_sharpe: 1.20              # Station 2 FULL 母本最低 Sharpe（orchestrator 与 prepare_evolve 共用此单一权威值）
   max_rounds_per_parent: 2             # 单母本最多允许查库优化 2 轮，防陷入局部过拟合
   evolve_max_rounds_per_parent: 1      # Station 2 默认每父限 1 轮（仅当通过 DeltaGate 时才允许第 2 轮）
-  convergent_slots: 3                  # 一批中 3 个槽位严格按知识库处方收敛修改
-  exploration_slots: 1                 # 同一批中 1 个槽位用于受控探索（业务槽位与批大小无关）
+  # 1. 槽位配比由配置驱动（原硬编码 3+1 改为默认 2+2）
+  convergent_slots: 2                  # 原 3；收敛槽严格按知识库处方修改
+  exploration_slots: 2                 # 原 1；受控探索槽（业务槽位与批大小无关）
+  adaptive_slot_fallback: true         # KB 处方数 < convergent_slots 时把余量转给 exploration（1+3 / 0+4）
+
+  # 2. AI 提前介入 QUICK 阶段轻手术（Station 2 在 FULL 母本不足时捞 QUICK 潜力种）
+  allow_quick_parents: true            # 允许 Station 2 直接捞 QUICK 潜力种做轻手术
+  quick_parent_min_sharpe: 0.90        # QUICK 母本最低 Sharpe
+  quick_parent_max_rounds: 1           # 每个 QUICK 母本最多 1 轮轻手术，防烧额度
   supported_symptoms:
     - "LOW_SUB_UNIVERSE_SHARPE"
     - "LOW_ROBUST_UNIVERSE_SHARPE"

@@ -40,6 +40,7 @@ from wqb_harness.pipelines.payout_common import (
     settings_from_dict,
     settings_signature,
 )
+from wqb_harness.pipelines.symptom_optimizer import resolve_slot_split
 
 logger = logging.getLogger("wqb_harness.auto_evolve_payout")
 
@@ -796,22 +797,29 @@ class EvolvePairDecision(BaseModel):
 
 
 class EvolveParentPrescription(BaseModel):
-    """3 convergent + 1 exploration slot prescription for one high-Sharpe mother."""
+    """Config-driven convergent/exploration slots for one mother.
+
+    Only per-slot semantics are validated here; the exact N_conv + N_exp split
+    comes from the mother's expected_*_slots in the envelope and is checked by
+    ingest_evolve_task (so historical 3+1 envelopes remain valid).
+    """
 
     parent_alpha_id: str = Field(..., min_length=1)
     shared_settings_override: dict[str, Any] = Field(default_factory=dict)
     slots: list[OptimizationSlot] = Field(..., min_length=4, max_length=4)
 
     @model_validator(mode="after")
-    def _validate_3_plus_1(self) -> "EvolveParentPrescription":
+    def _validate_slot_semantics(self) -> "EvolveParentPrescription":
         ordered = sorted(self.slots, key=lambda s: s.slot_index)
         if [s.slot_index for s in ordered] != [1, 2, 3, 4]:
             raise ValueError("slots must have slot_index [1, 2, 3, 4] exactly")
-        for s in ordered[:3]:
-            if s.slot_type != "convergent" or not (s.prescription_id and s.prescription_id.strip()):
-                raise ValueError(f"Slot {s.slot_index} must be convergent with a non-empty prescription_id")
-        if ordered[3].slot_type != "exploration" or (ordered[3].prescription_id and ordered[3].prescription_id.strip()):
-            raise ValueError("Slot 4 must be exploration with prescription_id=null")
+        for s in ordered:
+            if s.slot_type == "convergent":
+                if not (s.prescription_id and s.prescription_id.strip()):
+                    raise ValueError(f"Slot {s.slot_index} must be convergent with a non-empty prescription_id")
+            elif s.slot_type == "exploration":
+                if s.prescription_id is not None and s.prescription_id.strip():
+                    raise ValueError(f"Slot {s.slot_index} must be exploration with prescription_id=null")
         self.slots = ordered
         return self
 
@@ -896,6 +904,9 @@ def prepare_evolve_task(
     min_parent_sharpe = float(opt_cfg.get("min_parent_sharpe", 1.20))
     max_evolve_rounds = int(opt_cfg.get("evolve_max_rounds_per_parent", 1))
     max_hard_rounds = int(opt_cfg.get("max_rounds_per_parent", 2))
+    allow_quick_parents = bool(opt_cfg.get("allow_quick_parents", True))
+    quick_parent_min_sh = float(opt_cfg.get("quick_parent_min_sharpe", 0.90))
+    quick_parent_max_rounds = int(opt_cfg.get("quick_parent_max_rounds", 1))
     with storage._connect() as conn:
         mother_rows = conn.execute(
             """
@@ -987,6 +998,7 @@ def prepare_evolve_task(
 
         mothers_payload.append(
             {
+                "parent_source": "FULL",
                 "alpha_id": aid_s,
                 "dataset_id": ds_s,
                 "family_id": fam_key,
@@ -1017,8 +1029,148 @@ def prepare_evolve_task(
                 "blocked_tactic_signatures": [b.tactic_signature for b in kb_res.blockers],
                 "prescriptions": [p.model_dump() for p in prescriptions],
                 "blockers": [b.model_dump() for b in kb_res.blockers],
+                "expected_convergent_slots": resolve_slot_split(
+                    full_cfg, total_slots=4, available_prescriptions=len(prescriptions),
+                )[0],
+                "expected_exploration_slots": resolve_slot_split(
+                    full_cfg, total_slots=4, available_prescriptions=len(prescriptions),
+                )[1],
             }
         )
+
+    # 3b. QUICK light-surgery mothers: when FULL mothers are insufficient, let
+    # Station 2 repair promising QUICK bare signals directly (1 cheap QUICK round)
+    # before promotion. Hard structural faults stay excluded.
+    if allow_quick_parents and len(mothers_payload) < int(max_parents):
+        with storage._connect() as conn:
+            qrows = conn.execute(
+                """
+                SELECT alpha_id, expression, canonical_expression, dataset_id, family_id,
+                       universe, delay, neutralization, decay, truncation, sharpe, fitness,
+                       turnover, margin, prod_corr, self_corr, fail_ra_count, checks_json,
+                       yearly_stats_json, long_count, short_count, pnl_json
+                FROM alphas_record
+                WHERE region = ? AND delay = ? AND alpha_id IS NOT NULL
+                  AND status IN ('QUICK_SIMULATED', 'QUICK_CANDIDATE')
+                  AND COALESCE(sharpe, 0) >= ?
+                  AND (long_count IS NULL OR COALESCE(long_count, 0) + COALESCE(short_count, 0) >= 50)
+                ORDER BY sharpe DESC
+                LIMIT 40
+                """,
+                (reg_u, dly, quick_parent_min_sh),
+            ).fetchall()
+
+        _HARD_QUICK_FAULTS = {"CONCENTRATED_WEIGHT", "UNITS", "LOW_TURNOVER"}
+        _REPAIRABLE_QUICK_SYMPTOMS = {
+            "HIGH_TURNOVER", "LOW_SUB_UNIVERSE_SHARPE",
+            "LOW_ROBUST_UNIVERSE_SHARPE", "LOW_FITNESS",
+        }
+        for qrow in qrows:
+            if len(mothers_payload) >= int(max_parents):
+                break
+            row = dict(qrow)
+            aid_s = str(row["alpha_id"])
+            ds_s = str(row.get("dataset_id") or "deu")
+            rounds_done = storage.count_optimization_rounds(aid_s)
+            if rounds_done >= quick_parent_max_rounds:
+                continue
+
+            sim_chk = SimResult(
+                alpha_id=aid_s,
+                expression=str(row.get("canonical_expression") or row.get("expression") or ""),
+                settings=settings_from_dict({
+                    "region": reg_u,
+                    "universe": str(row.get("universe") or "TOP500"),
+                    "delay": int(row.get("delay") or dly),
+                    "neutralization": str(row.get("neutralization") or "INDUSTRY"),
+                    "decay": int(row.get("decay") or 6),
+                    "truncation": float(row.get("truncation") if row.get("truncation") is not None else 0.03),
+                }),
+                sharpe=float(row.get("sharpe") or 0.0),
+                fitness=float(row.get("fitness") or 0.0),
+                margin_bps=normalize_margin_bps(row.get("margin")),
+                long_count=int(row["long_count"]) if row.get("long_count") is not None else None,
+                short_count=int(row["short_count"]) if row.get("short_count") is not None else None,
+                pnl_series=_parse_pnl_json(row.get("pnl_json")) or None,
+            )
+            if is_dead_or_invalid_alpha(sim_chk, full_cfg)[0]:
+                continue
+            try:
+                q_checks = json.loads(row.get("checks_json") or "[]") or []
+            except Exception:
+                q_checks = []
+            if any(
+                isinstance(c, dict)
+                and str(c.get("name") or "").strip().upper() in _HARD_QUICK_FAULTS
+                and str(c.get("result") or "").strip().upper() == "FAIL"
+                for c in q_checks
+            ):
+                continue
+
+            symptoms = diagnose_alpha_symptoms(row, region_cfg, full_cfg)
+            if not any(s in _REPAIRABLE_QUICK_SYMPTOMS for s in symptoms):
+                if float(row.get("sharpe") or 0.0) >= float(
+                    (full_cfg.get("quick_mode") or {}).get("promote_ra_min_sharpe", 1.25)
+                ):
+                    continue
+            primary_sym = symptoms[0] if symptoms else "WEAK_SHARPE_WITH_POTENTIAL"
+            kb_res = kb_store.retrieve_for_symptom(
+                region=reg_u, category=ds_s, symptom=primary_sym,
+                query_hint=str(row.get("canonical_expression") or row.get("expression") or ""),
+            )
+            prescriptions = list(kb_res.prescriptions)
+            if ds_s not in probe_cache_by_ds:
+                probe_cache_by_ds[ds_s] = {
+                    str(p["field_id"]): dict(p)
+                    for p in storage.get_field_probe_profiles(region=reg_u, dataset_id=ds_s)
+                    if p.get("field_id")
+                }
+            fam_key = str(row.get("family_id") or ds_s or "default_family")
+            if fam_counts.get(fam_key, 0) >= 2:
+                continue
+            fam_counts[fam_key] = fam_counts.get(fam_key, 0) + 1
+            attribution = build_failure_attribution(row, region_cfg, probe_cache_by_ds[ds_s])
+
+            mothers_payload.append({
+                "parent_source": "QUICK",
+                "alpha_id": aid_s,
+                "dataset_id": ds_s,
+                "family_id": fam_key,
+                "expression": str(row.get("canonical_expression") or row.get("expression") or ""),
+                "settings": {
+                    "region": reg_u,
+                    "universe": str(row.get("universe") or "TOP500"),
+                    "delay": int(row.get("delay") or dly),
+                    "neutralization": str(row.get("neutralization") or "INDUSTRY"),
+                    "decay": int(row.get("decay") or 6),
+                    "truncation": float(row.get("truncation") if row.get("truncation") is not None else 0.03),
+                    "simulation_mode": "QUICK",
+                },
+                "metrics": {
+                    "sharpe": row.get("sharpe"),
+                    "fitness": row.get("fitness"),
+                    "margin_bps": normalize_margin_bps(row.get("margin")),
+                    "turnover": row.get("turnover"),
+                    "prod_corr": row.get("prod_corr"),
+                    "self_corr": row.get("self_corr"),
+                    "fail_ra_count": int(row.get("fail_ra_count") or 0),
+                },
+                "diagnosed_symptoms": symptoms or [primary_sym],
+                "primary_symptom": primary_sym,
+                "failure_attribution": attribution,
+                "round_number": rounds_done + 1,
+                "allowed_prescription_ids": [p.prescription_id for p in prescriptions],
+                "blocked_tactic_signatures": [b.tactic_signature for b in kb_res.blockers],
+                "prescriptions": [p.model_dump() for p in prescriptions],
+                "blockers": [b.model_dump() for b in kb_res.blockers],
+                "expected_convergent_slots": resolve_slot_split(
+                    full_cfg, total_slots=4, available_prescriptions=len(prescriptions),
+                )[0],
+                "expected_exploration_slots": resolve_slot_split(
+                    full_cfg, total_slots=4, available_prescriptions=len(prescriptions),
+                )[1],
+            })
+            logger.info("[prepare-evolve] Added QUICK light-surgery mother %s (sharpe=%s)", aid_s, row.get("sharpe"))
 
     if not rule_a_payload and not rule_b_payload and not mothers_payload:
         logger.info("[prepare-evolve] No Rule A, Rule B, or Rule C candidates for %s/D%d.", reg_u, dly)
@@ -1067,7 +1219,7 @@ def prepare_evolve_task(
         instructions=[
             "Review payload.rule_b_candidates: approve economically sound pairs or provide custom_expression.",
             "Attribution first: inspect each mother's failure_attribution (failed checks, yearly_summary, field_diagnostics) before designing repairs.",
-            "For EVERY mother in payload.mothers, design EXACTLY 4 slots: slots 1-3 slot_type='convergent' citing allowed_prescription_ids; slot 4 slot_type='exploration' with prescription_id=null.",
+            "For EVERY mother in payload.mothers, design EXACTLY 4 slots following mother.expected_convergent_slots + mother.expected_exploration_slots (default 2+2, may be 1+3 or 0+4 when KB prescriptions are scarce); convergent slots must cite an allowed prescription_id and exploration slots must set prescription_id=null.",
             "Stage A anti-overfit rule: do NOT perform pure numeric parameter fine-tuning unless parent Sharpe > 1.40 & Fitness > 0.90; apply structural upgrades.",
             "NEVER use any tactic_signature listed in a mother's blocked_tactic_signatures.",
             "For PROD_CORRELATION symptoms, strip crowded fields and apply orthogonalization / sparse gating + CROWDING or STATISTICAL neutralization.",
@@ -1117,6 +1269,8 @@ def ingest_evolve_task(
     reg_u = str(ctx["region"]).upper()
     dly = int(ctx.get("delay", 1))
     mode = _resolve_sim_mode(full_cfg, sim_mode or ctx.get("sim_mode"))
+    # Caller explicitly forcing FULL overrides QUICK light-surgery routing.
+    explicit_full = str(sim_mode or "").strip().upper() == "FULL"
     gc = gate_config_from_cfg(full_cfg)
 
     with storage._connect() as conn:
@@ -1212,11 +1366,27 @@ def ingest_evolve_task(
         allowed_pids = set(mother.get("allowed_prescription_ids") or [])
         blocked_sigs = {str(x).strip().lower() for x in (mother.get("blocked_tactic_signatures") or [])}
 
+        # Validate the mother-declared slot split (fallback to config for historical
+        # envelopes, never a hard-coded 3+1).
+        if "expected_convergent_slots" in mother and "expected_exploration_slots" in mother:
+            exp_conv = int(mother["expected_convergent_slots"])
+            exp_exp = int(mother["expected_exploration_slots"])
+            got_conv = sum(1 for s in presc.slots if s.slot_type == "convergent")
+            got_exp = sum(1 for s in presc.slots if s.slot_type == "exploration")
+            if (got_conv, got_exp) != (exp_conv, exp_exp):
+                raise TaskResultValidationError(
+                    f"Parent {presc.parent_alpha_id} slot split mismatch: expected "
+                    f"{exp_conv} convergent + {exp_exp} exploration, got {got_conv} + {got_exp}"
+                )
+
         s_dict = dict(mother["settings"])
         for k, v in (presc.shared_settings_override or {}).items():
             if k in {"neutralization", "decay", "truncation", "max_trade"} and v is not None:
                 s_dict[k] = v
-        s_dict["simulation_mode"] = mode
+        # QUICK light-surgery mothers stay in QUICK (cheap validation) unless the
+        # caller explicitly forced FULL.
+        eff_mode = mode if (explicit_full or str(mother.get("parent_source") or "FULL").upper() != "QUICK") else "QUICK"
+        s_dict["simulation_mode"] = eff_mode
         s_obj = settings_from_dict(s_dict)
 
         slot_exprs: list[str] = []
@@ -1324,6 +1494,37 @@ def ingest_evolve_task(
                 )
             )
             rule_counts[r_label] = rule_counts.get(r_label, 0) + 1
+        # Account for the QUICK surgery round IMMEDIATELY so the same seed is not
+        # re-selected before record_results lands its optimization_runs rows.
+        if str(mother.get("parent_source") or "FULL").upper() == "QUICK" and not explicit_full:
+            try:
+                _qm = mother.get("metrics") or {}
+                storage.record_optimization_run(
+                    task_id=envelope.task_id,
+                    region=reg_u,
+                    category=str(mother.get("dataset_id") or "quick_surgery"),
+                    dataset_id=str(mother.get("dataset_id") or ""),
+                    parent_alpha_id=presc.parent_alpha_id,
+                    symptom_code=str(mother.get("primary_symptom") or "WEAK_SHARPE_WITH_POTENTIAL"),
+                    slot_index=1,
+                    slot_type="quick_surgery",
+                    prescription_id=None,
+                    tactic_signature="quick_light_surgery",
+                    child_expression="",
+                    child_alpha_id=None,
+                    parent_sharpe=_qm.get("sharpe"),
+                    child_sharpe=None,
+                    parent_margin_bps=_qm.get("margin_bps"),
+                    child_margin_bps=None,
+                    parent_fail_ra_count=_qm.get("fail_ra_count"),
+                    child_fail_ra_count=None,
+                    parent_self_corr=_qm.get("self_corr"),
+                    child_self_corr=None,
+                    delta_gate_passed=False,
+                    distilled=False,
+                )
+            except Exception as exc:
+                logger.debug("[ingest-evolve] QUICK surgery round accounting skipped: %s", exc)
         if c_tail:
             logger.warning(
                 "[ingest-evolve] parent %s: %d slot(s) below min_batch_size=%d were not packed",

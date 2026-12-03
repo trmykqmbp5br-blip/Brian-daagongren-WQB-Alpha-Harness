@@ -308,46 +308,37 @@ def test_full_9_step_zero_key_dry_run_closed_loop(tmp_path: Path) -> None:
     allowed_pid = opt_env.context["allowed_prescription_ids"][0]
     symptom_code = opt_env.context["primary_symptom"]
 
+    # Build the response to match the envelope's declared slot split (2+2 by
+    # default, 1+3 when adaptive fallback reduces convergent slots for a scarce KB).
+    exp_conv = int(opt_env.context.get("expected_convergent_slots", 2))
+    conv_exprs = [
+        f"group_rank(winsorize({parent_expr}, std=3), industry)",
+        f"ts_decay_linear(winsorize({parent_expr}, std=4), 6)",
+    ]
+    exp_exprs = [
+        f"rank(winsorize({parent_expr}, std=3))",
+        f"winsorize({parent_expr}, std=3) + rank(fund_cash / fund_assets)",
+        f"ts_zscore({parent_expr}, 20)",
+        f"quantile({parent_expr}, driver='cauchy')",
+    ]
+    _slots = []
+    for idx in range(1, 5):
+        if idx <= exp_conv:
+            _slots.append({
+                "slot_index": idx, "slot_type": "convergent", "prescription_id": allowed_pid,
+                "tactic_signature": f"conv_{idx}",
+                "expression": conv_exprs[(idx - 1) % len(conv_exprs)],
+                "rationale": "KB-guided structural repair",
+            })
+        else:
+            _slots.append({
+                "slot_index": idx, "slot_type": "exploration", "prescription_id": None,
+                "tactic_signature": f"explore_{idx}",
+                "expression": exp_exprs[(idx - exp_conv - 1) % len(exp_exprs)],
+                "rationale": "Controlled exploration",
+            })
     Path(opt_env.expected_result_path).write_text(
-        json.dumps(
-            {
-                "shared_settings_override": {},
-                "slots": [
-                    {
-                        "slot_index": 1,
-                        "slot_type": "convergent",
-                        "prescription_id": allowed_pid,
-                        "tactic_signature": "winsorize_std3+group_rank_ind",
-                        "expression": f"group_rank(winsorize({parent_expr}, std=3), industry)",
-                        "rationale": "Apply winsorize + industry group_rank to stabilize variance",
-                    },
-                    {
-                        "slot_index": 2,
-                        "slot_type": "convergent",
-                        "prescription_id": allowed_pid,
-                        "tactic_signature": "winsorize_std4+ts_decay_6",
-                        "expression": f"ts_decay_linear(winsorize({parent_expr}, std=4), 6)",
-                        "rationale": "Mild winsorize + decay smoothing",
-                    },
-                    {
-                        "slot_index": 3,
-                        "slot_type": "convergent",
-                        "prescription_id": allowed_pid,
-                        "tactic_signature": "winsorize_std3+rank",
-                        "expression": f"rank(winsorize({parent_expr}, std=3))",
-                        "rationale": "Cross-sectional rank after outlier clipping",
-                    },
-                    {
-                        "slot_index": 4,
-                        "slot_type": "exploration",
-                        "prescription_id": None,
-                        "tactic_signature": "explore_cash_overlay",
-                        "expression": f"winsorize({parent_expr}, std=3) + rank(fund_cash / fund_assets)",
-                        "rationale": "Controlled exploration adding net cash confirmation",
-                    },
-                ],
-            }
-        ),
+        json.dumps({"shared_settings_override": {}, "slots": _slots}),
         encoding="utf-8",
     )
 

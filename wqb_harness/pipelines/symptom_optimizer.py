@@ -1,4 +1,9 @@
-"""Task 4: Symptom Diagnoser & "3 Convergent + 1 Exploration" Constrained Optimizer."""
+"""Task 4: Symptom Diagnoser & config-driven convergent/exploration Optimizer.
+
+Slot counts (2+2 by default) live in settings.yaml -> symptom_optimizer and are
+resolved per-envelope by :func:`resolve_slot_split`; Pydantic only validates
+per-slot semantics so historical 3+1 envelopes stay ingestible.
+"""
 from __future__ import annotations
 
 import json
@@ -28,6 +33,29 @@ from wqb_harness.pipelines.enhancer import SimBudgetTracker
 
 logger = logging.getLogger(__name__)
 
+def resolve_slot_split(
+    cfg: dict[str, Any],
+    *,
+    total_slots: int = 4,
+    available_prescriptions: int = 0,
+) -> tuple[int, int]:
+    """Resolve (convergent, exploration) slot counts from config + KB availability.
+
+    Default 2+2 for a 4-slot batch, 4+4 for 8. When `adaptive_slot_fallback`
+    is on and the current mother matched fewer prescriptions than the target
+    convergent count, the remainder is handed to free exploration (1+3 / 0+4)
+    so the AI is not forced to pad weak KB templates.
+    """
+    opt = cfg.get("symptom_optimizer") or {}
+    base_conv = int(opt.get("convergent_slots", 2))
+    base_exp = int(opt.get("exploration_slots", 2))
+    scale = max(1, int(total_slots) // max(1, base_conv + base_exp))
+    target_conv = min(int(total_slots), base_conv * scale)
+    if bool(opt.get("adaptive_slot_fallback", True)):
+        target_conv = min(target_conv, max(0, int(available_prescriptions)))
+    return target_conv, int(total_slots) - target_conv
+
+
 _SYMPTOM_PRIORITY: list[str] = [
     "LOW_SUB_UNIVERSE_SHARPE",
     "LOW_ROBUST_UNIVERSE_SHARPE",
@@ -55,13 +83,19 @@ class OptimizationSlot(BaseModel):
 
 
 class OptimizationBatchResponse(BaseModel):
-    """Strict 4-slot (3+1) or 8-slot (6+2) optimization schema (business slots)."""
+    """4- or 8-slot optimization schema; slot COUNT split is validated at ingest.
+
+    The Pydantic layer only enforces per-slot semantics so that historical 3+1 /
+    6+2 envelopes remain valid. The exact convergent/exploration split for this
+    mother comes from `expected_*_slots` in the envelope context and is checked
+    by `ingest_optimize` / `ingest_evolve_task`.
+    """
 
     shared_settings_override: dict[str, Any] = Field(default_factory=dict)
     slots: list[OptimizationSlot] = Field(..., min_length=4, max_length=8)
 
     @model_validator(mode="after")
-    def _validate_3_plus_1_structure(self) -> "OptimizationBatchResponse":
+    def _validate_slot_semantics(self) -> "OptimizationBatchResponse":
         n_total = len(self.slots)
         if n_total not in (4, 8):
             raise ValueError(f"Optimization batch must contain exactly 4 or 8 slots, got {n_total}")
@@ -72,24 +106,17 @@ class OptimizationBatchResponse(BaseModel):
         if indices != expected_indices:
             raise ValueError(f"slots must have slot_index {expected_indices} exactly, got {indices}")
 
-        n_conv = 3 if n_total == 4 else 6
-        for slot in ordered[:n_conv]:
-            if slot.slot_type != "convergent":
-                raise ValueError(
-                    f"Slot {slot.slot_index} must have slot_type='convergent', got '{slot.slot_type}'"
-                )
-            if not slot.prescription_id or not slot.prescription_id.strip():
-                raise ValueError(
-                    f"Convergent slot {slot.slot_index} must cite a non-empty prescription_id from the task menu"
-                )
-
-        for slot in ordered[n_conv:]:
-            if slot.slot_type != "exploration":
-                raise ValueError(
-                    f"Slot {slot.slot_index} must have slot_type='exploration', got '{slot.slot_type}'"
-                )
-            if slot.prescription_id is not None and slot.prescription_id.strip():
-                raise ValueError(f"Exploration slot {slot.slot_index} must set prescription_id to null/None")
+        for slot in ordered:
+            if slot.slot_type == "convergent":
+                if not slot.prescription_id or not slot.prescription_id.strip():
+                    raise ValueError(
+                        f"Convergent slot {slot.slot_index} must cite a non-empty prescription_id from the task menu"
+                    )
+            elif slot.slot_type == "exploration":
+                if slot.prescription_id is not None and slot.prescription_id.strip():
+                    raise ValueError(
+                        f"Exploration slot {slot.slot_index} must set prescription_id to null/None"
+                    )
 
         self.slots = ordered
         return self
@@ -515,6 +542,10 @@ class SymptomOptimizerPipeline:
 
         allowed_pids = [p.prescription_id for p in prescriptions]
         blocked_sigs = [b.tactic_signature for b in kb_res.blockers]
+        exp_conv, exp_exp = resolve_slot_split(
+            self.cfg, total_slots=batch_slots,
+            available_prescriptions=len(prescriptions),
+        )
         parent_expr_str = str(parent_row.get("canonical_expression") or parent_row["expression"])
         probe_map = {
             str(p["field_id"]): dict(p)
@@ -534,6 +565,8 @@ class SymptomOptimizerPipeline:
                 "parent_tier": int(parent_row.get("tier", 0)),
                 "atom_single_dataset_lock": atom_lock,
                 "batch_slots": batch_slots,
+                "expected_convergent_slots": exp_conv,
+                "expected_exploration_slots": exp_exp,
                 "dataset_field_ids": all_dataset_field_ids,
                 "parent_settings": {
                     "region": parent_row["region"],
@@ -566,9 +599,12 @@ class SymptomOptimizerPipeline:
             },
             instructions=[
                 f"Design EXACTLY {batch_slots} child expressions sharing one shared_settings.",
-                "Slots 1-3 (or 1-6 for 8-slot mode) MUST have slot_type='convergent' and cite a prescription_id from payload.prescriptions.",
+                f"Produce {exp_conv} convergent + {exp_exp} exploration slots (context.expected_convergent_slots + expected_exploration_slots); "
+                + ("No KB prescription matched; use the exploration slots for free structured exploration."
+                   if exp_conv == 0 else
+                   "Convergent slots must cite an allowed prescription_id from payload.prescriptions."),
                 "Do NOT perform pure numeric parameter fine-tuning unless parent Sharpe > 1.40 & Fitness > 0.90; apply structural upgrades.",
-                "Remaining slot(s) MUST have slot_type='exploration' and prescription_id=null; may use companion_fields.",
+                "Every exploration slot MUST have slot_type='exploration' and prescription_id=null; may use companion_fields.",
                 f"ATOM single-dataset lock is {'ENABLED (only same-dataset fields allowed)' if atom_lock else 'UNLOCKED'}.",
                 "NEVER use any tactic_signature listed in payload.blockers, and avoid same-axis double neutralization.",
                 "Return strict JSON matching output_schema.",
@@ -632,6 +668,22 @@ class SymptomOptimizerPipeline:
         primary_symptom = str(ctx["primary_symptom"]).upper()
         allowed_pids = set(ctx.get("allowed_prescription_ids") or [])
         blocked_sigs = {str(s).strip().lower() for s in (ctx.get("blocked_tactic_signatures") or [])}
+
+        # Validate the envelope-declared convergent/exploration split. Historical
+        # envelopes without the keys fall back to resolve_slot_split() using config
+        # and the allowed prescription count (never a hard-coded 3+1).
+        # Only enforce when the envelope explicitly declares the split. Historical
+        # envelopes (3+1 / 6+2) have no keys and stay ingestible unchanged.
+        if "expected_convergent_slots" in ctx and "expected_exploration_slots" in ctx:
+            exp_conv = int(ctx["expected_convergent_slots"])
+            exp_exp = int(ctx["expected_exploration_slots"])
+            got_conv = sum(1 for s in parsed.slots if s.slot_type == "convergent")
+            got_exp = sum(1 for s in parsed.slots if s.slot_type == "exploration")
+            if (got_conv, got_exp) != (exp_conv, exp_exp):
+                raise TaskResultValidationError(
+                    f"Slot split mismatch: expected {exp_conv} convergent + {exp_exp} exploration "
+                    f"slots, got {got_conv} + {got_exp}"
+                )
 
         # Enforce max_rounds_per_parent before spending quota
         max_rounds = int(self.cfg.get("symptom_optimizer", {}).get("max_rounds_per_parent", 2))

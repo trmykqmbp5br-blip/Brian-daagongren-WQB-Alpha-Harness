@@ -61,9 +61,11 @@ def compute_next_action(
     distill_cfg = full_cfg.get("delta_distiller") or {}
     qcfg = full_cfg.get("quick_mode") or {}
     min_batch = batch_bounds(full_cfg, reg_u)[0]
-    min_parent_sharpe = float(
-        (full_cfg.get("symptom_optimizer") or {}).get("min_parent_sharpe", 1.25)
-    )
+    symptom_cfg = full_cfg.get("symptom_optimizer") or {}
+    min_parent_sharpe = float(symptom_cfg.get("min_parent_sharpe", 1.25))
+    allow_quick_parents = bool(symptom_cfg.get("allow_quick_parents", True))
+    quick_parent_min_sh = float(symptom_cfg.get("quick_parent_min_sharpe", 0.90))
+    quick_parent_max_rounds = int(symptom_cfg.get("quick_parent_max_rounds", 1))
     # QUICK_AMPLIFY windows are config-driven (no .py hardcodes).
     amp_neg_max_sh = float(qcfg.get("amplify_neg_max_sharpe", -0.90))
     amp_neg_max_fit = float(qcfg.get("amplify_neg_max_fitness", -0.40))
@@ -337,6 +339,36 @@ def compute_next_action(
             ).fetchone()[0]
             or 0
         )
+        quick_stuck_cnt = 0
+        if allow_quick_parents:
+            quick_stuck_cnt = int(
+                conn.execute(
+                    """
+                    SELECT COUNT(*) FROM alphas_record a
+                    WHERE a.region = ? AND a.delay = ? AND a.alpha_id IS NOT NULL
+                      AND a.status IN ('QUICK_SIMULATED', 'QUICK_CANDIDATE')
+                      AND COALESCE(a.sharpe, 0) >= ?
+                      AND COALESCE(a.sharpe, 0) < ?
+                      AND (
+                        a.checks_json IS NULL
+                        OR (
+                            INSTR(UPPER(a.checks_json), 'HIGH_TURNOVER') > 0
+                            OR INSTR(UPPER(a.checks_json), 'LOW_SUB_UNIVERSE_SHARPE') > 0
+                            OR INSTR(UPPER(a.checks_json), 'LOW_ROBUST_UNIVERSE_SHARPE') > 0
+                            OR INSTR(UPPER(a.checks_json), 'LOW_FITNESS') > 0
+                        )
+                      )
+                      AND (SELECT COUNT(*) FROM optimization_runs o
+                           WHERE o.parent_alpha_id = a.alpha_id) < ?
+                    """,
+                    (
+                        reg_u, dly, quick_parent_min_sh,
+                        float(qcfg.get("promote_ra_min_sharpe", 1.25)),
+                        quick_parent_max_rounds,
+                    ),
+                ).fetchone()[0]
+                or 0
+            )
         pending_seeds = int(
             conn.execute(
                 "SELECT COUNT(*) FROM seed_signals WHERE region = ? AND delay = ? AND universe = ? AND dataset_id = ? AND status = 'PENDING'",
@@ -440,12 +472,14 @@ def compute_next_action(
                 **base_extra,
             }
 
-    # 7. Stuck high-potential parents -> Station 2 prepare-evolve
-    if stuck_cnt > 0:
+    # 7. Stuck high-potential parents (FULL or QUICK) -> Station 2 prepare-evolve
+    if stuck_cnt > 0 or quick_stuck_cnt > 0:
         return {
             "stage": "SYMPTOM_EVOLVE",
             "blocked_by_pending_tasks": False,
-            "count": stuck_cnt,
+            "count": stuck_cnt + quick_stuck_cnt,
+            "full_stuck_count": stuck_cnt,
+            "quick_stuck_count": quick_stuck_cnt,
             "recommended_command": (
                 f"python -m wqb_harness.pipelines.harness_cli prepare-evolve --region {reg_u} --delay {dly}"
             ),

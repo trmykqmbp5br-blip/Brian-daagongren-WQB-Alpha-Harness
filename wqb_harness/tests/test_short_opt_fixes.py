@@ -280,7 +280,7 @@ def test_station2_dead_alpha_filter_round_cap_and_stage_a_guard(tmp_path: Path) 
                 "slots": [
                     {"slot_index": 1, "slot_type": "convergent", "prescription_id": env.payload["mothers"][0]["allowed_prescription_ids"][0], "tactic_signature": "t1", "expression": "ts_rank(f1, 40)", "rationale": "Numeric tweak only"},
                     {"slot_index": 2, "slot_type": "convergent", "prescription_id": env.payload["mothers"][0]["allowed_prescription_ids"][0], "tactic_signature": "t2", "expression": "winsorize(ts_rank(f1, 20), std=3)", "rationale": "Structural upgrade"},
-                    {"slot_index": 3, "slot_type": "convergent", "prescription_id": env.payload["mothers"][0]["allowed_prescription_ids"][0], "tactic_signature": "t3", "expression": "quantile(ts_rank(f1, 20), driver='gaussian')", "rationale": "Structural upgrade"},
+                    {"slot_index": 3, "slot_type": "exploration", "prescription_id": None, "tactic_signature": "t3", "expression": "quantile(ts_rank(f1, 20), driver='gaussian')", "rationale": "Structural exploration"},
                     {"slot_index": 4, "slot_type": "exploration", "prescription_id": None, "tactic_signature": "t4", "expression": "group_rank(ts_rank(f1, 20), subindustry)", "rationale": "Exploration"},
                 ],
             }
