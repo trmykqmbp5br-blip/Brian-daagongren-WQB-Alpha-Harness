@@ -198,13 +198,21 @@ class KBSyncManager:
                 rows = conn.execute("SELECT * FROM community_items WHERE is_cleaned = 0").fetchall()
         kept_fingerprints: set[str] = set()
         seen_item_ids: set[str] = set()
-        for row in rows:
-            if int(dict(row).get("is_cleaned") or 0) == 1:
-                fp = compute_content_fingerprint(str(dict(row).get("qa_summary") or ""))
+        if not force_reclean:
+            # Incremental mode: rows only contains is_cleaned=0, so preload fingerprints
+            # of historically kept posts from a separate query to dedup new items against them.
+            with self.kb_store._connect_fts() as conn:
+                hist_rows = conn.execute(
+                    "SELECT item_id, qa_summary FROM community_items WHERE is_cleaned = 1"
+                ).fetchall()
+            for hr in hist_rows:
+                hd = dict(hr)
+                fp = compute_content_fingerprint(str(hd.get("qa_summary") or ""))
                 if fp and fp not in kept_fingerprints:
-                    # Keep only the first item per fingerprint; later duplicates get dropped.
                     kept_fingerprints.add(fp)
-                    seen_item_ids.add(str(dict(row).get("item_id") or ""))
+                    seen_item_ids.add(str(hd.get("item_id") or ""))
+        # force_reclean=True: kept_fingerprints stays empty here; the main loop
+        # populates it item-by-item (first occurrence wins).
 
         from wqb_harness.core.memory_graph import _slugify
         for row in rows:

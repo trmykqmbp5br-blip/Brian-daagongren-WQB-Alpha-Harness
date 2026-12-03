@@ -5,7 +5,9 @@ import json
 from pathlib import Path
 
 from wqb_harness.core.config import PACKAGE_ROOT
-from wqb_harness.core.forum_cleaner import clean_forum_post_deterministic, is_water_comment
+from wqb_harness.core.forum_cleaner import (
+    clean_forum_post_deterministic, is_water_comment, strip_html_to_text,
+)
 from wqb_harness.core.kb_store import KBStore
 from wqb_harness.core.kb_sync import KBSyncManager
 from wqb_harness.core.storage import StorageManager
@@ -269,3 +271,56 @@ def test_force_reclean_rebuilds_previously_truncated_notes(tmp_path: Path) -> No
     assert "旧截断残篇" not in note
     assert long_body[:100] in note
     assert "...内容超过" not in note
+
+
+# --- v2 fix regression tests (3 issues) ---
+def test_incremental_dedup_loads_historical_fingerprints(tmp_path: Path) -> None:
+    """Incremental kb-sync must dedup new items against already-cleaned history."""
+    from wqb_harness.core.forum_cleaner import compute_content_fingerprint
+    kb = KBStore(kb_dir=tmp_path / "kb")
+    syncer = KBSyncManager(kb)
+    # Historical post already cleaned, with a long body that has a fingerprint.
+    hist_body = ("历史已清洗长文：详解数据集字段回填与覆盖率技巧。" * 6)
+    assert compute_content_fingerprint(hist_body)
+    kb.upsert_community_item(item_id="hist1", title="Historical", qa_summary=hist_body,
+                             symptom_tags="DATA_EXPLORATION", is_cleaned=1)
+    # New uncleaned item with identical body -> must be dropped as duplicate.
+    kb.upsert_community_item(item_id="new1", title="Repost", qa_summary=hist_body,
+                             symptom_tags="DATA_EXPLORATION", is_cleaned=0)
+    stats = syncer.auto_clean_community_corpus(force_reclean=False)
+    assert stats["dropped_duplicate"] == 1
+    assert stats["cleaned_kept"] == 0
+    with kb._connect_fts() as conn:
+        assert conn.execute("SELECT is_cleaned FROM community_items WHERE item_id='new1'").fetchone()[0] == -1
+        assert conn.execute("SELECT is_cleaned FROM community_items WHERE item_id='hist1'").fetchone()[0] == 1
+
+
+def test_plaintext_water_lines_filtered_and_min_body_chars_effective() -> None:
+    """Plain text (no HTML tags) must filter water lines; min_body_chars must be honored."""
+    # A: water lines are removed even from pure plain text.
+    txt = strip_html_to_text("Real technical content about ts_rank and group neutralisation.\n感谢分享\n666\n顶\n学习了")
+    assert "感谢分享" not in txt and "666" not in txt and "顶" not in txt and "学习了" not in txt
+    assert "Real technical content" in txt
+    # B: min_body_chars parameter is the hard floor, not a hardcoded 60.
+    short = "x" * 24
+    r = clean_forum_post_deterministic(title="t", body=short, vote_count=0, min_body_chars=25)
+    assert r.keep is False and r.drop_reason == "body_too_short_or_water"
+    # A 30-char post passes the 25 floor but, with no tags/code and only 1 vote,
+    # is still chatter (long_post_keep_chars guard). With enough votes it is kept.
+    body30 = "y" * 30
+    r2 = clean_forum_post_deterministic(title="t", body=body30, vote_count=0, min_body_chars=25)
+    assert r2.keep is False
+    r3 = clean_forum_post_deterministic(title="t", body=body30, vote_count=9, min_body_chars=25)
+    assert r3.keep is True
+
+
+def test_pre_with_nested_p_div_keeps_newlines() -> None:
+    """Zendesk <pre> with nested <p>/<div> code lines must stay multi-line."""
+    html = ("<pre><p>import sys</p><div>import os</div><p>print(sys, os)</p></pre>")
+    md = strip_html_to_text(html)
+    assert "```" in md
+    assert "import sys" in md and "import os" in md
+    assert "import sysimport os" not in md.replace("\n", "") or "import sys\nimport os" in md
+    # Explicitly assert the two code lines are separated by a newline.
+    code_part = md.split("```")[1]
+    assert "import sys\nimport os" in code_part

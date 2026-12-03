@@ -109,7 +109,9 @@ def _bs4_node_to_markdown(node: Any) -> str:
             level = min(int(name[1]) + 1, 6)  # h1 -> ##
             return "\n\n" + "#" * level + " " + inner.strip() + "\n\n"
         if name == "pre":
-            code_text = n.get_text()  # preserve internal newlines & indentation
+            # Zendesk wraps code lines in nested <p>/<div>; get_text("\n") keeps
+            # each line on its own line instead of gluing them together.
+            code_text = n.get_text("\n")
             return "\n\n```\n" + code_text.strip("\n") + "\n```\n\n"
         if name == "code":
             if n.parent and getattr(n.parent, "name", "") == "pre":
@@ -156,28 +158,8 @@ def _bs4_table_to_markdown(table: Any) -> str:
     return "\n\n" + "\n".join(out) + "\n\n"
 
 
-def strip_html_to_text(raw_html_or_text: str) -> str:
-    """Strip Zendesk HTML to structure-preserving Markdown (tables/headings/fenced code)."""
-    if not raw_html_or_text:
-        return ""
-    text = raw_html_or_text
-    if not ("<" in text and ">" in text):
-        return text.strip()
-    if BeautifulSoup is None:  # pragma: no cover
-        return re.sub(r"<[^>]+>", " ", text).strip()
-
-    try:  # optional markdownify path
-        from markdownify import markdownify as _markdownify  # type: ignore
-        soup_check = BeautifulSoup(text, "html.parser")
-        if soup_check.find(["table", "pre", "h1", "h2", "h3", "h4"]):
-            md = _markdownify(text, heading_style="ATX", bullets="-",
-                              strip=["script", "style", "nav", "footer", "noscript"])
-            text = md if md.strip() else _bs4_node_to_markdown(BeautifulSoup(text, "html.parser"))
-        else:
-            text = _bs4_node_to_markdown(BeautifulSoup(text, "html.parser"))
-    except Exception:
-        text = _bs4_node_to_markdown(BeautifulSoup(text, "html.parser"))
-
+def _filter_and_normalize_lines(text: str) -> str:
+    """Drop water/comment lines and normalize blank lines outside fenced code blocks."""
     lines: list[str] = []
     in_fence = False
     for raw_line in text.splitlines():
@@ -197,6 +179,32 @@ def strip_html_to_text(raw_html_or_text: str) -> str:
             continue
         lines.append(line)
     return "\n".join(lines).strip()
+
+
+def strip_html_to_text(raw_html_or_text: str) -> str:
+    """Strip Zendesk HTML to structure-preserving Markdown (tables/headings/fenced code)."""
+    if not raw_html_or_text:
+        return ""
+    text = raw_html_or_text
+    if not ("<" in text and ">" in text):
+        # Plain text still needs the same water-line filtering as the HTML path.
+        return _filter_and_normalize_lines(text)
+    if BeautifulSoup is None:  # pragma: no cover
+        return re.sub(r"<[^>]+>", " ", text).strip()
+
+    try:  # optional markdownify path
+        from markdownify import markdownify as _markdownify  # type: ignore
+        soup_check = BeautifulSoup(text, "html.parser")
+        if soup_check.find(["table", "pre", "h1", "h2", "h3", "h4"]):
+            md = _markdownify(text, heading_style="ATX", bullets="-",
+                              strip=["script", "style", "nav", "footer", "noscript"])
+            text = md if md.strip() else _bs4_node_to_markdown(BeautifulSoup(text, "html.parser"))
+        else:
+            text = _bs4_node_to_markdown(BeautifulSoup(text, "html.parser"))
+    except Exception:
+        text = _bs4_node_to_markdown(BeautifulSoup(text, "html.parser"))
+
+    return _filter_and_normalize_lines(text)
 
 
 def truncate_at_structure_boundary(text: str, max_chars: int) -> str:
@@ -311,8 +319,15 @@ def clean_forum_post_deterministic(
 
     fingerprint = compute_content_fingerprint(clean_b)
 
-    if (len(combined) < 60 and not code_matches and not detected_symptoms
-            and not detected_concepts and int(vote_count) <= 1):
+    # Hard floor from settings.yaml (cleaner_min_body_chars, default 25).
+    if len(combined) < min_body_chars and not code_matches and not detected_concepts:
+        return CleanedPostResult(keep=False, clean_title=clean_t, clean_body=combined,
+                                 drop_reason="body_too_short_or_water", content_fingerprint=fingerprint)
+    # Short/no-signal posts with no code/tags and only trivial votes are chatter.
+    # long_post_keep_chars protects substantive long-form posts from this rule.
+    if (len(combined) < long_post_keep_chars and not code_matches
+            and not detected_symptoms and not detected_concepts
+            and int(vote_count) <= min_votes_without_code):
         return CleanedPostResult(keep=False, clean_title=clean_t, clean_body=combined,
                                  drop_reason="body_too_short_or_water", content_fingerprint=fingerprint)
 
