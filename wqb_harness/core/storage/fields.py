@@ -133,6 +133,57 @@ class FieldsMixin:
             "same_delay_focused_fields": same_delay_focused_fields,
         }
 
+    # ------------------------------------------------------------------
+    # Station-1 AI dataset verdicts
+    # ------------------------------------------------------------------
+    def record_dataset_verdict(
+        self,
+        *,
+        region: str,
+        delay: int,
+        dataset_id: str,
+        verdict: str,
+        reason: str = "",
+        source: str = "station1_ai",
+    ) -> None:
+        """Append one AI dataset verdict (audit trail; never overwrites history)."""
+        try:
+            with self._connect() as conn:
+                conn.execute(
+                    "INSERT INTO dataset_verdicts (region, delay, dataset_id, verdict, reason, source) "
+                    "VALUES (?,?,?,?,?,?)",
+                    (str(region).upper(), int(delay), str(dataset_id),
+                     str(verdict), str(reason)[:600], str(source)),
+                )
+        except Exception:  # pragma: no cover - verdict logging must never break a run
+            pass
+
+    def latest_dataset_verdicts(
+        self,
+        *,
+        region: str,
+        delay: int,
+    ) -> dict[str, dict[str, Any]]:
+        """Most recent verdict per dataset (used by the conductor to honour "abandon")."""
+        out: dict[str, dict[str, Any]] = {}
+        try:
+            with self._connect() as conn:
+                rows = conn.execute(
+                    "SELECT dataset_id, verdict, reason, source, created_at FROM dataset_verdicts "
+                    "WHERE region = ? AND delay = ? ORDER BY id ASC",
+                    (str(region).upper(), int(delay)),
+                ).fetchall()
+        except Exception:  # pragma: no cover - old DB without the table
+            return out
+        for r in rows:
+            out[str(r["dataset_id"])] = {
+                "verdict": str(r["verdict"]),
+                "reason": str(r["reason"] or ""),
+                "source": str(r["source"] or ""),
+                "created_at": str(r["created_at"] or ""),
+            }
+        return out
+
     def check_fields_allowed(
         self,
         fields: Iterable[str],

@@ -294,6 +294,20 @@ CREATE TABLE IF NOT EXISTS notifications (
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     read_at TIMESTAMP
 );
+
+-- 15. Station-1 AI dataset verdicts (audit trail for the AI-owned decision)
+CREATE TABLE IF NOT EXISTS dataset_verdicts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    region TEXT NOT NULL,
+    delay INTEGER NOT NULL DEFAULT 1,
+    dataset_id TEXT NOT NULL,
+    verdict TEXT NOT NULL,
+    reason TEXT NOT NULL DEFAULT '',
+    source TEXT NOT NULL DEFAULT 'station1_ai',
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_dataset_verdicts_scope
+    ON dataset_verdicts(region, delay, dataset_id, created_at);
 """
 
 
@@ -315,6 +329,7 @@ _TABLE_NAMES: tuple[str, ...] = (
     "submit_ledger",
     "review_decisions",
     "notifications",
+    "dataset_verdicts",
 )
 
 

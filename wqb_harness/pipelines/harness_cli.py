@@ -330,6 +330,8 @@ def _build_parser(default_max_sims: int) -> argparse.ArgumentParser:
     p_pd = sub.add_parser("prepare-distill", parents=[common], help="Export Delta-Gate breakthroughs for distillation")
     p_pd.add_argument("--region", default="USA")
     p_pd.add_argument("--dataset", default=None)
+    p_pd.add_argument("--max-items", type=int, default=None,
+                      help="Batch size for this distillation round (default from settings)")
 
     p_id = sub.add_parser("ingest-distill", parents=[common], help="Write distilled playbooks to Layer 1 Markdown")
     p_id.add_argument("--result", required=True)
@@ -819,6 +821,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     region=args.region,
                     dataset_id=args.dataset,
                     dry_run=bool(args.dry_run),
+                    max_items=getattr(args, "max_items", None),
                 )
                 return 0
             if args.command == "ingest-distill":

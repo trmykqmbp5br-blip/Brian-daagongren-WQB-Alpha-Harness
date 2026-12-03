@@ -374,6 +374,8 @@ delta_distiller:
   blocker_min_parent_sharpe: 1.0       # 仅当母本 Sharpe >= 1.0 时失败才计入连败（防弱母本误杀好手法）
   blocker_min_distinct_parents: 2      # 至少在 >= 2 个不同母本上失败才晋升为区域 Blocker
   distill_min_distinct_parents: 2      # 至少在 >= 2 个不同母本上复现正向增益才升入主决策树（单母本记为候选记忆）
+  batch_size: 10                       # 每轮最多蒸馏多少条突破；过大的单个信封会变成「一卡全卡」
+  stale_alert_hours: 12                # 突破滞留超过这个时长就在 handoff 里标红
 
 datafields_cache:
   stale_days: 14                       # 本地 SQLite 官方字段缓存有效期（天）

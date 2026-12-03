@@ -30,6 +30,19 @@ from wqb_harness.pipelines.handoff import build_handoff_summary
 logger = logging.getLogger("wqb_harness.orchestrator")
 
 
+def _hours_since(iso_ts: str) -> float | None:
+    """Age of an ISO timestamp in hours, or None when it cannot be parsed."""
+    if not iso_ts:
+        return None
+    try:
+        stamp = datetime.fromisoformat(iso_ts.replace("Z", "+00:00"))
+        if stamp.tzinfo is None:
+            stamp = stamp.replace(tzinfo=timezone.utc)
+        return round((datetime.now(timezone.utc) - stamp).total_seconds() / 3600.0, 1)
+    except (ValueError, TypeError):
+        return None
+
+
 def compute_next_action(
     storage: StorageManager,
     exchange: TaskExchange,
@@ -44,6 +57,7 @@ def compute_next_action(
     full_cfg = cfg if cfg is not None else load_settings()
     reg_u = region.upper()
     dly = int(delay)
+    distill_cfg = full_cfg.get("delta_distiller") or {}
 
     # 1. Pending TaskEnvelopes take strict precedence (WAITING_FOR_AI)
     pending_tasks = exchange.list_pending_tasks()
@@ -59,7 +73,44 @@ def compute_next_action(
             ),
         }
 
-    # 2. Resolve target (region, delay, universe, dataset)
+    # 2. Undistilled Delta-Gate breakthroughs -> Station 4 (HARD BLOCKER)
+    #
+    # This used to be a soft suggestion further down the chain, so a mining loop that
+    # kept producing PREPARE_HYPOTHESIS simply starved it. The audit found 57
+    # delta_gate_passed runs with distilled=0 and one envelope sitting unprocessed for
+    # 24h: the whole learning loop was stalled while Station 2 kept doing surgery with
+    # no new knowledge. Knowledge capture now gates further exploration.
+    breakthroughs = storage.fetch_undistilled_breakthroughs(region=reg_u)
+    if breakthroughs:
+        batch_size = int(distill_cfg.get("batch_size", 10))
+        oldest_at = str(breakthroughs[0].get("created_at") or "") if breakthroughs else ""
+        waited_h = _hours_since(oldest_at)
+        return {
+            "stage": "DISTILL_BREAKTHROUGHS",
+            "blocked_by_pending_tasks": False,
+            "blocking": True,
+            "count": len(breakthroughs),
+            "batch_size": batch_size,
+            "batches_remaining": max(1, -(-len(breakthroughs) // max(1, batch_size))),
+            "oldest_breakthrough_age_h": waited_h,
+            "reason": (
+                f"{len(breakthroughs)} Delta-Gate breakthrough(s) are not distilled; "
+                "further mining is blocked until the knowledge is captured "
+                "(KB 45182799569559: back-test results must feed the next round)"
+            ),
+            "recommended_command": (
+                f"python -m wqb_harness.pipelines.harness_cli prepare-distill "
+                f"--region {reg_u} --max-items {batch_size}"
+            ),
+            # base_extra is not built yet at this point (dataset resolution happens
+            # below), so the minimal identity is supplied explicitly.
+            "region": reg_u,
+            "delay": dly,
+            "dataset_id": dataset_id,
+            "blocked_by_pending_tasks": False,
+        }
+
+    # 3. Resolve target (region, delay, universe, dataset)
     univ_u = universe.upper() if universe else ("TOP3000" if reg_u == "USA" else "TOP500")
     ds_sel = dataset_id
     if not ds_sel:
@@ -85,6 +136,15 @@ def compute_next_action(
             from wqb_harness.pipelines.dataset_triage import exhausted_dataset_ids
 
             exhausted_ds = exhausted_dataset_ids(storage, region=reg_u, delay=dly, cfg=full_cfg)
+            # The Station-1 AI may have ABANDONED a dataset outright (KB: the AI owns the
+            # direction call). Honour it alongside the statistical triage so the AI is not
+            # asked the same question every round and then ignored.
+            try:
+                for _ds, _v in storage.latest_dataset_verdicts(region=reg_u, delay=dly).items():
+                    if _v.get("verdict") == "abandon":
+                        exhausted_ds.add(_ds)
+            except Exception:
+                pass
             if ds_sel in exhausted_ds:
                 fresh = [
                     str(c).split("/")[3]
@@ -134,7 +194,7 @@ def compute_next_action(
         "ready_for_ranking_count": audited_ready,
     }
 
-    # 3. Complete field snapshot check
+    # 4. Complete field snapshot check
     cached_fields = storage.get_cached_datafields(
         region=reg_u, delay=dly, universe=univ_u, dataset_id=ds_sel, require_complete=True,
     )
@@ -145,19 +205,6 @@ def compute_next_action(
             "recommended_command": (
                 f"python -m wqb_harness.pipelines.harness_cli sync-fields "
                 f"--targets {reg_u}/{dly}/{univ_u} --datasets {ds_sel}"
-            ),
-            **base_extra,
-        }
-
-    # 4. Undistilled Delta-Gate breakthroughs -> Station 4
-    breakthroughs = storage.fetch_undistilled_breakthroughs(region=reg_u)
-    if breakthroughs:
-        return {
-            "stage": "DISTILL_BREAKTHROUGHS",
-            "blocked_by_pending_tasks": False,
-            "count": len(breakthroughs),
-            "recommended_command": (
-                f"python -m wqb_harness.pipelines.harness_cli prepare-distill --region {reg_u}"
             ),
             **base_extra,
         }

@@ -184,6 +184,11 @@ def _expand_template(
 
     if template_name.startswith("custom:"):
         cname = template_name.split(":", 1)[1]
+        # {pillar} means "all fields of the named pillar"; with a single pillar the
+        # whole flat field list is the natural expansion.
+        pillar_names_for_shorthand = (
+            list(pillars.get(pillar_names[0]) or []) if len(pillar_names) == 1 else flat_fields
+        )
         ctemps = spec.get("custom_templates") or {}
         if cname not in ctemps:
             raise SpecValidationError(f"Unknown custom template '{cname}'")
@@ -197,6 +202,22 @@ def _expand_template(
         expanded = re.sub(r"\{field:([^}]+)\}", _rep_named, tmpl)
         if crowd_expr is not None:
             expanded = expanded.replace("{crowd}", crowd_expr)
+        # {pillar} was documented in config/hypothesis_templates.yaml and in this module's
+        # docstring but never implemented, so an AI that followed the docs emitted a
+        # literal "{pillar}" into the expression and failed AST parsing. Expand it to a
+        # rank() of the pillar's fields so the documented contract actually holds.
+        if "{pillar}" in expanded:
+            pillar_terms = [
+                f"rank({_wf(pf)})" for pf in pillar_names_for_shorthand
+            ]
+            if not pillar_terms:
+                raise SpecValidationError(
+                    "custom template uses {pillar} but the spec defines no pillars"
+                )
+            glue = "add(" * (len(pillar_terms) - 1) + pillar_terms[0]
+            for term in pillar_terms[1:]:
+                glue += ", " + term + ")"
+            expanded = expanded.replace("{pillar}", glue)
 
         if "{field}" in expanded:
             target_fields = list(cdef.get("fields") or flat_fields)
@@ -649,6 +670,13 @@ class HypothesisSpecResponse(BaseModel):
     rationale: str = Field(..., min_length=15)
     pillars: dict[str, list[str]] = Field(..., min_length=1)
     crowding_field: str | None = None
+    # The AI owns the "is this dataset worth more simulations" call, because that is a
+    # question only the global evidence can answer - and only the AI can weigh it
+    # against the economic thesis. Everything here is validated server-side, so the
+    # decision is auditable rather than an opaque override.
+    dataset_verdict: Literal["continue", "triage", "abandon"] = "continue"
+    dataset_verdict_reason: str = Field(default="", max_length=600)
+    preferred_dataset: str | None = None
     templates: list[str] = Field(default_factory=list)
     # BUG-04: accept BOTH a plain list (auto-named ``ai_1..ai_N``) and an explicit
     # ``{name: template}`` mapping so AI-authored specs can reference
@@ -659,6 +687,83 @@ class HypothesisSpecResponse(BaseModel):
     grid: dict[str, Any] = Field(default_factory=dict)
     backfill_window: int = 63
     max_group_backfill: int = 2
+
+
+
+
+# Station 1 is EXPLORATION. Lesson 61 is a submit-time routing fact enforced by the
+# gate (hard in FULL, warn in QUICK) and by alpha_submitter - telling the AI to satisfy
+# it here is what pushed generation toward padded, over-smoothed expressions. The AI
+# should optimise for signal quality; compliance is Python's job.
+EXPLORATION_HYGIENE_RULE = (
+    "Signal-first hygiene: keep each template clean (2-5 unique ops, at most ONE nested "
+    "ts_* layer, 1-3 fields). NEVER pad nested ts_rank(ts_delta(ts_mean(...))) or "
+    "ts_std_dev(abs(...)) just to raise the operator count. Lesson 61 (unique_ops<=8 AND "
+    "non_group_fields<=3 on D1 is force-routed to Power Pool) is enforced by the harness "
+    "at FULL/submit time - you do NOT need to satisfy it while exploring. To widen an "
+    "alpha legitimately, combine 4+ distinct fields instead of adding operators."
+)
+
+
+def build_dataset_landscape(
+    storage: StorageManager,
+    *,
+    region: str,
+    delay: int,
+    cfg: dict[str, Any] | None = None,
+    max_lines: int = 20,
+) -> dict[str, Any]:
+    """Constant-size cross-dataset L2 digest for the Station-1 AI.
+
+    KB 45182799569559 requires L2 to answer "which direction is worth continuing and
+    which should be abandoned", and to stay a FIXED number of lines however many waves
+    have run. The harness previously fed the AI a single dataset (scope=dataset), so it
+    structurally could not see that a dataset had produced 0 candidates in 284 tries.
+
+    This gives the AI the same global view the conductor has, which is what makes an
+    AI-side dataset decision meaningful rather than decorative.
+    """
+    from wqb_harness.pipelines.dataset_triage import triage_datasets
+
+    res = triage_datasets(storage, region=region, delay=delay, cfg=cfg)
+    exhausted = res["buckets"]["exhausted"]
+    triage = res["buckets"]["triage"]
+    alive = res["buckets"]["continue"]
+
+    lines: list[str] = [f"### Dataset Landscape ({res['region']}/D{res['delay']})"]
+    lines.append("#### EXHAUSTED - do not propose pillars from these")
+    for row in exhausted[:6]:
+        lines.append(
+            f"- {row['dataset_id']}: {row['sims']} sims, 0 hits, "
+            f"best Sharpe {row['best_sharpe']:.2f}"
+        )
+    if not exhausted:
+        lines.append("- None")
+    lines.append("#### TRIAGE - had hits before, recently barren")
+    for row in triage[:5]:
+        lines.append(
+            f"- {row['dataset_id']}: {row['hit_rate']:.1%} hit-rate, "
+            f"{row['consecutive_barren_batches']} barren batches, best {row['best_sharpe']:.2f}"
+        )
+    if not triage:
+        lines.append("- None")
+    lines.append("#### ALIVE - still producing candidates")
+    for row in alive[:8]:
+        lines.append(
+            f"- {row['dataset_id']}: {row['hits']}/{row['sims']} hits "
+            f"({row['hit_rate']:.0%}), best {row['best_sharpe']:.2f}"
+        )
+    if not alive:
+        lines.append("- None")
+
+    capped = lines[: max(4, int(max_lines))]
+    return {
+        "digest_markdown": "\n".join(capped),
+        "exhausted": [r["dataset_id"] for r in exhausted],
+        "triage": [r["dataset_id"] for r in triage],
+        "alive": [r["dataset_id"] for r in alive],
+        "summary": res["summary"],
+    }
 
 
 def prepare_hypothesis_task(
@@ -746,6 +851,11 @@ def prepare_hypothesis_task(
         dataset_id=dataset_id,
     )
     builtin_names = sorted(load_builtin_templates_meta().keys())
+    # Give the AI the same global view the conductor has, so its dataset verdict is
+    # informed rather than decorative (KB 45182799569559 L2: fixed ~20 lines).
+    dataset_landscape = build_dataset_landscape(
+        storage, region=reg_u, delay=dly, cfg=full_cfg,
+    )
 
     env = exchange.create_envelope(
         task_type="hypothesis_spec",
@@ -759,16 +869,26 @@ def prepare_hypothesis_task(
             "slot_recommendations": handoff_summary.get("slot_recommendations", []),
             "kb_pyramid": kb_pyramid,
             "relay_feedback": relay_feedback,
+            "dataset_landscape": dataset_landscape,
         },
         instructions=[
             "Design a grounded economic hypothesis Spec using ONLY the provided field IDs.",
             "Cite at least one KB prescription or rule in kb_citations and declare a concrete falsification_rule.",
-            f"Respect Lesson 61 for slot_type={resolved_slot}: D1 PURE_ATOM/PYRAMID_RA needs unique_ops>8 or non_group_fields>3 (else the platform force-routes to PPA and returns HTTP 403 once the PPA quota is gone); PPA needs delay=1, unique_ops<=8, non_group_fields<=3.",
-            "In custom_templates, use {field} (iterates over all pillar fields), {field:<exact_field_id>}, and optional {crowd}.",
+            EXPLORATION_HYGIENE_RULE,
+            "In custom_templates you may use {field} (one expression per pillar field), "
+            "{field:<exact_field_id>}, and optional {crowd}. To build a WIDE alpha in ONE "
+            "expression, write several {field:<id>} placeholders in the same template - "
+            "{field} on its own yields single-field expressions by construction.",
+            "VERDICT: context.dataset_landscape lists every dataset in this region/delay as "
+            "EXHAUSTED / TRIAGE / ALIVE. Set dataset_verdict to continue, triage or abandon "
+            "for the current dataset and justify it in dataset_verdict_reason using those "
+            "numbers. Set preferred_dataset only when a different one is better; it must "
+            "not be marked EXHAUSTED.",
             "Echo context/envelope_sha256 into envelope_sha256 and return strict JSON matching output_schema.",
         ],
         payload={
             "dataset_id": dataset_id,
+            "dataset_landscape_md": dataset_landscape["digest_markdown"],
             "builtin_templates": builtin_names,
             "fields": clean_fields,
         },
@@ -806,6 +926,59 @@ def ingest_hypothesis_task(
 
     ctx = envelope.context
     reg_u = str(ctx["region"]).upper()
+
+    # --- The AI owns the dataset decision; Python only enforces the hard boundaries. ---
+    # A verdict of "abandon" is acted on immediately; a "preferred_dataset" is accepted
+    # only if it is not already EXHAUSTED, so an LLM hallucination can never redirect a
+    # whole wave at a dataset we have measured as dead.
+    landscape = ctx.get("dataset_landscape") or {}
+    exhausted = {str(d) for d in (landscape.get("exhausted") or [])}
+    alive = {str(d) for d in (landscape.get("alive") or [])}
+    requested_ds = str(ctx.get("dataset_id") or "")
+    verdict_reason = parsed.dataset_verdict_reason or ""
+
+    if parsed.dataset_verdict == "abandon":
+        storage.record_dataset_verdict(
+            region=reg_u,
+            delay=int(ctx["delay"]),
+            dataset_id=requested_ds,
+            verdict="abandon",
+            reason=verdict_reason or "AI verdict: abandon",
+            source="station1_ai",
+        )
+        raise TaskResultValidationError(
+            "AI abandoned dataset " + repr(requested_ds) + ": "
+            + (verdict_reason or "no reason given")
+            + ". The conductor will pick a different dataset; no wave was compiled."
+        )
+
+    effective_ds = requested_ds
+    if parsed.preferred_dataset:
+        want = str(parsed.preferred_dataset).strip()
+        if want and want != requested_ds:
+            if want in exhausted:
+                logger.warning(
+                    "[ingest-hypothesis] AI preferred %s but it is EXHAUSTED; keeping %s",
+                    want, requested_ds,
+                )
+            elif alive and want not in alive:
+                logger.warning(
+                    "[ingest-hypothesis] AI preferred %s is not in the cached landscape; "
+                    "keeping %s", want, requested_ds,
+                )
+            else:
+                logger.info(
+                    "[ingest-hypothesis] AI switched dataset %s -> %s", requested_ds, want,
+                )
+                effective_ds = want
+    storage.record_dataset_verdict(
+        region=reg_u,
+        delay=int(ctx["delay"]),
+        dataset_id=requested_ds,
+        verdict=parsed.dataset_verdict,
+        reason=verdict_reason,
+        source="station1_ai",
+    )
     blockers = kb_store.load_blockers(reg_u, category=str(ctx.get("category") or ctx["dataset_id"]))
     blocked_sigs = [b.tactic_signature.strip().lower() for b in blockers if b.tactic_signature.strip()]
     blocked_templates = (

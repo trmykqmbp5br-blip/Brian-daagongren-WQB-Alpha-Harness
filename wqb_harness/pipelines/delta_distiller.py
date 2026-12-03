@@ -212,9 +212,18 @@ class DeltaDistillerPipeline:
         region: str | None = None,
         dataset_id: str | None = None,
         dry_run: bool = False,
+        max_items: int | None = None,
     ) -> Path | None:
-        """Export Delta-Gate breakthroughs (``delta_gate_passed=1 AND distilled=0``) into a task envelope."""
-        runs = self.storage.fetch_undistilled_breakthroughs(region=region, dataset_id=dataset_id)
+        """Export Delta-Gate breakthroughs (``delta_gate_passed=1 AND distilled=0``) into a task envelope.
+
+        ``max_items`` batches the round so one large backlog cannot become a single
+        all-or-nothing envelope that stalls the whole learning loop.
+        """
+        if max_items is None:
+            max_items = int((self.cfg.get("delta_distiller") or {}).get("batch_size", 10))
+        runs = self.storage.fetch_undistilled_breakthroughs(
+            region=region, dataset_id=dataset_id, limit=max_items,
+        )
         if not runs:
             logger.info("[DeltaDistiller] No undistilled breakthroughs found.")
             return None

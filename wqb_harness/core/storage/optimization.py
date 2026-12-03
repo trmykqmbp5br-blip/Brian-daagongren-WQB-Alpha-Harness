@@ -268,8 +268,14 @@ class OptimizationMixin:
         *,
         region: str | None = None,
         dataset_id: str | None = None,
+        limit: int | None = None,
     ) -> list[dict[str, Any]]:
-        """Fetch optimization runs that passed Delta Gate and have not yet been distilled."""
+        """Fetch optimization runs that passed Delta Gate and have not yet been distilled.
+
+        ``limit`` caps one distillation round. Batching matters: a single envelope
+        carrying every breakthrough (56 were found in the 2026-12-03 audit) becomes an
+        all-or-nothing task - if it is never completed, nothing is learned at all.
+        """
         sql = "SELECT * FROM optimization_runs WHERE delta_gate_passed = 1 AND distilled = 0"
         params: list[Any] = []
         if region:
@@ -279,6 +285,9 @@ class OptimizationMixin:
             sql += " AND dataset_id = ?"
             params.append(dataset_id)
         sql += " ORDER BY id ASC"
+        if limit is not None and int(limit) > 0:
+            sql += " LIMIT ?"
+            params.append(int(limit))
         with self._connect() as conn:
             rows = conn.execute(sql, params).fetchall()
         return [dict(r) for r in rows]
