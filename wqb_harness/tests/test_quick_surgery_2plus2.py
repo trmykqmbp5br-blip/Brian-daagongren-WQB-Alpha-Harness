@@ -158,3 +158,65 @@ def test_hard_structural_fault_quick_seed_filtered(tmp_path: Path) -> None:
         env = ex.load_envelope(Path(env_path))
         assert not any(m["alpha_id"] == "QHARD"
                        for m in env.payload.get("mothers", []))
+
+
+# ---------------------------------------------------------------------------
+# 6-7. Orchestrator / prepare_evolve口径一致: low-coverage and DISTINCT task_id.
+# ---------------------------------------------------------------------------
+def test_low_coverage_quick_seed_not_counted(tmp_path: Path) -> None:
+    """long_count+short_count<50 must not produce a SYMPTOM_EVOLVE spin."""
+    cfg = copy.deepcopy(CFG)
+    db = tmp_path / "low.db"
+    st = StorageManager(db_path=db, config=cfg)
+    with st._connect() as conn:
+        conn.execute(
+            "INSERT INTO dataset_snapshots (region,delay,universe,instrument_type,dataset_id,is_complete,updated_at) "
+            "VALUES('DEU',1,'TOP500','EQUITY','ds1',1,datetime('now'))"
+        )
+        conn.execute(
+            "INSERT INTO alphas_record (md5_hash, alpha_id, expression, canonical_expression, "
+            "region, universe, delay, neutralization, decay, truncation, status, sharpe, fitness, "
+            "long_count, short_count, checks_json) "
+            "VALUES ('low_md5','QLOW','rank(f1)','rank(f1)','DEU','TOP500',1,'INDUSTRY',6,0.03,"
+            "'QUICK_SIMULATED',1.05,0.84,10,10,?)",
+            (json.dumps([{"name": "HIGH_TURNOVER", "result": "FAIL"}]),),
+        )
+    ex = TaskExchange(tasks_dir=tmp_path / "tasks", config=cfg)
+    action = compute_next_action(st, ex, region="DEU", delay=1,
+                                 dataset_id="ds1", cfg=cfg)
+    assert action.get("quick_stuck_count", 0) == 0
+    assert action["stage"] != "SYMPTOM_EVOLVE"
+
+
+def test_round_count_uses_distinct_task_ids(tmp_path: Path) -> None:
+    """4 slot rows from ONE task count as 1 round, not 4 (max_rounds=1 still full)."""
+    cfg = copy.deepcopy(CFG)
+    db = tmp_path / "rounds.db"
+    st = StorageManager(db_path=db, config=cfg)
+    with st._connect() as conn:
+        conn.execute(
+            "INSERT INTO dataset_snapshots (region,delay,universe,instrument_type,dataset_id,is_complete,updated_at) "
+            "VALUES('DEU',1,'TOP500','EQUITY','ds1',1,datetime('now'))"
+        )
+        conn.execute(
+            "INSERT INTO alphas_record (md5_hash, alpha_id, expression, canonical_expression, "
+            "region, universe, delay, neutralization, decay, truncation, status, sharpe, fitness, "
+            "long_count, short_count, checks_json) "
+            "VALUES ('r_md5','QRND','rank(f1)','rank(f1)','DEU','TOP500',1,'INDUSTRY',6,0.03,"
+            "'QUICK_SIMULATED',1.05,0.84,60,60,?)",
+            (json.dumps([{"name": "HIGH_TURNOVER", "result": "FAIL"}]),),
+        )
+        for slot in range(4):
+            conn.execute(
+                "INSERT INTO optimization_runs (task_id, region, category, dataset_id, parent_alpha_id, "
+                "symptom_code, slot_index, slot_type, tactic_signature, child_expression, child_alpha_id, "
+                "delta_gate_passed, distilled) "
+                "VALUES ('one_task','DEU','ds1','ds1','QRND','HIGH_TURNOVER',?,'quick_surgery',"
+                "'quick_light_surgery','','',0,0)",
+                (slot + 1,),
+            )
+    ex = TaskExchange(tasks_dir=tmp_path / "tasks", config=cfg)
+    assert st.count_optimization_rounds("QRND") == 1
+    action = compute_next_action(st, ex, region="DEU", delay=1,
+                                 dataset_id="ds1", cfg=cfg)
+    assert action.get("quick_stuck_count", 0) == 0

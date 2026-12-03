@@ -11,6 +11,7 @@ Python owns the train track:
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 from pathlib import Path
 from typing import Any
@@ -341,34 +342,43 @@ def compute_next_action(
         )
         quick_stuck_cnt = 0
         if allow_quick_parents:
-            quick_stuck_cnt = int(
-                conn.execute(
-                    """
-                    SELECT COUNT(*) FROM alphas_record a
-                    WHERE a.region = ? AND a.delay = ? AND a.alpha_id IS NOT NULL
-                      AND a.status IN ('QUICK_SIMULATED', 'QUICK_CANDIDATE')
-                      AND COALESCE(a.sharpe, 0) >= ?
-                      AND COALESCE(a.sharpe, 0) < ?
-                      AND (
-                        a.checks_json IS NULL
-                        OR (
-                            INSTR(UPPER(a.checks_json), 'HIGH_TURNOVER') > 0
-                            OR INSTR(UPPER(a.checks_json), 'LOW_SUB_UNIVERSE_SHARPE') > 0
-                            OR INSTR(UPPER(a.checks_json), 'LOW_ROBUST_UNIVERSE_SHARPE') > 0
-                            OR INSTR(UPPER(a.checks_json), 'LOW_FITNESS') > 0
-                        )
-                      )
-                      AND (SELECT COUNT(*) FROM optimization_runs o
-                           WHERE o.parent_alpha_id = a.alpha_id) < ?
-                    """,
-                    (
-                        reg_u, dly, quick_parent_min_sh,
-                        float(qcfg.get("promote_ra_min_sharpe", 1.25)),
-                        quick_parent_max_rounds,
-                    ),
-                ).fetchone()[0]
-                or 0
-            )
+            # Filter with the SAME criteria as prepare_evolve_task's QUICK-mother
+            # selection (hard faults / low coverage excluded, rounds counted by
+            # DISTINCT task_id) so the conductor can never dispatch SYMPTOM_EVOLVE
+            # for a seed that prepare-evolve will silently drop -> empty-loop spin.
+            _hard_quick_faults = {"CONCENTRATED_WEIGHT", "UNITS", "LOW_TURNOVER"}
+            quick_rows = conn.execute(
+                """
+                SELECT a.alpha_id, a.checks_json FROM alphas_record a
+                WHERE a.region = ? AND a.delay = ? AND a.alpha_id IS NOT NULL
+                  AND a.status IN ('QUICK_SIMULATED', 'QUICK_CANDIDATE')
+                  AND COALESCE(a.sharpe, 0) >= ?
+                  AND COALESCE(a.sharpe, 0) < ?
+                  AND (a.long_count IS NULL OR COALESCE(a.long_count, 0) + COALESCE(a.short_count, 0) >= 50)
+                  AND (
+                    SELECT COUNT(DISTINCT o.task_id) FROM optimization_runs o
+                    WHERE o.parent_alpha_id = a.alpha_id
+                  ) < ?
+                """,
+                (
+                    reg_u, dly, quick_parent_min_sh,
+                    float(qcfg.get("promote_ra_min_sharpe", 1.25)),
+                    quick_parent_max_rounds,
+                ),
+            ).fetchall()
+            for _qrow in quick_rows:
+                try:
+                    _checks = json.loads(_qrow["checks_json"] or "[]") or []
+                except (TypeError, ValueError):
+                    _checks = []
+                if any(
+                    isinstance(c, dict)
+                    and str(c.get("name") or "").strip().upper() in _hard_quick_faults
+                    and str(c.get("result") or "").strip().upper() == "FAIL"
+                    for c in _checks
+                ):
+                    continue
+                quick_stuck_cnt += 1
         pending_seeds = int(
             conn.execute(
                 "SELECT COUNT(*) FROM seed_signals WHERE region = ? AND delay = ? AND universe = ? AND dataset_id = ? AND status = 'PENDING'",
