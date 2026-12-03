@@ -171,6 +171,14 @@ def _count_weapon_layers(expr: str) -> int:
     return len({d for d, _ in hits})
 
 
+def _normalize_lesson61_mode(value: "str | bool") -> str:
+    """Map the public switch onto hard / warn / off (bool kept for back-compat)."""
+    if isinstance(value, bool):
+        return "hard" if value else "warn"
+    mode = str(value or "hard").strip().lower()
+    return mode if mode in {"hard", "warn", "off"} else "hard"
+
+
 def check_expression(
     expr: str,
     *,
@@ -182,8 +190,24 @@ def check_expression(
     slot_type: str | None = None,
     cfg: dict[str, Any] | None = None,
     gate_cfg: GateConfig | None = None,
+    enforce_lesson61: str | bool = "hard",
 ) -> GateResult:
-    """Fail-closed validation of one expression. Pure validation, no submission."""
+    """Fail-closed validation of one expression. Pure validation, no submission.
+
+    ``enforce_lesson61`` selects how the platform Power-Pool force-route boundary
+    (Lesson 61) is handled:
+
+      * "hard" - a violation is an ERROR. Use for FULL promotion and submission,
+        where a mis-routed alpha really does cost a 403 against the PPA quota.
+      * "warn" - recorded in ``warnings`` only. Use during QUICK exploration: the
+        routing decision is made by the PLATFORM at submit time, so refusing to
+        simulate the expression earlier only removes candidates from the funnel
+        without protecting anything.
+      * "off"  - not evaluated at all.
+
+    A plain bool is still accepted for callers that predate the mode
+    (``True`` -> "hard", ``False`` -> "warn").
+    """
     gc = gate_cfg or gate_config_from_cfg(cfg)
     errors: list[str] = []
     warnings: list[str] = []
@@ -267,16 +291,29 @@ def check_expression(
             fp_errors, _fp_fields = _fastplus_precheck(expr)
             _route_fastplus(gc, fp_errors, errors, warnings)
 
+    l61 = _normalize_lesson61_mode(enforce_lesson61)
+    # "off" disables ONLY the Lesson 61 force-route check; the PPA admission cap is a
+    # separate rule and must keep firing on PPA requests regardless of the mode.
     eff_slot = str(slot_type or gc.slot_type or "").strip().upper()
     if eff_slot and not any("SyntaxError" in e or "AST" in e for e in errors):
         try:
             from wqb_harness.core.op_compressor import measure_expression_complexity
             cm = measure_expression_complexity(repaired_for_fields, delay=int(delay))
-            if eff_slot in {"PURE_ATOM", "PYRAMID_RA"} and int(delay) == 1 and cm.ppa_forced_route:
-                errors.append(
-                    "PPA forced-route trap (Lesson 61): Delay-1 non-PPA slot requires "
-                    f"genius_distinct_ops > 8 or field_count > 3 (got ops={cm.genius_distinct_ops}, fields={cm.field_count})"
+            # Lesson 61 is a PLATFORM routing fact about a D1 alpha, not a property of the
+            # channel we asked for: the platform force-routes on <=8 unique ops AND <=3
+            # non-group fields regardless. RA was previously not checked at all, so
+            # PPA-forced alphas reached the submit queue carrying slot_type=RA.
+            if l61 != "off" and eff_slot and eff_slot != "PPA" \
+                    and int(delay) == 1 and cm.ppa_forced_route:
+                lesson61_msg = (
+                    "PPA forced-route trap (Lesson 61): Delay-1 non-PPA slot "
+                    f"(slot={eff_slot}) requires genius_distinct_ops > 8 or "
+                    f"field_count > 3 (got ops={cm.genius_distinct_ops}, fields={cm.field_count})"
                 )
+                if l61 == "hard":
+                    errors.append(lesson61_msg)
+                else:
+                    warnings.append(lesson61_msg + " [deferred: exploration mode]")
             elif eff_slot == "PPA":
                 if int(delay) != 1:
                     errors.append(f"PPA slot requires delay=1, got delay={delay}")
@@ -437,6 +474,7 @@ def enforce_expression_gate(
     cfg: dict[str, Any] | None = None,
     gate_cfg: GateConfig | None = None,
     source: str = "wave",
+    enforce_lesson61: str | bool = "hard",
 ) -> tuple[list[str], list[GateResult]]:
     """Gate a batch; return (accepted_expressions, all_results). Fails closed."""
     accepted: list[str] = []
@@ -444,7 +482,7 @@ def enforce_expression_gate(
     for expr in expressions:
         res = check_expression(
             str(expr), storage=storage, region=region, delay=delay,
-            cfg=cfg, gate_cfg=gate_cfg,
+            cfg=cfg, gate_cfg=gate_cfg, enforce_lesson61=enforce_lesson61,
         )
         results.append(res)
         if res.ok:

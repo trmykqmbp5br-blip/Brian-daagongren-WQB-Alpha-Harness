@@ -341,10 +341,12 @@ def test_wheel5_sync_pagination_ppa_tag_canary_patch_and_genius_gate(tmp_path: P
         )
         conn.execute(
             # A2: a ProdCorr without a fresh timestamp is no longer evidence.
+            # slot_type=PPA: this alpha is deliberately tagged PowerPoolSelected and
+            # ``rank(close)`` is force-routed there, so it must not be labelled RA.
             "INSERT INTO alphas_record (md5_hash, alpha_id, expression, canonical_expression, region, universe, delay, "
-            "neutralization, decay, truncation, fail_ra_count, prod_corr, prod_corr_at, status, checks_json, margin) "
+            "neutralization, decay, truncation, fail_ra_count, prod_corr, prod_corr_at, status, checks_json, margin, slot_type) "
             "VALUES ('m1', 'CAN1', 'rank(close)', 'rank(close)', 'USA', 'TOP3000', 1, 'INDUSTRY', 4, 0.03, 0, 0.30, "
-            "strftime('%Y-%m-%dT%H:%M:%S+00:00','now'), 'PENDING_REVIEW', '[]', 25.0)"
+            "strftime('%Y-%m-%dT%H:%M:%S+00:00','now'), 'PENDING_REVIEW', '[]', 25.0, 'PPA')"
         )
     patch_calls: list[dict[str, Any]] = []
     alpha_get_count = [0]
@@ -787,11 +789,14 @@ def test_bug07_canary_patch_restores_partial_tag_loss(tmp_path: Path) -> None:
         conn.execute(
             # A2: the ProdCorr must carry a fresh timestamp or the preflight treats it
             # as missing evidence.
+            # slot_type must be PPA: ``rank(close)`` is force-routed to Power Pool, so a
+            # default "RA" label would trip the (now RA-inclusive) Lesson 61 check and
+            # the test would exercise routing instead of tag-loss recovery.
             "INSERT INTO alphas_record (md5_hash, alpha_id, expression, canonical_expression, region, "
             "universe, delay, neutralization, decay, truncation, fail_ra_count, prod_corr, prod_corr_at, status, "
-            "checks_json, margin) VALUES ('m7', 'CAN7', 'rank(close)', 'rank(close)', 'USA', 'TOP3000', "
+            "checks_json, margin, slot_type) VALUES ('m7', 'CAN7', 'rank(close)', 'rank(close)', 'USA', 'TOP3000', "
             "1, 'INDUSTRY', 4, 0.03, 0, 0.30, "
-            "strftime('%Y-%m-%dT%H:%M:%S+00:00','now'), 'PENDING_REVIEW', '[]', 25.0)"
+            "strftime('%Y-%m-%dT%H:%M:%S+00:00','now'), 'PENDING_REVIEW', '[]', 25.0, 'PPA')"
         )
 
     get_count = [0]

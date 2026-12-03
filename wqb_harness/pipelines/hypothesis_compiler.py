@@ -492,6 +492,9 @@ def compile_spec(
             slot_type=spec.get("slot_type"),
             cfg=full_cfg,
             gate_cfg=gate_cfg,
+            # A QUICK seed that happens to be PPA-routed is still a valid lead: it is
+            # recorded (ppa_forced_route_expressions) and can be widened in Station 2.
+            enforce_lesson61="warn" if resolved_mode == "QUICK" else "hard",
         )
         if not gr.ok:
             raise SpecValidationError(f"Gate rejected expression: {'; '.join(gr.errors)}")

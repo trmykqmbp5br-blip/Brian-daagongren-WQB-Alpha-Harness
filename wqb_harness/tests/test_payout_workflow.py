@@ -60,7 +60,15 @@ def _seed_alpha(
     pnl: dict[str, float] | None = None,
     prod_corr: float | None = None,
     decay: int = 4,
+    slot_type: str = "PPA",
 ) -> None:
+    """Persist one PENDING_REVIEW alpha.
+
+    ``slot_type`` defaults to PPA on purpose: these fixtures use tiny expressions
+    (e.g. ``rank(f1)``) which the platform force-routes to Power Pool anyway. Leaving
+    it at the schema default "RA" would make the submitter reject the fixture for a
+    Lesson 61 violation instead of exercising the behaviour under test.
+    """
     settings = SimSettings(region="DEU", universe="TOP500", delay=1,
                            neutralization="INDUSTRY", decay=decay, truncation=0.03)
     st.record_sim_result(
@@ -75,6 +83,7 @@ def _seed_alpha(
         status="PENDING_REVIEW",
         tier=2,
         prod_corr=prod_corr,
+        slot_type=slot_type,
     )
 
 

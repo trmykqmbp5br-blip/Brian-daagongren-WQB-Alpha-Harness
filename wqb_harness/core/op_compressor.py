@@ -404,6 +404,20 @@ def compress_expression(
         current = candidate
 
     after = measure_expression_complexity(current, delay=delay)
+    # Compression must never PUSH an alpha into the Lesson 61 force-route band.
+    # Shortening the distinct-operator set is exactly what rules like
+    # add_to_double_subtract / strip_monotonic_zscore_in_rank do, so a legal 9-op
+    # 3-field alpha can be "optimised" down to 7 ops and become PPA-forced. Refusing
+    # the rewrite keeps the expression admissible instead of silently re-routing it.
+    if (not before.ppa_forced_route) and after.ppa_forced_route:
+        return CompressionResult(
+            original=expr,
+            compressed=repaired,
+            changed=False,
+            applied_rules=list(all_rules) + ["ABORT_route_downgrade"],
+            before=before,
+            after=before,
+        )
     return CompressionResult(
         original=expr,
         compressed=current,

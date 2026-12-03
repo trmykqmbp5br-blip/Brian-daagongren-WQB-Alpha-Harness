@@ -170,7 +170,11 @@ def preflight_check_alpha(
 
     if row_dict["expression"]:
         gc = gate_config_from_cfg(full_cfg)
-        eff_slot = None if allow_ppa_route else row_dict["slot_type"]
+        # ``--allow-ppa-route`` used to mean "skip the gate" (eff_slot=None), which is
+        # backwards: the alpha is still force-routed to Power Pool either way. It now
+        # means "I acknowledge this alpha is PPA-routed and want it submitted as PPA",
+        # so the expression is validated against the PPA lane instead of being unchecked.
+        eff_slot = "PPA" if allow_ppa_route else row_dict["slot_type"]
         gr = check_expression(
             row_dict["expression"],
             storage=storage,
@@ -180,9 +184,16 @@ def preflight_check_alpha(
             slot_type=eff_slot,
             cfg=full_cfg,
             gate_cfg=gc,
+            enforce_lesson61="hard",
         )
         if not gr.ok:
             errors.extend(gr.errors)
+            if not allow_ppa_route and any("Lesson 61" in e for e in gr.errors):
+                errors.append(
+                    "this alpha is force-routed to Power Pool by the platform; submit it "
+                    "with --allow-ppa-route (PPA lane) or widen it to >=4 non-group "
+                    "fields / >8 unique operators first"
+                )
 
     # BUG-01 + margin evidence: Genius Net-Impact is a HARD pre-submit gate (fail closed).
     # A NULL margin means the platform never reported one, so the fee cushion cannot be

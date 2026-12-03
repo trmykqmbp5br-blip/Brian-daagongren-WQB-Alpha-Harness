@@ -174,6 +174,21 @@ def _parse_pnl(raw: str | None) -> dict[str, float]:
     return {}
 
 
+def _slot_type_for(expr: str, delay: int) -> str:
+    """Route label for a promoted batch.
+
+    ``make_batch`` without an explicit ``slot_type`` falls back to "RA", and the
+    execution gate then skipped the Lesson 61 check entirely for those batches. A
+    PPA-forced expression must be labelled PPA so the submitter validates it against
+    the right lane instead of walking into a 403.
+    """
+    try:
+        cm = measure_expression_complexity(str(expr), delay=int(delay))
+    except Exception:
+        return "RA"
+    return "PPA" if cm.ppa_forced_route else "PURE_ATOM"
+
+
 def promote_quick_candidates(
     storage: StorageManager,
     *,
@@ -342,6 +357,9 @@ def promote_quick_candidates(
         gr = check_expression(
             str(expr), storage=storage, region=reg, delay=cand_delay,
             universe=str(univ or "TOP500"), cfg=full_cfg, gate_cfg=gate_cfg,
+            # Promotion is the last cheap checkpoint before FULL: a PPA-forced alpha is
+            # allowed here (it becomes a PPA candidate) but the slot label is now set.
+            enforce_lesson61="warn",
         )
         if not gr.ok:
             filtered_out["gate"] += 1
@@ -442,6 +460,7 @@ def promote_quick_candidates(
                     chunk[0]["settings"],
                     chunk[0]["dataset_id"],
                     rule=rule_base,
+                    slot_type=_slot_type_for(chunk[0]["expression"], int(chunk[0]["settings"].delay)),
                     source_alpha_ids=[c["alpha_id"] for c in chunk if c.get("alpha_id")],
                     parent_alpha_ids_per_item=[[c["alpha_id"]] if c.get("alpha_id") else [] for c in chunk],
                 )
@@ -493,6 +512,7 @@ def promote_quick_candidates(
                         aligned_s,
                         chunk[0]["dataset_id"],
                         rule="promote_quick_ppa" if allow_ppa else "promote_quick_coalesced",
+                        slot_type=_slot_type_for(chunk[0]["expression"], int(aligned_s.delay)),
                         source_alpha_ids=[c["alpha_id"] for c in chunk if c.get("alpha_id")],
                         parent_alpha_ids_per_item=[[c["alpha_id"]] if c.get("alpha_id") else [] for c in chunk],
                     )
