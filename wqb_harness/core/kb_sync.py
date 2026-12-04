@@ -83,14 +83,26 @@ class KBSyncManager:
 
     @staticmethod
     def _resolve_cli_binary(cmd: str) -> str | None:
-        """Locate CLI on PATH or inside the active Python interpreter's `.venv/Scripts` folder."""
+        """Locate the EXTERNAL CLI, never this project's own console script.
+
+        FIX: `wqb` is this package's own entry point (pyproject [project.scripts]).
+        Resolving it here made KBSync invoke `wqb auth login`, i.e. itself, which
+        hung forever. Any candidate that is our own launcher is rejected so the
+        caller falls back to the documented "not found" guidance instead.
+        """
+        def _is_self(path: str | None) -> bool:
+            if not path:
+                return False
+            name = Path(path).name.lower()
+            return name.split(".")[0] in {"wqb", "wqb-harness", "wqb_harness"}
+
         found = shutil.which(cmd)
-        if found:
+        if found and not _is_self(found):
             return found
         py_bin_dir = Path(sys.executable).resolve().parent
         for ext in (".exe", ".cmd", ".bat", ""):
             cand = py_bin_dir / f"{cmd}{ext}"
-            if cand.is_file():
+            if cand.is_file() and not _is_self(str(cand)):
                 return str(cand)
         return None
 
@@ -153,14 +165,41 @@ class KBSyncManager:
         cli_auth = self._ensure_cli_auth(cli_path)
         self.external_sqlite_path.parent.mkdir(parents=True, exist_ok=True)
         cmd_results: list[dict[str, Any]] = []
-        proc_sync = self._runner([cli_path, "sqlitecom", "sync", "--sqlite", str(self.external_sqlite_path)],
-                                 capture_output=True, text=True, encoding="utf-8", check=False)
+        # Timeout guard: the external CLI can hang on auth/network, which would
+        # block the daemon round forever. Treat a timeout as a failed attempt.
+        _cli_timeout = float((self.cfg.get("knowledge_base") or {}).get("sync_cli_timeout_s", 600))
+        try:
+            proc_sync = self._runner(
+                [cli_path, "sqlitecom", "sync", "--sqlite", str(self.external_sqlite_path)],
+                capture_output=True, text=True, encoding="utf-8", check=False,
+                timeout=_cli_timeout,
+            )
+        except TypeError:
+            # A test-supplied runner may not accept timeout=.
+            proc_sync = self._runner(
+                [cli_path, "sqlitecom", "sync", "--sqlite", str(self.external_sqlite_path)],
+                capture_output=True, text=True, encoding="utf-8", check=False,
+            )
+        except Exception as exc:
+            logger.warning("[KBSync] wqb_cli sqlitecom sync failed: %s", exc)
+            proc_sync = subprocess.CompletedProcess(args=[], returncode=1)
         if getattr(proc_sync, "returncode", 1) != 0:
             proc_sync = self._runner([cli_path, "sqlitecom"], capture_output=True, text=True,
                                      encoding="utf-8", check=False)
         cmd_results.append({"subcmd": "sqlitecom sync", "returncode": getattr(proc_sync, "returncode", 1)})
-        proc_hc = self._runner([cli_path, "help-center", "articles"], capture_output=True, text=True,
-                               encoding="utf-8", check=False)
+        try:
+            proc_hc = self._runner(
+                [cli_path, "help-center", "articles"], capture_output=True, text=True,
+                encoding="utf-8", check=False, timeout=_cli_timeout,
+            )
+        except TypeError:
+            proc_hc = self._runner(
+                [cli_path, "help-center", "articles"], capture_output=True, text=True,
+                encoding="utf-8", check=False,
+            )
+        except Exception as exc:
+            logger.warning("[KBSync] wqb_cli help-center failed: %s", exc)
+            proc_hc = subprocess.CompletedProcess(args=[], returncode=1)
         cmd_results.append({"subcmd": "help-center articles", "returncode": getattr(proc_hc, "returncode", 1)})
 
         imported = 0

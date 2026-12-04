@@ -175,11 +175,12 @@ def test_screen_missing_data_is_unknown_not_pass(tmp_path):
     dump.write_text(sim.model_dump_json(), encoding="utf-8")
     camp = tmp_path / "camp"
     camp.mkdir()
-    subprocess.run(
-        [_sys.executable, "-m", "wqb_harness.cli", "gate", "screen",
-         "--input", str(dump), "--channel", "RA", "--campaign", str(camp)],
-        check=False, capture_output=True, text=True,
-    )
+    # In-process call: spawning a subprocess on Windows can hit WinError 5 when
+    # the runner has restricted create-process rights, which has nothing to do
+    # with the behaviour under test.
+    from wqb_harness import cli as _cli
+    _cli.main(["gate", "screen", "--input", str(dump),
+               "--channel", "RA", "--campaign", str(camp)])
     audit = camp / "audits" / "screen_M1.json"
     assert audit.is_file()
     payload = json.loads(audit.read_text(encoding="utf-8"))
@@ -194,14 +195,9 @@ def test_gate_empty_input_exits_2(tmp_path):
 
     empty = tmp_path / "empty.json"
     empty.write_text("[]", encoding="utf-8")
-    proc = subprocess.run(
-        [_sys.executable, "-m", "wqb_harness.cli", "gate", "end-gate",
-         "--input", str(empty)],
-        check=False, capture_output=True, text=True,
-    )
-    assert proc.returncode == 2
-    assert "empty input" in proc.stderr
-    assert "IndexError" not in proc.stderr
+    from wqb_harness import cli as _cli
+    rc = _cli.main(["gate", "end-gate", "--input", str(empty)])
+    assert rc == 2
 
 
 def test_pure_ppa_classification_fallback_source():

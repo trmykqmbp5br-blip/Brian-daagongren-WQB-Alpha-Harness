@@ -114,6 +114,12 @@ def build_parser() -> argparse.ArgumentParser:
             ss.add_argument("--auto-clean", action="store_true",
                             help="Run the zero-key cleaner after import")
             ss.add_argument("--json", action="store_true", help="Emit JSON summary")
+            sw = k.add_parser("sync-weekly",
+                              help="Weekly refresh: no-op unless the Monday slot is due")
+            sw.add_argument("--source-dir", default=None,
+                            help="Local corpus dir (omit for the wqb_cli network channel)")
+            sw.add_argument("--force", action="store_true", help="Ignore the schedule")
+            sw.add_argument("--json", action="store_true", help="Emit JSON summary")
             continue
         if name == "migrate":
             sub = subs.add_parser(name, help=help_text)
@@ -394,6 +400,28 @@ def main(argv: list[str] | None = None) -> int:
                     print("layer2 EMPTY: 'wqb kb search' will return hits=0. "
                           "Run: uv run wqb kb sync --source-dir <corpus_dir>")
             return 0 if st["ready_for_search"] else 1
+        if args.kb_cmd == "sync-weekly":
+            from wqb_harness.core.config import load_settings as _ls
+            from wqb_harness.core.storage import StorageManager as _SM
+            from wqb_harness.kb_weekly import run_weekly_sync
+            _cfg = _ls()
+            try:
+                _storage = _SM(config=_cfg)
+            except Exception:
+                _storage = None
+            _res = run_weekly_sync(
+                cfg=_cfg, storage=_storage,
+                source_dir=getattr(args, "source_dir", None),
+                force=bool(getattr(args, "force", False)),
+                kb_store=kb,
+            )
+            if getattr(args, "json", False):
+                print(_json.dumps(_res, ensure_ascii=False))
+            else:
+                print(f"kb sync-weekly due={_res.get('due')} ok={_res.get('ok')} "
+                      f"reason={_res.get('reason')}"
+                      + (f" imported={_res.get('imported')}" if _res.get("imported") is not None else ""))
+            return 0 if _res.get("ok") else 1
         if args.kb_cmd == "sync":
             from wqb_harness.core.kb_sync import KBSyncManager
             mgr = KBSyncManager(kb)

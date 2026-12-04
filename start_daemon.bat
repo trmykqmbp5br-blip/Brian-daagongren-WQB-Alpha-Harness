@@ -10,6 +10,10 @@ if not exist ".state" mkdir ".state"
 :loop
 if exist ".state\STOP" goto end
 if exist ".state\PAUSE" goto skip
+REM Weekly community-KB refresh (Monday 02:00 Asia/Shanghai).
+REM No-op unless the slot is due, so it is safe on every round.
+REM Kept out of the slot planner on purpose: the KB is an independent tool.
+".\.venv\Scripts\python.exe" -X utf8 -m wqb_harness.cli kb sync-weekly
 if "%~1"=="" (
   ".\.venv\Scripts\python.exe" -X utf8 -m wqb_harness.cli daemon --region USA --dry-run
 ) else (

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+from datetime import timedelta
 import sys
 from pathlib import Path
 
@@ -192,3 +193,71 @@ def test_cleaning_pipeline_still_available():
     )
     assert res.keep is True and res.clean_title == "tips"
     assert is_water_comment("谢谢分享") is True
+
+
+# --- weekly refresh (control-plane, replaces the dead planner path) ----------
+
+def test_weekly_due_slot_is_monday_beijing():
+    from datetime import datetime, timezone
+    from wqb_harness.kb_weekly import last_due_slot, is_due
+
+    # Wednesday 2026-12-09 10:00 Beijing -> most recent slot is Mon 12-07 02:00.
+    now = datetime(2026, 12, 9, 2, 0, tzinfo=timezone.utc)  # 10:00 Beijing
+    slot = last_due_slot(now=now, weekday=0, hour=2)
+    bj = slot.astimezone(timezone(timedelta(hours=8)))
+    assert bj.weekday() == 0 and bj.hour == 2
+    assert is_due(now=now, last_run=None, weekday=0, hour=2) is True
+    assert is_due(now=now, last_run=slot, weekday=0, hour=2) is False
+    # One week stale -> due again.
+    assert is_due(now=now, last_run=slot - timedelta(days=8), weekday=0, hour=2) is True
+
+
+def test_weekly_not_due_before_monday_slot():
+    from datetime import datetime, timezone
+    from wqb_harness.kb_weekly import is_due
+
+    # Monday 2026-12-07 01:00 Beijing -> this week slot (02:00) not reached yet;
+    # last served slot is Monday 11-30 02:00.
+    now = datetime(2026, 12, 6, 17, 0, tzinfo=timezone.utc)  # 01:00 Beijing Mon
+    last_week = datetime(2026, 11, 29, 18, 0, tzinfo=timezone.utc)  # 02:00 BJ Mon
+    assert is_due(now=now, last_run=last_week, weekday=0, hour=2) is False
+
+
+def test_weekly_run_is_idempotent(tmp_path):
+    """A second call in the same slot must not re-import."""
+    from datetime import datetime, timezone
+    from wqb_harness.core.storage import StorageManager
+    from wqb_harness.kb_weekly import run_weekly_sync
+
+    cfg, store = _sandbox(tmp_path)
+    cfg["daemon"] = dict(cfg.get("daemon") or {})
+    cfg["daemon"].update({"kb_sync_weekly_enabled": True,
+                          "kb_sync_weekday": 0, "kb_sync_hour": 2})
+    storage = StorageManager(db_path=tmp_path / "state.db", config=cfg)
+    now = datetime(2026, 12, 7, 3, 0, tzinfo=timezone.utc)  # Mon 11:00 Beijing
+
+    first = run_weekly_sync(cfg=cfg, storage=storage, now=now, kb_store=store)
+    assert first["ok"] is True and first["due"] is True
+    second = run_weekly_sync(cfg=cfg, storage=storage, now=now, kb_store=store)
+    assert second["ok"] is True and second["due"] is False
+
+
+def test_weekly_respects_disabled_flag(tmp_path):
+    from datetime import datetime, timezone
+    from wqb_harness.kb_weekly import run_weekly_sync
+
+    cfg, store = _sandbox(tmp_path)
+    cfg["daemon"] = {"kb_sync_weekly_enabled": False}
+    res = run_weekly_sync(cfg=cfg, storage=None,
+                          now=datetime(2026, 12, 7, 3, tzinfo=timezone.utc),
+                          kb_store=store)
+    assert res["due"] is False and "disabled" in res["reason"]
+
+
+def test_kb_sync_never_invokes_its_own_launcher():
+    """Regression: resolving `wqb` to our own console script made KBSync call
+    itself (`wqb auth login`), hanging the daemon forever."""
+    from wqb_harness.core.kb_sync import KBSyncManager
+
+    # The project launcher must be rejected as an external CLI.
+    assert KBSyncManager._resolve_cli_binary("wqb") is None
