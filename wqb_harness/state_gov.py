@@ -177,6 +177,75 @@ def verify_current(campaign_dir: str | Path) -> dict[str, Any]:
     return {"ok": True, "sha256": expected, "bytes": len(raw)}
 
 
+def _capsule_hash(doc: dict[str, Any]) -> str:
+    body = json.dumps({k: v for k, v in doc.items() if k != "sha256"},
+                      ensure_ascii=False, sort_keys=True, indent=2)
+    return hashlib.sha256(body.encode("utf-8")).hexdigest()
+
+
+def freeze_handoff(campaign_dir: str | Path) -> dict[str, Any]:
+    """Freeze a verified CURRENT.json into handoff_frozen.json (fail-closed)."""
+    from wqb_harness.core.task_exchange import atomic_write_text
+
+    camp = Path(campaign_dir)
+    checked = verify_current(camp)
+    if not checked["ok"]:
+        raise ValueError(f"CURRENT.json invalid: {checked['reason']}")
+    current = _read_json(camp / "CURRENT.json")
+    frozen = {
+        "campaign": camp.name,
+        "current_sha256": current["sha256"],
+        "frozen_at": current.get("frozen_at", ""),
+    }
+    frozen["sha256"] = _capsule_hash(frozen)
+    atomic_write_text(camp / "handoff_frozen.json",
+                      json.dumps(frozen, ensure_ascii=False, sort_keys=True, indent=2))
+    return frozen
+
+
+def save_capsule(
+    campaign_dir: str | Path, note: str,
+) -> dict[str, Any]:
+    """Write a <=20KB context capsule with a SHA256 (note <=3 lines)."""
+    from wqb_harness.core.task_exchange import atomic_write_text
+
+    lines = [ln for ln in str(note).splitlines() if ln.strip()]
+    if len(lines) > 3:
+        raise ValueError("capsule note must be <=3 lines")
+    camp = Path(campaign_dir)
+    doc = {
+        "campaign": camp.name,
+        "note": lines,
+        "current_sha256": (
+            _read_json(camp / "CURRENT.json").get("sha256")
+            if (camp / "CURRENT.json").is_file() else ""
+        ),
+    }
+    doc["sha256"] = _capsule_hash(doc)
+    body = json.dumps(doc, ensure_ascii=False, sort_keys=True, indent=2)
+    if len(body.encode("utf-8")) > CURRENT_LIMIT_BYTES:
+        raise ValueError(f"capsule exceeds {CURRENT_LIMIT_BYTES} bytes")
+    atomic_write_text(camp / "context_capsule.json", body)
+    return doc
+
+
+def verify_capsule(campaign_dir: str | Path) -> dict[str, Any]:
+    """Fail-closed capsule verification: file, size, required fields, SHA256."""
+    camp = Path(campaign_dir)
+    path = camp / "context_capsule.json"
+    if not path.is_file():
+        return {"ok": False, "reason": "context_capsule.json missing"}
+    raw = path.read_bytes()
+    if len(raw) > CURRENT_LIMIT_BYTES:
+        return {"ok": False, "reason": "capsule exceeds size limit"}
+    doc = json.loads(raw.decode("utf-8-sig"))
+    if not isinstance(doc, dict) or not doc.get("campaign") or not isinstance(doc.get("note"), list):
+        return {"ok": False, "reason": "capsule missing required fields"}
+    if _capsule_hash(doc) != doc.get("sha256"):
+        return {"ok": False, "reason": "capsule sha256 mismatch"}
+    return {"ok": True, "sha256": doc["sha256"], "bytes": len(raw)}
+
+
 def register(subparsers: object) -> None:
     """Attach state subcommands to the wqb CLI parser."""
     state = subparsers.add_parser("state", help="State governance / constitution guard")  # type: ignore[attr-defined]
@@ -196,6 +265,13 @@ def register(subparsers: object) -> None:
     sc.add_argument("--input", required=True)
     vc = ss.add_parser("verify-current", help="Fail-closed CURRENT.json verification")
     vc.add_argument("--campaign", required=True)
+    fh = ss.add_parser("freeze-handoff", help="Freeze a verified CURRENT.json into handoff_frozen.json")
+    fh.add_argument("--campaign", required=True)
+    scp = ss.add_parser("save-capsule", help="Write context_capsule.json (note <=3 lines)")
+    scp.add_argument("--campaign", required=True)
+    scp.add_argument("--note", required=True)
+    vcp = ss.add_parser("verify-capsule", help="Fail-closed capsule verification")
+    vcp.add_argument("--campaign", required=True)
 
 
 def dispatch(args: object) -> int:
@@ -251,6 +327,26 @@ def dispatch(args: object) -> int:
     if cmd == "verify-current":
         result = verify_current(args.campaign)
         print(f"verify-current ok={result['ok']} reason={result.get('reason', '')}")
+        return 0 if result["ok"] else 1
+    if cmd == "freeze-handoff":
+        try:
+            frozen = freeze_handoff(args.campaign)
+        except (OSError, ValueError) as exc:
+            print(f"state freeze-handoff FAILED: {exc}", file=sys.stderr)
+            return 1
+        print(f"freeze-handoff sha256={frozen['sha256'][:12]} current_sha256={frozen['current_sha256'][:12]}")
+        return 0
+    if cmd == "save-capsule":
+        try:
+            cap = save_capsule(args.campaign, args.note)
+        except (OSError, ValueError) as exc:
+            print(f"state save-capsule FAILED: {exc}", file=sys.stderr)
+            return 1
+        print(f"save-capsule sha256={cap['sha256'][:12]} lines={len(cap['note'])}")
+        return 0
+    if cmd == "verify-capsule":
+        result = verify_capsule(args.campaign)
+        print(f"verify-capsule ok={result['ok']} reason={result.get('reason', '')}")
         return 0 if result["ok"] else 1
     print(f"state: unknown or missing subcommand {cmd!r}", file=sys.stderr)
     return 2
