@@ -176,6 +176,9 @@
 ## 8. 回报规范
 
 - stdout 只输出紧凑结论/TSV；进度与诊断走 stderr；按 exit code 分支，不靠解析人读文本。
+- stdout/stderr 均已 `line_buffering=True`，接管道也能实时逐行看到进度；但**不要**把 `wqb`
+  接到会吞掉退出码的管道（如 PowerShell `Select-Object -Last N`，或 `cmd | findstr`），
+  否则失败会被当成成功。要看尾部就重定向到文件再读：`wqb ... > out.txt 2>&1`。
 - 单批结束 stdout ≤ 15 行：批号、lint/dedup 结论、sim 模式、索引刷新行数、快照 SHA256 前 8 位。
 - 汇报口径：已验证（PASS）/ 未验证（UNKNOWN + 原因）/ 已证死（附批次+日期+区域+失败归因）三段分开，
   不用“应该/大概”模糊 PENDING。

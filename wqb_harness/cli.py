@@ -162,13 +162,20 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     # Force UTF-8 stdout/stderr on Windows regardless of console code page.
+    # line_buffering=True matters because we are usually piped: without it a long
+    # run shows nothing until the process exits, which looks like a hang. Each
+    # stream is reconfigured independently so one failure cannot silence the other.
     for stream in (sys.stdout, sys.stderr):
         reconfigure = getattr(stream, "reconfigure", None)
         if reconfigure:
             try:
-                reconfigure(encoding="utf-8")
+                reconfigure(encoding="utf-8", line_buffering=True)
             except (ValueError, OSError):
-                pass
+                try:
+                    # Older/odd stream wrappers may reject line_buffering.
+                    reconfigure(encoding="utf-8")
+                except (ValueError, OSError):
+                    pass
 
     parser = build_parser()
     args = parser.parse_args(argv)

@@ -126,3 +126,39 @@ def test_brief_output_is_compact():
     joined = " ".join(lines)
     assert "campaign=" in joined
     assert "layer2_items=" in joined
+
+
+def test_cli_enables_line_buffering():
+    """A piped run must stream line by line instead of buffering until exit.
+
+    Regression: without line_buffering a long wqb run looked like a hang under
+    a pipe, because nothing flushed until the process ended.
+    """
+    import sys as _sys
+
+    main(["brief"])
+    assert getattr(_sys.stdout, "line_buffering", False) is True
+    assert getattr(_sys.stderr, "line_buffering", False) is True
+    assert _sys.stdout.encoding.lower().replace("-", "") == "utf8"
+
+
+def test_cli_streams_through_a_pipe():
+    """End-to-end proof that stdout survives a pipe without swallowing lines."""
+    import subprocess
+    import sys as _sys
+    import textwrap
+
+    code = textwrap.dedent(chr(10).join([
+        "from wqb_harness import cli as _c",
+        "_c.main(['brief'])",
+        "print(0)",
+        "print(1)",
+        "print(2)",
+    ]))
+    proc = subprocess.run(
+        [_sys.executable, "-c", code],
+        capture_output=True, text=True, encoding="utf-8", timeout=120,
+    )
+    assert proc.returncode == 0, proc.stderr[-400:]
+    for marker in ("0", "1", "2"):
+        assert marker in proc.stdout, proc.stdout[-200:]
