@@ -273,6 +273,44 @@ def test_exhaustion_evidence_requires_nonempty_term_sets():
     assert any("negative_terms" in r for r in result["reasons"])
 
 
+def test_gate_cli_accepts_sim_batch_envelope(tmp_path):
+    """`wqb sim` writes a batch envelope; gate screen must consume it directly."""
+    import json
+    from wqb_harness.cli import main
+
+    camp = tmp_path / "camp"
+    (camp / "batches").mkdir(parents=True)
+    draft = tmp_path / "draft.json"
+    draft.write_text(
+        json.dumps({"expressions": ["ts_rank(close, 20)", "ts_rank(volume, 20)"]}),
+        encoding="utf-8",
+    )
+    assert main(["sim", "--campaign", str(camp), "--draft", str(draft),
+                 "--channel", "PPA",
+                 "--fingerprint-db", str(tmp_path / "fp.sqlite")]) == 0
+    batch = next((camp / "batches").glob("batch_*_results.json"))
+    assert main(["gate", "screen", "--input", str(batch),
+                 "--channel", "PPA"]) == 0
+
+
+def test_gate_prune_cli_on_sim_batch(tmp_path):
+    """`gate prune` must consume sim output without a dict/SimResult crash."""
+    from wqb_harness.cli import main
+
+    camp = tmp_path / "camp"
+    (camp / "batches").mkdir(parents=True)
+    draft = tmp_path / "draft.json"
+    draft.write_text(
+        json.dumps({"expressions": ["ts_rank(close, 20)", "ts_rank(volume, 20)"]}),
+        encoding="utf-8",
+    )
+    assert main(["sim", "--campaign", str(camp), "--draft", str(draft),
+                 "--channel", "PPA",
+                 "--fingerprint-db", str(tmp_path / "fp2.sqlite")]) == 0
+    batch = next((camp / "batches").glob("batch_*_results.json"))
+    assert main(["gate", "prune", "--input", str(batch)]) == 0
+
+
 def test_cli_pack_and_verify_skeptic_exhaustion(tmp_path):
     """End-to-end: state pack-skeptic -> verify-skeptic --mode exhaustion."""
     from wqb_harness.cli import main

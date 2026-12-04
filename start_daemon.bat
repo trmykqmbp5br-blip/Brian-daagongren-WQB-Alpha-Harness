@@ -4,8 +4,10 @@ cd /d "%~dp0"
 REM WQB Alpha Harness - outer-loop daemon loop.
 REM Usage: start_daemon.bat [daemon args]
 REM   no args        -> uv run wqb daemon --dry-run   (safe default, no submission)
-REM   --live ...     -> uv run wqb daemon --live ...   (explicit opt-in; never auto-submits Alpha)
-REM Signals at REPO ROOT: .state\STOP -> exit loop; .state\PAUSE -> skip one round.
+REM   any args       -> uv run wqb daemon <args>       (pass-through; live loop is opt-in)
+REM NOTE: uv run wqb daemon currently exposes only --dry-run. A live loop is NOT
+REM implemented in the CLI, so no flag can launch one; the 9-Skill flow never
+REM auto-submits Alpha. Signals at REPO ROOT: .state\STOP -> exit; .state\PAUSE -> skip.
 if not exist ".state" mkdir ".state"
 :loop
 if exist ".state\STOP" goto end

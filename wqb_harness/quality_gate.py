@@ -134,7 +134,9 @@ def prune(
             "kept": [str(s.alpha_id) for s in sims], "evidence_rows": [],
             "missing_count": sum(1 for s in sims if not s.pnl_series),
         }
-    matrix = build_pnl_matrix([s.pnl_series or {} for s in sims])
+    # build_pnl_matrix consumes SimResult objects (it reads .alpha_id/.pnl_series),
+    # not bare PnL dicts.
+    matrix = build_pnl_matrix(sims)
     survivors = multichannel_decay_prune(sims, matrix, cfg)
     kept = {str(s.alpha_id) for s in survivors}
     evidence = [

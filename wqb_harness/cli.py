@@ -204,6 +204,10 @@ def main(argv: list[str] | None = None) -> int:
         from wqb_harness import quality_gate as qg
 
         raw = _json.loads(Path(args.input).read_text(encoding="utf-8-sig"))
+        # Accept the batch envelope written by `wqb sim` as well as a bare
+        # SimResult list/object, so the funnel can consume real sim output.
+        if isinstance(raw, dict) and isinstance(raw.get("results"), list):
+            raw = raw["results"]
         items = raw if isinstance(raw, list) else [raw]
         sims = [SimResult.model_validate(i) for i in items]
         cmd = args.gate_cmd
