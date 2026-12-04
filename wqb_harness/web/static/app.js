@@ -481,13 +481,20 @@ async function loadReview() {
     document.getElementById('reviewBadge').textContent = String(reviewItems.length);
     const tbody = document.getElementById('reviewTable');
     if (!tbody) return;
+    const badge = (st) => '<span class="badge badge-' + (['PASS','PROCEED'].includes(String(st)) ? 'green' : 'yellow') + '">' + esc(st || 'UNKNOWN') + '</span>';
     tbody.innerHTML = reviewItems.map((it, i) => '<tr>' +
       '<td><input type="checkbox" class="review-check" data-i="' + i + '" /></td>' +
       '<td>' + esc(it.alpha_id) + '</td><td>' + esc(it.expression) + '</td>' +
       '<td>' + esc(it.region) + '/' + esc(it.dataset) + '</td>' +
       '<td>' + fmtNum(it.sharpe) + '</td><td>' + fmtNum(it.delta_sharpe, 4) + '</td>' +
       '<td>' + fmtNum(it.score, 4) + '</td>' +
+      '<td>' + (['base_gate','end_gate','pc_sc','robust','skeptic'].map((d) => d + ':' + badge(it.health_card && it.health_card.dimensions && it.health_card.dimensions[d] ? it.health_card.dimensions[d].status : 'UNKNOWN')).join(' ')) + '</td>' +
+      '<td>' + (it.submit_enabled ? '✅可提交' : '⛔缺项') + '</td>' +
       '<td><a href="' + esc(it.url) + '" target="_blank">打开</a></td></tr>').join('');
+    document.querySelectorAll('.review-check').forEach((el) => {
+      const it = reviewItems[parseInt(el.dataset.i,10)];
+      if (it && it.submit_enabled === false) { el.disabled = true; el.title = '五维体检卡未全绿，禁止提交'; }
+    });
   } catch (e) { console.error(e); }
 }
 

@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from wqb_harness.core.config import load_settings
+from wqb_harness.core.config import PACKAGE_ROOT, load_settings
 from wqb_harness.core.models import SimResult, SimSettings
 from wqb_harness.core.storage import StorageManager
 from wqb_harness.web.server import HarnessAppContext, create_server
@@ -36,12 +36,34 @@ def test_review_flow(tmp_path: Path) -> None:
     db = tmp_path / "wqb_dry_run_state.db"
     st = StorageManager(db_path=db, config=cfg)
     settings = SimSettings(region="USA", universe="TOP3000", delay=1, neutralization="SUBINDUSTRY")
+    from wqb_harness.confirmation_desk import build_health_card
+    from wqb_harness.skeptic_gate import pack_skeptic, save_verdict, validate_verdict
+
     for aid in ["R1", "R2"]:
         st.record_sim_result(
             SimResult(alpha_id=aid, expression="rank(" + aid + ")", settings=settings, sharpe=1.5),
             dataset_id="d",
         )
         st.update_alpha_audit_result(alpha_id=aid, status="PENDING_REVIEW")
+        # Step 8B: approve now requires a server-side green five-dimension card.
+        camp = PACKAGE_ROOT.parent / "campaigns" / f"test_{aid}"
+        audits = camp / "audits"
+        audits.mkdir(parents=True, exist_ok=True)
+        (camp / "alpha-index.tsv").write_text(
+            f"alpha_id\tgate_status\tprod_corr\tlocal_sc\tend_gate\n"
+            f"{aid}\tPASS\t0.42\t0.30\tPASS\n", encoding="utf-8",
+        )
+        (audits / f"robust_{aid}.json").write_text(
+            json.dumps({"verdict": "PASS", "missing_count": 0}), encoding="utf-8"
+        )
+        pack = pack_skeptic(aid, campaign_dir=camp,
+                            checks=[{"name": "LOW_SHARPE", "result": "PASS"}],
+                            pnl_verdict={"yearly_stats": [{"year": 2024, "pnl": 1.0}]},
+                            self_corr=0.30, prod_corr=0.42, margin_bps=20.0)
+        raw = {"pack_sha256": pack["pack_sha256"], "verdict": "PROCEED", "risks": ["r1", "r2"]}
+        v = validate_verdict(raw, pack=pack)
+        v["pack_sha256"] = pack["pack_sha256"]
+        save_verdict(aid, v, campaign_dir=camp)
     kb = tmp_path / "kb"
     (kb / "memory").mkdir(parents=True)
     ctx = HarnessAppContext(data_dir=tmp_path, kb_dir=kb, tasks_dir=tmp_path / "tasks", reports_dir=tmp_path / "reports", config=cfg)
@@ -52,7 +74,11 @@ def test_review_flow(tmp_path: Path) -> None:
         data = _get(base + "/api/review/list?region=USA&dry_run=true", ctx.token)
         assert data["count"] == 2
         st_rej, resp = _post(base + "/api/review/decide", {
-            "items": [{"alpha_id": "R1", "decision": "APPROVED"}, {"alpha_id": "R2", "decision": "REJECTED_BY_USER", "reason": "too correlated"}],
+            "items": [
+                {"alpha_id": "R1", "decision": "APPROVED",
+                 "campaign_dir": str(PACKAGE_ROOT.parent / "campaigns" / "test_R1")},
+                {"alpha_id": "R2", "decision": "REJECTED_BY_USER", "reason": "too correlated"},
+            ],
             "dry_run": True,
         }, ctx.token)
         assert st_rej == 200

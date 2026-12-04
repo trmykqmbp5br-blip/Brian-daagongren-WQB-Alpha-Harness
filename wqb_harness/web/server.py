@@ -160,8 +160,10 @@ class HarnessAppContext:
         tasks_dir: Path | None = None,
         reports_dir: Path | None = None,
         config: dict[str, Any] | None = None,
+        campaigns_root: Path | None = None,
     ) -> None:
         self.cfg = config if config is not None else load_settings()
+        self.campaigns_root = (campaigns_root or (PACKAGE_ROOT.parent / "campaigns")).resolve()
         self.data_dir = data_dir or DEFAULT_DATA_DIR
         self.kb_dir = kb_dir or (PACKAGE_ROOT / "kb")
         self.tasks_dir = tasks_dir or (PACKAGE_ROOT / str(self.cfg.get("harness", {}).get("tasks_dir", "workspace/tasks")))
@@ -496,15 +498,41 @@ def make_handler(ctx: HarnessAppContext) -> type[BaseHTTPRequestHandler]:
                     self._send_json({"count": nt.unread_count(), "items": nt.list_notifications()})
                     return
 
+                if path == "/api/review/card":
+                    # Read-only five-dimension health card. campaign must be under
+                    # REPO_ROOT/campaigns (no path traversal).
+                    from wqb_harness.confirmation_desk import build_health_card
+
+                    aid = str((qs.get("alpha_id") or [""])[0]).strip()
+                    camp_raw = str((qs.get("campaign") or [""])[0]).strip()
+                    root = ctx.campaigns_root
+                    camp = Path(camp_raw).resolve() if camp_raw else None
+                    if not aid or camp is None or root not in camp.parents:
+                        self._send_json({"error": "alpha_id and campaign under campaigns/ required"}, status=400)
+                        return
+                    self._send_json(build_health_card(aid, camp))
+                    return
+
                 if path == "/api/review/list":
                     reg = (qs.get("region") or [""])[0]
                     dry = (qs.get("dry_run") or ["true"])[0].lower() in {"1", "true", "yes"}
                     storage = ctx.storage_for(dry_run=dry)
                     rows = storage.list_pending_review(reg or None)
                     items = []
+                    camp_root = ctx.campaigns_root
                     for r in rows:
+                        card = None
+                        camp_raw = r.get("campaign_dir") or r.get("campaign")
+                        if camp_raw:
+                            cand = Path(str(camp_raw)).resolve()
+                            if cand.is_dir() and camp_root in cand.parents:
+                                from wqb_harness.confirmation_desk import build_health_card
+
+                                card = build_health_card(str(r.get("alpha_id") or ""), cand)
                         items.append({
                             "alpha_id": r.get("alpha_id"),
+                            "health_card": card,
+                            "submit_enabled": bool(card and card.get("submit_enabled")),
                             "expression": r.get("expression"),
                             "region": r.get("region"),
                             "dataset": r.get("dataset_id"),
@@ -736,6 +764,27 @@ def make_handler(ctx: HarnessAppContext) -> type[BaseHTTPRequestHandler]:
                         if not aid or decision not in {"APPROVED", "REJECTED_BY_USER"}:
                             results.append({"alpha_id": aid, "ok": False, "error": "invalid item"})
                             continue
+                        # Fail closed: recompute the five-dimension card server-side
+                        # for any approve/submit action; never trust the front-end.
+                        if decision == "APPROVED":
+                            from wqb_harness.confirmation_desk import build_health_card
+
+                            camp_raw = item.get("campaign_dir") or item.get("campaign")
+                            camp_root = ctx.campaigns_root
+                            cand = Path(str(camp_raw)).resolve() if camp_raw else None
+                            if cand is None or not cand.is_dir() or camp_root not in cand.parents:
+                                self._send_json({
+                                    "error": "approve requires a valid campaign under campaigns/",
+                                }, status=400)
+                                return
+                            card = build_health_card(aid, cand)
+                            if not card.get("submit_enabled"):
+                                self._send_json({
+                                    "error": "five-dimension gate not green",
+                                    "alpha_id": aid,
+                                    "dimensions": card["dimensions"],
+                                }, status=400)
+                                return
                         try:
                             if decision == "APPROVED" and not dry_run:
                                 adapter = ctx.adapter_for(dry_run=False)
