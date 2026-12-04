@@ -86,3 +86,8 @@ wqb_v2/
 notebooklm/
 *.zip
 
+
+# Local scratch probes / dumps (never commit)
+/_*.py
+/_*.json
+campaigns/*/batch_draft.json
