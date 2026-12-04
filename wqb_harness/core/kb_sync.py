@@ -90,20 +90,29 @@ class KBSyncManager:
         hung forever. Any candidate that is our own launcher is rejected so the
         caller falls back to the documented "not found" guidance instead.
         """
-        def _is_self(path: str | None) -> bool:
-            if not path:
-                return False
-            name = Path(path).name.lower()
-            return name.split(".")[0] in {"wqb", "wqb-harness", "wqb_harness"}
+        # Both this project (wqb-harness) and the external tool (wqb-cli) declare a
+        # `wqb` console script, so whichever was installed last owns the shim. Never
+        # trust the shim; resolve the external tool by its DISTRIBUTION instead.
+        try:
+            import importlib.metadata as _md
 
-        found = shutil.which(cmd)
-        if found and not _is_self(found):
-            return found
-        py_bin_dir = Path(sys.executable).resolve().parent
-        for ext in (".exe", ".cmd", ".bat", ""):
-            cand = py_bin_dir / f"{cmd}{ext}"
-            if cand.is_file() and not _is_self(str(cand)):
-                return str(cand)
+            for dist in _md.distributions():
+                name = (dist.metadata["Name"] or "").lower()
+                if name not in {"wqb-cli", "wqb_cli"}:
+                    continue
+                for ep in dist.entry_points:
+                    if ep.group == "console_scripts":
+                        # Run the external tool through THIS interpreter so the
+                        # `wqb` shim collision cannot matter.
+                        module = ep.value.split(":")[0].rsplit(".", 1)[0]
+                        return [sys.executable, "-m", module]
+        except Exception:
+            pass
+
+        # Fall back to a genuinely different binary named like the command.
+        for cand in (shutil.which(cmd),):
+            if cand and "wqb-cli" in Path(cand).name.lower():
+                return cand
         return None
 
     def _ensure_cli_auth(self, cli_path: str) -> dict[str, Any]:
@@ -117,7 +126,8 @@ class KBSyncManager:
                 ["config", "set-secret", "auth.password", password],
                 ["auth", "login"],
             ):
-                proc = self._runner([cli_path] + args, env=env, capture_output=True, text=True,
+                base = cli_path if isinstance(cli_path, list) else [cli_path]
+                proc = self._runner(base + args, env=env, capture_output=True, text=True,
                                     encoding="utf-8", check=False, timeout=120)
                 if getattr(proc, "returncode", 1) != 0:
                     return {"ok": False, "step": args[0], "stderr": (getattr(proc, "stderr", "") or "")[:300]}
@@ -162,6 +172,8 @@ class KBSyncManager:
             return {"mode": "wqb_cli", "wqb_cli_found": False, "imported_items": 0,
                     "message": guide, "kb_stats": self.kb_store.get_stats()}
 
+        # cli_path may be a bare path or an argv list (external tool resolved by dist).
+        _base = cli_path if isinstance(cli_path, list) else [cli_path]
         cli_auth = self._ensure_cli_auth(cli_path)
         self.external_sqlite_path.parent.mkdir(parents=True, exist_ok=True)
         cmd_results: list[dict[str, Any]] = []
@@ -170,7 +182,7 @@ class KBSyncManager:
         _cli_timeout = float((self.cfg.get("knowledge_base") or {}).get("sync_cli_timeout_s", 600))
         try:
             proc_sync = self._runner(
-                [cli_path, "sqlitecom", "sync", "--sqlite", str(self.external_sqlite_path)],
+                _base + ["sqlitecom", "sync", "--sqlite", str(self.external_sqlite_path)],
                 capture_output=True, text=True, encoding="utf-8", check=False,
                 timeout=_cli_timeout,
             )
@@ -184,12 +196,12 @@ class KBSyncManager:
             logger.warning("[KBSync] wqb_cli sqlitecom sync failed: %s", exc)
             proc_sync = subprocess.CompletedProcess(args=[], returncode=1)
         if getattr(proc_sync, "returncode", 1) != 0:
-            proc_sync = self._runner([cli_path, "sqlitecom"], capture_output=True, text=True,
+            proc_sync = self._runner(_base + ["sqlitecom"], capture_output=True, text=True,
                                      encoding="utf-8", check=False)
         cmd_results.append({"subcmd": "sqlitecom sync", "returncode": getattr(proc_sync, "returncode", 1)})
         try:
             proc_hc = self._runner(
-                [cli_path, "help-center", "articles"], capture_output=True, text=True,
+                _base + ["help-center", "articles"], capture_output=True, text=True,
                 encoding="utf-8", check=False, timeout=_cli_timeout,
             )
         except TypeError:

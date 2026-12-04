@@ -236,10 +236,28 @@ def test_weekly_run_is_idempotent(tmp_path):
     storage = StorageManager(db_path=tmp_path / "state.db", config=cfg)
     now = datetime(2026, 12, 7, 3, 0, tzinfo=timezone.utc)  # Mon 11:00 Beijing
 
-    first = run_weekly_sync(cfg=cfg, storage=storage, now=now, kb_store=store)
-    assert first["ok"] is True and first["due"] is True
-    second = run_weekly_sync(cfg=cfg, storage=storage, now=now, kb_store=store)
-    assert second["ok"] is True and second["due"] is False
+    calls = {"n": 0}
+
+    class _StubManager:
+        def __init__(self, *_a, **_k):
+            self.external_sqlite_path = tmp_path / "nope.db"
+
+        def sync(self, **_k):
+            calls["n"] += 1
+            return {"mode": "stub", "imported_items": 1}
+
+    import wqb_harness.core.kb_sync as _kb_sync
+    orig = _kb_sync.KBSyncManager
+    _kb_sync.KBSyncManager = _StubManager
+    try:
+        first = run_weekly_sync(cfg=cfg, storage=storage, now=now, kb_store=store)
+        assert first["ok"] is True and first["due"] is True
+        second = run_weekly_sync(cfg=cfg, storage=storage, now=now, kb_store=store)
+        assert second["ok"] is True and second["due"] is False
+    finally:
+        _kb_sync.KBSyncManager = orig
+    # The schedule must prevent a second network round in the same slot.
+    assert calls["n"] == 1
 
 
 def test_weekly_respects_disabled_flag(tmp_path):
@@ -259,5 +277,11 @@ def test_kb_sync_never_invokes_its_own_launcher():
     itself (`wqb auth login`), hanging the daemon forever."""
     from wqb_harness.core.kb_sync import KBSyncManager
 
-    # The project launcher must be rejected as an external CLI.
-    assert KBSyncManager._resolve_cli_binary("wqb") is None
+    # Resolution must never return this project's own `wqb` shim. When the
+    # external wqb-cli is installed it is pinned by distribution and run through
+    # THIS interpreter, so the shim collision cannot matter.
+    resolved = KBSyncManager._resolve_cli_binary("wqb")
+    if resolved is not None:
+        argv = resolved if isinstance(resolved, list) else [resolved]
+        assert "-m" in argv and "wqb_cli" in argv, argv
+        assert not any("wqb_harness" in a for a in argv), argv

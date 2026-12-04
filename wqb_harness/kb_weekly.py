@@ -13,6 +13,7 @@ without a clock or a network.
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
 
 BEIJING = timezone(timedelta(hours=8))
@@ -138,8 +139,17 @@ def run_weekly_sync(
             # Local corpus refresh: re-import then clean.
             result = manager.sync(source_dir=source_dir, auto_clean=True)
         else:
-            # Network channel (requires the external wqb_cli bridge).
+            # Network channel: fetch -> clean -> ingest, as one run.
             result = manager.sync(auto_clean=True)
+            # A network sync only lands data in kb/external/community.db; the FTS
+            # index that `kb search` reads is a different file. Importing here is
+            # what makes "refresh" actually visible to the workflow.
+            db = getattr(manager, "external_sqlite_path", None)
+            if db is not None and Path(db).is_file():
+                imported_from_db = manager.import_sqlite_file(Path(db), reset_cleaned=True)
+                result["imported_from_sqlite"] = imported_from_db
+                if imported_from_db:
+                    result["auto_clean"] = manager.auto_clean_community_corpus()
     except Exception as exc:
         return {"ok": False, "due": True, "reason": f"sync failed: {exc}"}
 
