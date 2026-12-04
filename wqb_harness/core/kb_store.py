@@ -802,6 +802,40 @@ class KBStore:
             })
         return rows
 
+
+    def kb_status(self) -> dict[str, Any]:
+        """Report Layer 1 / Layer 2 inventory so an empty KB is visible, not silent.
+
+        Layer 2 empty is the common real-world state: the FTS sqlite is gitignored
+        and nothing ingests it unless `wqb kb sync` runs.
+        """
+        from wqb_harness.core.config import PACKAGE_ROOT
+        knowledge_root = PACKAGE_ROOT.parent / "knowledge"
+        l1_files: list[str] = []
+        for sub in ("canonical", "templates"):
+            d = knowledge_root / sub
+            if d.is_dir():
+                l1_files.extend(sorted(str(p.relative_to(knowledge_root)).replace("\\", "/")
+                                       for p in d.glob("*.md")))
+        l2_items = 0
+        l2_error = ""
+        db_path = self.fts_index_path
+        try:
+            with self._connect_fts() as conn:
+                l2_items = int(conn.execute(
+                    "SELECT COUNT(*) FROM community_items").fetchone()[0])
+        except Exception as exc:
+            l2_error = str(exc)
+        return {
+            "layer1_dir": str(knowledge_root),
+            "layer1_files": l1_files,
+            "layer1_count": len(l1_files),
+            "layer2_db": str(db_path),
+            "layer2_db_exists": Path(db_path).is_file(),
+            "layer2_items": l2_items,
+            "layer2_error": l2_error,
+            "ready_for_search": l2_items > 0,
+        }
     def read_community_item_slice(self, item_id: str, start: int = 1, max_lines: int = 120) -> str:
         """FIX(ced11a4-audit): slice a FTS5 community item body by item_id.
 

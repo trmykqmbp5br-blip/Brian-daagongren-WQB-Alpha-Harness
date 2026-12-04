@@ -106,6 +106,13 @@ def build_parser() -> argparse.ArgumentParser:
             sp3.add_argument("--lines", default="1:120", help="A:B 1-based slice")
             sp2 = k.add_parser("read", help="Read one KB markdown by id/path")
             sp2.add_argument("item_id")
+            k.add_parser("status", help="Layer 1 / Layer 2 inventory (is the FTS index built?)")
+            ss = k.add_parser("sync", help="Ingest a local corpus into Layer 2 FTS5")
+            ss.add_argument("--source-dir", default=None,
+                            help="Local dir of .md/.json/.sqlite files to import")
+            ss.add_argument("--auto-clean", action="store_true",
+                            help="Run the zero-key cleaner after import")
+            ss.add_argument("--json", action="store_true", help="Emit JSON summary")
             continue
         if name == "migrate":
             sub = subs.add_parser(name, help=help_text)
@@ -369,10 +376,52 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if result["verdict"] == "PASS" else 1
 
     if args.command == "kb":
+        import json as _json
+
         from wqb_harness.core.kb_store import KBStore
 
         kb = KBStore()
+        if args.kb_cmd == "status":
+            st = kb.kb_status()
+            if getattr(args, "json", False):
+                print(_json.dumps(st, ensure_ascii=False))
+            else:
+                print(f"layer1 files={st['layer1_count']} dir={st['layer1_dir']}")
+                print(f"layer2 db={st['layer2_db']} exists={st['layer2_db_exists']} "
+                      f"items={st['layer2_items']}")
+                if not st["ready_for_search"]:
+                    print("layer2 EMPTY: 'wqb kb search' will return hits=0. "
+                          "Run: uv run wqb kb sync --source-dir <corpus_dir>")
+            return 0 if st["ready_for_search"] else 1
+        if args.kb_cmd == "sync":
+            from wqb_harness.core.kb_sync import KBSyncManager
+            mgr = KBSyncManager(kb)
+            src = getattr(args, "source_dir", None)
+            if not src:
+                print("kb sync FAILED: --source-dir is required "
+                      "(the wqb_cli bridge is a legacy path, not the control plane)",
+                      file=sys.stderr)
+                return 2
+            try:
+                res = mgr.sync(source_dir=src, auto_clean=bool(getattr(args, "auto_clean", False)))
+            except Exception as exc:
+                print(f"kb sync FAILED: {exc}", file=sys.stderr)
+                return 1
+            st = kb.kb_status()
+            if getattr(args, "json", False):
+                print(_json.dumps({"sync": res, "status": st}, ensure_ascii=False))
+            else:
+                print(f"kb sync mode={res.get('mode')} imported={res.get('imported_items')} "
+                      f"layer2_items={st['layer2_items']}")
+            return 0 if int(res.get("imported_items") or 0) > 0 or st["layer2_items"] > 0 else 1
         if args.kb_cmd == "search":
+            st = kb.kb_status()
+            if not st["ready_for_search"]:
+                # Fail closed: an empty Layer 2 is NOT "no relevant posts".
+                print("kb search UNAVAILABLE: layer2 index is empty "
+                      f"(db={st['layer2_db']}). Run: "
+                      "uv run wqb kb sync --source-dir <corpus_dir>", file=sys.stderr)
+                return 3
             rows = kb.search_summary(args.query, top=args.top, explore=args.explore)
             # Gap 2: 4-column UTF-8 TSV; no body text in stdout.
             for row in rows:
@@ -380,18 +429,24 @@ def main(argv: list[str] | None = None) -> int:
                          for k in ("item_id", "title", "tags", "snippet_80c")]
                 print(chr(9).join(cells))
             print(f"kb search hits={len(rows)}")
-            return 0
+            return 0 if rows else 4
         if args.kb_cmd == "get":
             try:
                 a, b = args.lines.split(":", 1)
                 start, end = int(a), int(b)
                 if end - start + 1 > 120:
                     raise ValueError("slice exceeds 120-line cap")
-                # FIX(ced11a4-audit): accept BOTH knowledge/<path> and a FTS5 item_id.
+                # Accept BOTH a knowledge-relative path and a FTS5 item_id.
+                # A leading "knowledge/" is stripped: read_doc_slice is rooted AT
+                # repo knowledge/, so the prefix would otherwise "fail over" to the
+                # community lookup and report a confusing "no community item".
+                _id = str(args.item_id)
+                if _id.replace("\\", "/").startswith("knowledge/"):
+                    _id = _id.split("/", 1)[1]
                 try:
-                    text = kb.read_doc_slice(args.item_id, start, end - start + 1)
+                    text = kb.read_doc_slice(_id, start, end - start + 1)
                 except ValueError:
-                    text = kb.read_community_item_slice(args.item_id, start, end - start + 1)
+                    text = kb.read_community_item_slice(_id, start, end - start + 1)
                 print(text)
             except (ValueError, OSError) as exc:
                 print(f"kb get FAILED: {exc}", file=sys.stderr)

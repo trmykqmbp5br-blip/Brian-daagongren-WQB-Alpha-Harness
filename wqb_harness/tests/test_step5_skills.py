@@ -38,7 +38,11 @@ def test_kb_cli_parser_and_search_runs_fast():
     t = time.time()
     rc = main(["kb", "search", "降相关", "--top", "7", "--explore", "3"])
     assert time.time() - t < 1.0
-    assert rc == 0
+    # Fail-closed contract: 0=hits, 3=index empty, 4=no match.
+    assert rc in (0, 3, 4)
+    if rc != 0:
+        # The empty index stays discoverable through `kb status`.
+        assert main(["kb", "status"]) in (0, 1)
 
 
 def test_old_transit_link_removed_from_agents():

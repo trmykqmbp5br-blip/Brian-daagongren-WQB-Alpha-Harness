@@ -1,0 +1,87 @@
+"""Regression tests: Layer 2 must be visible, ingestible and fail-closed."""
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from wqb_harness.core.config import load_settings
+from wqb_harness.core.kb_store import KBStore
+from wqb_harness.core.kb_sync import KBSyncManager
+
+
+def _sandbox(tmp_path):
+    cfg = dict(load_settings())
+    cfg["knowledge_base"] = dict(cfg["knowledge_base"])
+    db = tmp_path / "idx.db"
+    cfg["knowledge_base"]["fts_index_path"] = str(db)
+    store = KBStore(kb_dir=tmp_path / "kb", fts_index_path=str(db), config=cfg)
+    return cfg, store
+
+
+def test_kb_status_reports_layers(tmp_path):
+    _cfg, store = _sandbox(tmp_path)
+    st = store.kb_status()
+    assert st["layer1_count"] >= 4           # canonical/*.md are in the repo
+    assert st["layer2_items"] == 0
+    assert st["ready_for_search"] is False
+
+
+def test_kb_sync_then_search_finds_item(tmp_path):
+    cfg, store = _sandbox(tmp_path)
+    corpus = tmp_path / "corpus"
+    corpus.mkdir()
+    (corpus / "post1.md").write_text(
+        "# ProdCorr reduction\n\nCluster near-duplicate candidates before "
+        "spending platform ProdCorr quota.\n" * 3, encoding="utf-8")
+    mgr = KBSyncManager(store, config=cfg)
+    res = mgr.sync(source_dir=corpus)
+    assert int(res.get("imported_items") or 0) >= 1
+    assert store.kb_status()["layer2_items"] >= 1
+    rows = store.search_summary("ProdCorr", top=5, explore=0)
+    assert rows and "ProdCorr" in rows[0]["title"]
+
+
+def _run(args):
+    return subprocess.run(
+        [sys.executable, "-m", "wqb_harness.cli", *args],
+        check=False, capture_output=True, text=True,
+    )
+
+
+def test_kb_search_fails_closed_on_empty_layer2(tmp_path, monkeypatch):
+    """An empty index must NOT look like 'no relevant posts'."""
+    cfg, _store = _sandbox(tmp_path)
+    # Point the real CLI at an empty sandbox DB via env is not supported, so
+    # exercise the guard through the parser entry point directly.
+    from wqb_harness.core import kb_store as kbmod
+    monkeypatch.setattr(kbmod.KBStore, "kb_status", lambda self: {
+        "layer1_count": 6, "layer2_items": 0, "ready_for_search": False,
+        "layer2_db": str(tmp_path / "idx.db"), "layer2_db_exists": False,
+        "layer1_files": [], "layer1_dir": "", "layer2_error": "",
+    })
+    from wqb_harness import cli
+    rc = cli.main(["kb", "search", "anything"])
+    assert rc == 3
+
+
+def test_kb_get_accepts_knowledge_prefix():
+    from wqb_harness import cli
+    assert cli.main(["kb", "get", "knowledge/canonical/DEU_model.md", "--lines", "1:2"]) == 0
+    assert cli.main(["kb", "get", "canonical/DEU_model.md", "--lines", "1:2"]) == 0
+
+
+def test_kb_sync_requires_source_dir():
+    from wqb_harness import cli
+    assert cli.main(["kb", "sync"]) == 2
+
+
+def test_kb_parser_exposes_status_and_sync():
+    from wqb_harness.cli import build_parser
+    p = build_parser()
+    # parse the new subcommands to prove they are registered
+    assert p.parse_args(["kb", "status"]).kb_cmd == "status"
+    assert p.parse_args(["kb", "sync", "--source-dir", "x"]).kb_cmd == "sync"

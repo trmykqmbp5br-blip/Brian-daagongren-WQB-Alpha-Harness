@@ -21,6 +21,9 @@ uv run wqb kb get <item_id> --lines 1:80
 ```
 - `kb get` 接受 `knowledge/<path>` 或 FTS5 `item_id`；`--lines A:B` 为 1-based，单次 ≤120 行（默认 `1:120`），超限报 `kb get FAILED`。
 - `kb search` 可选 `--region <R>` 限定区域。
+- **Layer 2 为空时 `kb search` 退出码 3**（不是 hits=0 的正常结果）。先查 `uv run wqb kb status`，
+  再 `uv run wqb kb sync --source-dir <本地语料目录>` 灌库（支持 .md/.json/.sqlite）。
+- Layer 1（`knowledge/canonical|templates`）始终可用，不依赖灌库。
 - 字段五要素：数据集、覆盖率、类型（MATRIX/VECTOR）、90 天禁用表、语义。
 - 自家先验优先：`knowledge/canonical/` 与 `wqb_harness/kb/rules/` 下的权威结论（精确路径见根 `AGENTS.md`）。
 
