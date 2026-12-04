@@ -106,7 +106,8 @@ def build_parser() -> argparse.ArgumentParser:
             sp3.add_argument("--lines", default="1:120", help="A:B 1-based slice")
             sp2 = k.add_parser("read", help="Read one KB markdown by id/path")
             sp2.add_argument("item_id")
-            k.add_parser("status", help="Layer 1 / Layer 2 inventory (is the FTS index built?)")
+            st_ = k.add_parser("status", help="Layer 1 / Layer 2 inventory (is the FTS index built?)")
+            st_.add_argument("--json", action="store_true", help="Emit JSON summary")
             ss = k.add_parser("sync", help="Ingest a local corpus into Layer 2 FTS5")
             ss.add_argument("--source-dir", default=None,
                             help="Local dir of .md/.json/.sqlite files to import")

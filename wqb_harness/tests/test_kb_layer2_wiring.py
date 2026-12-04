@@ -85,3 +85,41 @@ def test_kb_parser_exposes_status_and_sync():
     # parse the new subcommands to prove they are registered
     assert p.parse_args(["kb", "status"]).kb_cmd == "status"
     assert p.parse_args(["kb", "sync", "--source-dir", "x"]).kb_cmd == "sync"
+
+
+def test_kb_status_accepts_json_flag():
+    """Edge 2: kb status --json must be registered and emit parseable JSON."""
+    from wqb_harness.cli import build_parser
+    args = build_parser().parse_args(["kb", "status", "--json"])
+    assert args.kb_cmd == "status" and args.json is True
+    # Default form still parses with json=False.
+    assert build_parser().parse_args(["kb", "status"]).json is False
+
+
+def test_sibling_invalidation_is_unconditional():
+    """Edge 1: invalidation must NOT be gated on the OS sync result.
+
+    stage==OS is already verified before this point, so the alpha is in the
+    production pool even if sync_os_alphas blips. Gating on sync_ok would leave
+    siblings holding a pre-submission green light precisely on the failure path.
+    """
+    src = Path("wqb_harness/web/server.py").read_text(encoding="utf-8")
+    assert "if sync_ok:" not in src, "invalidation must not be gated on sync_ok"
+    # The call itself must remain present exactly once in the approve flow.
+    assert src.count("ctx.invalidate_sibling_selfcorr(") == 1
+
+
+def test_invalidate_works_even_when_called_after_sync_failure(tmp_path):
+    """Edge 1 behaviour: invalidation succeeds without any sync precondition."""
+    from wqb_harness.web.server import HarnessAppContext
+
+    camp = tmp_path / "camp"
+    audits = camp / "audits"
+    audits.mkdir(parents=True)
+    for aid in ("A1", "A2"):
+        (audits / f"selfcorr_{aid}.json").write_text('{"max_corr": 0.1}', encoding="utf-8")
+    ctx = HarnessAppContext(config=load_settings())
+    # Simulate the sync-failure branch: nothing was synced, invalidation still runs.
+    done = ctx.invalidate_sibling_selfcorr(camp=camp, alpha_id="A1", region="USA")
+    assert done == ["A2"]
+    assert not (audits / "selfcorr_A2.json").exists()

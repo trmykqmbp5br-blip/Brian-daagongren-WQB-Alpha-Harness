@@ -893,21 +893,18 @@ def make_handler(ctx: HarnessAppContext) -> type[BaseHTTPRequestHandler]:
                                         + "; ".join(outcomes[0].errors if outcomes else ["no outcome"]),
                                     )
                                 adapter.mark_alpha_blue(aid, desc, i_authorize_color_write=True)
-                                sync_ok = False
                                 try:
                                     adapter.sync_os_alphas(region, storage)
-                                    sync_ok = True
                                 except Exception as exc:
                                     # Never swallow silently: stale local_corr is a real risk.
                                     logger.warning("[review] OS sync failed for %s: %s", aid, exc)
-                                # FIX: after a new OS lands, every other pending candidate
-                                # keeps a stale selfcorr sidecar. Invalidate them so the
-                                # next approval (or the same multi-select batch) cannot
-                                # re-use a pre-submission green light.
-                                if sync_ok:
-                                    ctx.invalidate_sibling_selfcorr(
-                                        camp=cand, alpha_id=aid, region=region,
-                                    )
+                                # Invalidate UNCONDITIONALLY: stage==OS was already verified,
+                                # so the alpha IS in the production pool even if the sync
+                                # call blipped. A sync failure must never leave siblings
+                                # holding a pre-submission green light.
+                                ctx.invalidate_sibling_selfcorr(
+                                    camp=cand, alpha_id=aid, region=region,
+                                )
                             storage.update_alpha_audit_result(alpha_id=aid, status=decision)
                             storage.record_review_decision(aid, decision, reason or None)
                             if decision == "REJECTED_BY_USER" and reason:
