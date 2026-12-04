@@ -522,15 +522,33 @@ def make_handler(ctx: HarnessAppContext) -> type[BaseHTTPRequestHandler]:
                     camp_root = ctx.campaigns_root
                     for r in rows:
                         card = None
+                        safe_campaign_dir = ""
                         camp_raw = r.get("campaign_dir") or r.get("campaign")
                         if camp_raw:
                             cand = Path(str(camp_raw)).resolve()
                             if cand.is_dir() and camp_root in cand.parents:
-                                from wqb_harness.confirmation_desk import build_health_card
+                                safe_campaign_dir = str(cand)
+                        if not safe_campaign_dir:
+                            # alphas_record has no campaign column: discover the
+                            # campaign from compact index rows under campaigns_root.
+                            aid = str(r.get("alpha_id") or "")
+                            if aid and camp_root.is_dir():
+                                for idx in camp_root.glob("*/alpha-index.tsv"):
+                                    try:
+                                        if aid in idx.read_text(encoding="utf-8-sig"):
+                                            safe_campaign_dir = str(idx.parent.resolve())
+                                            break
+                                    except OSError:
+                                        continue
+                        if safe_campaign_dir:
+                            from wqb_harness.confirmation_desk import build_health_card
 
-                                card = build_health_card(str(r.get("alpha_id") or ""), cand)
+                            card = build_health_card(
+                                str(r.get("alpha_id") or ""), safe_campaign_dir
+                            )
                         items.append({
                             "alpha_id": r.get("alpha_id"),
+                            "campaign_dir": safe_campaign_dir,
                             "health_card": card,
                             "submit_enabled": bool(card and card.get("submit_enabled")),
                             "expression": r.get("expression"),

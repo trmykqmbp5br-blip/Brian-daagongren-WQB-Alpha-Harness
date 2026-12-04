@@ -510,8 +510,11 @@ async function reviewDecide(items, decision) {
   await refreshAll();
 }
 
-function reviewDecideAll(decision) { reviewDecide(reviewItems.map((it) => ({alpha_id: it.alpha_id, decision, reason: it.reason || ''})), decision); }
+function _reviewPayload(it, decision) {
+  return {alpha_id: it.alpha_id, decision, reason: it.reason || '', campaign_dir: it.campaign_dir || ''};
+}
+function reviewDecideAll(decision) { reviewDecide(reviewItems.map((it) => _reviewPayload(it, decision)), decision); }
 function reviewDecideSelected(decision) {
-  const picked = Array.from(document.querySelectorAll('.review-check:checked')).map((el) => ({alpha_id: reviewItems[parseInt(el.dataset.i,10)].alpha_id, decision, reason: ''}));
+  const picked = Array.from(document.querySelectorAll('.review-check:checked')).map((el) => _reviewPayload(reviewItems[parseInt(el.dataset.i,10)], decision));
   reviewDecide(picked, decision);
 }

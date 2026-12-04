@@ -118,6 +118,44 @@ def test_review_decide_fail_closed_missing_skeptic(tmp_path):
         server.server_close()
 
 
+def test_review_list_carries_campaign_dir_for_decide(tmp_path):
+    """List items must expose a validated campaign_dir so approve isn't 400'd."""
+    from wqb_harness.core.config import load_settings
+    from wqb_harness.core.models import SimResult, SimSettings
+    from wqb_harness.core.storage import StorageManager
+
+    green = _green_campaign(tmp_path, "A1")
+    db = tmp_path / "data" / "wqb_dry_run_state.db"
+    db.parent.mkdir(parents=True, exist_ok=True)
+    st = StorageManager(db_path=db, config=load_settings())
+    settings = SimSettings(region="USA", universe="TOP3000")
+    st.record_sim_result(
+        SimResult(alpha_id="A1", expression="rank(close)", settings=settings),
+        dataset_id="d",
+    )
+    st.update_alpha_audit_result(alpha_id="A1", status="PENDING_REVIEW")
+    kb = tmp_path / "kb_memory"
+    kb.mkdir()
+    ctx = HarnessAppContext(
+        data_dir=tmp_path / "data", kb_dir=kb,
+        tasks_dir=tmp_path / "tasks", reports_dir=tmp_path / "reports",
+        campaigns_root=tmp_path / "campaigns",
+    )
+    server = create_server("127.0.0.1", 0, ctx=ctx)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_port}"
+    try:
+        st_code, data = _get(base + "/api/review/list?region=USA&dry_run=true", ctx.token)
+        assert st_code == 200
+        item = next((i for i in data["items"] if i["alpha_id"] == "A1"), None)
+        assert item is not None
+        assert item["campaign_dir"] == str(green.resolve())
+        assert item["submit_enabled"] is True
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 def test_review_decide_all_green_passes(tmp_path):
     green = _green_campaign(tmp_path, "A1")
     server, ctx = _serve(tmp_path)

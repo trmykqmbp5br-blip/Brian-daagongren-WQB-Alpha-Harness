@@ -146,9 +146,9 @@ def aggregate_dataset_priors(
             )
             groups.setdefault(key, []).append(row)
 
-    def _median(row: dict[str, str], col: str) -> float | None:
+    def _median(rows: list[dict[str, str]], col: str) -> float | None:
         vals = []
-        for r in row:
+        for r in rows:
             try:
                 v = float(r.get(col, ""))
                 vals.append(v)

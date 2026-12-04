@@ -119,7 +119,7 @@ def run_sim(
                 invalidate_session_cache()
                 with adapter._session_lock:
                     adapter.session = None
-                adapter.session = create_session_cached(cfg)
+                    adapter.session = create_session_cached(cfg)
 
             adapter._force_reauthenticate = _reauth_once
         else:

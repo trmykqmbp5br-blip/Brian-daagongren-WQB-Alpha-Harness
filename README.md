@@ -23,6 +23,8 @@ uv sync --dev
 uv run wqb --help
 uv run wqb state check-constitution
 uv run pytest
+# 人工确认台（Web，默认 127.0.0.1:8765）：双击 start_web.bat 或命令行启动
+uv run python -m wqb_harness.web.server
 ```
 
 ## 关键流程
