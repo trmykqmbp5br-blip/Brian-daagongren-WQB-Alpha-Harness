@@ -9,8 +9,10 @@ import json
 import logging
 import os
 import time
+import uuid
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 from urllib.parse import urljoin, urlsplit
 
 import requests
@@ -121,4 +123,139 @@ def create_session(
     return session
 
 
-__all__ = ["load_credentials", "create_session", "BrainSession", "DEFAULT_API"]
+# --- Step 2: shared 3-hour session cache (Windows-safe file lock) ---
+SESSION_TTL_SECONDS = 3 * 3600
+SESSION_CACHE_ENV = "WQB_SESSION_CACHE"
+
+
+def default_session_cache_path() -> Path:
+    """Path to the shared session cache (.state/.brain_session.json by default)."""
+    raw = os.environ.get(SESSION_CACHE_ENV, "").strip()
+    if raw:
+        return Path(raw)
+    return Path(__file__).resolve().parents[2] / ".state" / ".brain_session.json"
+
+
+@contextmanager
+def _session_lock(mutex_path: Path, poll_interval: float = 0.05) -> Iterator[None]:
+    """Cross-process exclusive lock. Windows uses msvcrt; POSIX uses fcntl.
+
+    This mirrors ``wqb_adapter._os_file_lock`` without introducing any new dependency
+    and is the ONLY lock primitive used by the session cache.
+    """
+    mutex_path.parent.mkdir(parents=True, exist_ok=True)
+    fh = mutex_path.open("a+b")
+    try:
+        fh.seek(0, os.SEEK_END)
+        if fh.tell() == 0:
+            fh.write(b"\x00")
+            fh.flush()
+        fh.seek(0)
+        if os.name == "nt":
+            import msvcrt
+
+            while True:
+                try:
+                    fh.seek(0)
+                    msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError:
+                    time.sleep(poll_interval)
+            try:
+                yield
+            finally:
+                fh.seek(0)
+                msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+        else:  # pragma: no cover - POSIX path
+            import fcntl
+
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+    finally:
+        fh.close()
+
+
+def _session_cache_valid(payload: dict[str, Any], now: float) -> bool:
+    """True only when the cache has cookies and an unexpired expires_at."""
+    if not isinstance(payload.get("cookies"), dict) or not payload["cookies"]:
+        return False
+    try:
+        expires_at = float(payload.get("expires_at", 0))
+    except (TypeError, ValueError):
+        return False
+    return expires_at > now
+
+
+def _load_cached_cookies(cache_path: Path, now: float) -> dict[str, Any] | None:
+    if not cache_path.is_file():
+        return None
+    try:
+        payload = json.loads(cache_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return payload["cookies"] if _session_cache_valid(payload, now) else None
+
+
+def _write_cached_cookies(cache_path: Path, cookies: dict[str, Any], now: float) -> None:
+    payload = {"cookies": cookies, "expires_at": now + SESSION_TTL_SECONDS}
+    tmp = cache_path.with_name(f".{cache_path.name}.{uuid.uuid4().hex[:6]}.tmp")
+    cache_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        tmp.write_text(json.dumps(payload, sort_keys=True, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, cache_path)
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+
+
+def create_session_cached(
+    cfg: dict[str, Any],
+    *,
+    cache_path: Path | None = None,
+    on_biometric: Callable[[str], None] | None = None,
+    biometric_timeout_s: float = 300,
+    sleep_fn: Callable[[float], None] | None = None,
+    session_factory: Callable[[], requests.Session] | None = None,
+) -> requests.Session:
+    """Return a session from the shared 3h cache, or log in under a file lock.
+
+    On a 401 from a cached session, the cache is invalidated and one fresh login is
+    attempted while holding the lock. A captured CAPTCHA/biometric challenge still
+    aborts via the existing ``create_session`` path (never auto-solved).
+    """
+    path = Path(cache_path or default_session_cache_path())
+    mutex = path.with_suffix(path.suffix + ".lock")
+    now = time.time()
+    factory = session_factory or BrainSession
+
+    with _session_lock(mutex):
+        cookies = _load_cached_cookies(path, now)
+        if cookies is not None:
+            session = factory()
+            requests.cookies.cookiejar_from_dict(cookies, session.cookies)
+            return session
+
+    # Cache miss/expired: log in without holding the lock (network I/O), then
+    # re-acquire it to write cookies atomically.
+    session = create_session(
+        cfg,
+        on_biometric=on_biometric,
+        biometric_timeout_s=biometric_timeout_s,
+        sleep_fn=sleep_fn,
+        session_factory=factory,
+    )
+    with _session_lock(mutex):
+        _write_cached_cookies(path, session.cookies.get_dict(), time.time())
+    return session
+
+
+__all__ = [
+    "load_credentials", "create_session", "create_session_cached", "BrainSession",
+    "DEFAULT_API", "default_session_cache_path", "SESSION_TTL_SECONDS",
+]

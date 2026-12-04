@@ -35,6 +35,13 @@ def build_parser() -> argparse.ArgumentParser:
         if name == "state":
             state_gov.register(subs)
             continue
+        if name == "precheck":
+            sub = subs.add_parser(name, help=help_text)
+            sub.add_argument("--draft", required=True, help="Path to batch draft JSON")
+            sub.add_argument("--channel", default="RA", choices=("RA", "ATOM", "PPA"))
+            sub.add_argument("--fingerprint-db", default=None, help="Fingerprint SQLite path")
+            sub.add_argument("--json", action="store_true", help="Emit full JSON report")
+            continue
         sub = subs.add_parser(name, help=help_text)
         # Skeleton: each subcommand accepts pass-through args so later steps can
         # extend without breaking the entry point.
@@ -61,9 +68,31 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "state":
         return state_gov.dispatch(args)
 
+    if args.command == "precheck":
+        import json as _json
+
+        from wqb_harness.ast_sandbox import precheck_from_file
+
+        report = precheck_from_file(
+            args.draft, channel=args.channel, fingerprint_db=args.fingerprint_db
+        )
+        if args.json:
+            print(_json.dumps(report.as_dict(), ensure_ascii=False))
+        else:
+            # Compact conclusion: one line per rejected item + summary.
+            for item in report.items:
+                if not item.ok:
+                    print(f"REJECT #{item.index}: {'; '.join(item.errors)}")
+            print(
+                f"precheck channel={report.channel} total={report.total} "
+                f"passed={report.passed} rejected={report.rejected} ok={report.ok}"
+            )
+        return 0 if report.ok else 1
+
     # Skeleton subcommands are registered but not yet implemented.
+    # Fail closed: an unimplemented or illegal invocation must never look like success.
     print(f"wqb {args.command}: skeleton only (implemented in a later step)", file=sys.stderr)
-    return 0
+    return 2
 
 
 if __name__ == "__main__":
