@@ -851,11 +851,20 @@ class KBStore:
         if row is None:
             raise ValueError(f"no community item: {item_id}")
         d = dict(row)
-        body = "\n".join([
-            f"# {d.get('title') or d['item_id']}",
-            str(d.get("qa_summary") or ""),
-            str(d.get("code_templates") or ""),
-        ])
+        qa = str(d.get("qa_summary") or "")
+        # FIX: forum exports already store the title as the body's first heading,
+        # so prepending it again printed every post twice. Only add a heading when
+        # the body does not already start with one.
+        first = qa.lstrip().splitlines()[0].lstrip("#").strip() if qa.strip() else ""
+        title = str(d.get("title") or d["item_id"])
+        parts: list[str] = []
+        if first != title.strip():
+            parts.append(f"# {title}")
+        parts.append(qa)
+        code = str(d.get("code_templates") or "")
+        if code:
+            parts.append(code)
+        body = "\n".join(p for p in parts if p)
         lines = body.splitlines()
         return "\n".join(lines[start - 1:start - 1 + max_lines])
 

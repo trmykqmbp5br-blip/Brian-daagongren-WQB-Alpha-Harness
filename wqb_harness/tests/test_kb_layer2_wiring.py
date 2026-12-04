@@ -155,3 +155,40 @@ def test_markdown_frontmatter_import_preserves_identity(tmp_path):
     with store._connect_fts() as conn:
         body = conn.execute("SELECT qa_summary FROM community_items").fetchone()[0]
     assert not body.startswith("---")
+
+
+def test_kb_get_does_not_duplicate_heading(tmp_path):
+    """Forum exports already store the title as the body heading; kb get must not
+    prepend it a second time."""
+    cfg, store = _sandbox(tmp_path)
+    post = tmp_path / "forum_22222222222222_dup.md"
+    post.write_text(
+        "---\n"
+        'title: "Dup Check"\n'
+        "item_id: 22222222222222\n"
+        "votes: 0\n"
+        "---\n\n"
+        "# Dup Check\n\nBody line.\n",
+        encoding="utf-8",
+    )
+    mgr = KBSyncManager(store, config=cfg)
+    mgr.import_markdown_file(post)
+    text = store.read_community_item_slice("22222222222222", 1, 10)
+    assert text.count("# Dup Check") == 1, text
+
+
+def test_cleaning_pipeline_still_available():
+    """Fetch/clean must stay available on this branch."""
+    from wqb_harness.core.forum_cleaner import (
+        clean_forum_post_deterministic,
+        is_water_comment,
+    )
+    from wqb_harness.core.kb_sync import KBSyncManager
+    assert hasattr(KBSyncManager, "auto_clean_community_corpus")
+    assert hasattr(KBSyncManager, "import_local_directory")
+    res = clean_forum_post_deterministic(
+        title="tips", body="rank(close) reduces turnover by smoothing the signal.",
+        vote_count=5,
+    )
+    assert res.keep is True and res.clean_title == "tips"
+    assert is_water_comment("谢谢分享") is True
