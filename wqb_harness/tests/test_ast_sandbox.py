@@ -62,7 +62,15 @@ def test_duplicate_md5_and_pure_finetune(tmp_path):
     assert time.time() - t < 1.0
     assert report.items[1].ok is False
     assert any("finetune" in e.lower() for e in report.items[1].errors)
-    # Re-running the same batch now hits persistent MD5 fingerprints.
+    # Default precheck is read-only: a plain re-run must NOT self-kill.
+    report_ro = precheck_batch(
+        {"expressions": exprs}, channel="PPA", cfg={}, fingerprint_db=fp
+    )
+    assert report_ro.items[0].ok is True
+    # With persist=True the first run stores fingerprints; the next run sees them.
+    precheck_batch(
+        {"expressions": exprs}, channel="PPA", cfg={}, fingerprint_db=fp, persist=True
+    )
     report2 = precheck_batch(
         {"expressions": exprs}, channel="PPA", cfg={}, fingerprint_db=fp
     )

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+from pathlib import Path
 
 from wqb_harness import state_gov
 
@@ -53,6 +54,24 @@ def build_parser() -> argparse.ArgumentParser:
             sub = subs.add_parser(name, help=help_text)
             sub.add_argument("--campaign", required=True, help="Campaign directory")
             sub.add_argument("--save-current", action="store_true", help="Also write CURRENT.json")
+            continue
+        if name == "gate":
+            sub = subs.add_parser(name, help=help_text)
+            g = sub.add_subparsers(dest="gate_cmd")
+            for cmd in ("screen", "prune", "end-gate", "selfcorr", "prodcorr", "evidence"):
+                sp = g.add_parser(cmd)
+                sp.add_argument("--input", required=True, help="JSON file: SimResult dict(s)")
+                sp.add_argument("--os-pnls", default=None, help="JSON file of OS PnL dict (selfcorr)")
+                sp.add_argument("--prod-corr", type=float, default=None)
+                sp.add_argument("--self-corr", type=float, default=None)
+            continue
+        if name == "robust":
+            sub = subs.add_parser(name, help=help_text)
+            sub.add_argument("--alpha-id", required=True)
+            sub.add_argument("--expr", required=True)
+            sub.add_argument("--campaign", required=True)
+            sub.add_argument("--original-sharpe", type=float, required=True)
+            sub.add_argument("--variant-sharpes", default=None, help="JSON file of variant->sharpe")
             continue
         sub = subs.add_parser(name, help=help_text)
         # Skeleton: each subcommand accepts pass-through args so later steps can
@@ -135,6 +154,57 @@ def main(argv: list[str] | None = None) -> int:
             f"index={summary['index_file']}{extra}"
         )
         return 0
+
+    if args.command == "gate":
+        import json as _json
+
+        from wqb_harness.core.models import SimResult
+        from wqb_harness import quality_gate as qg
+
+        raw = _json.loads(Path(args.input).read_text(encoding="utf-8-sig"))
+        items = raw if isinstance(raw, list) else [raw]
+        sims = [SimResult.model_validate(i) for i in items]
+        cmd = args.gate_cmd
+        if cmd == "screen":
+            result = qg.screen(sims)
+        elif cmd == "prune":
+            result = qg.prune(sims)
+        elif cmd == "end-gate":
+            result = qg.end_gate(sims[0])
+        elif cmd == "selfcorr":
+            os_pnls = _json.loads(Path(args.os_pnls).read_text(encoding="utf-8-sig")) if args.os_pnls else {}
+            result = qg.selfcorr(sims[0], os_pnls)
+        elif cmd == "prodcorr":
+            result = qg.prodcorr(sims[0], prod_corr=args.prod_corr)
+        elif cmd == "evidence":
+            result = qg.evidence(sims[0], self_corr=args.self_corr, prod_corr=args.prod_corr)
+        else:
+            print("gate: unknown subcommand", file=sys.stderr)
+            return 2
+        print(
+            f"gate {cmd} verdict={result.get('verdict')} "
+            f"evidence_rows={len(result.get('evidence_rows', []))} "
+            f"missing_count={result.get('missing_count', 0)}"
+        )
+        return 0 if result.get("verdict") in ("PASS",) else 1
+
+    if args.command == "robust":
+        import json as _json
+
+        from wqb_harness.robustness_audit import audit
+
+        vs = _json.loads(Path(args.variant_sharpes).read_text(encoding="utf-8-sig")) if args.variant_sharpes else None
+        result = audit(
+            args.alpha_id, args.expr, campaign_dir=args.campaign,
+            orig_sharpe=args.original_sharpe, variant_sharpes=vs,
+        )
+        print(
+            f"robust alpha={result['alpha_id']} verdict={result['verdict']} "
+            f"neighbors={result['neighbors']} decay_points={result['decay_points']} "
+            f"triple={result['triple']} missing_count={result['missing_count']} "
+            f"audit={result['audit_file']}"
+        )
+        return 0 if result["verdict"] == "PASS" else 1
 
     # Skeleton subcommands are registered but not yet implemented.
     # Fail closed: an unimplemented or illegal invocation must never look like success.
