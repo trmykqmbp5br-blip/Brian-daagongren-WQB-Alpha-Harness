@@ -63,6 +63,8 @@ def build_parser() -> argparse.ArgumentParser:
             sub = subs.add_parser(name, help=help_text)
             sub.add_argument("--campaign", required=True, help="Campaign directory")
             sub.add_argument("--save-current", action="store_true", help="Also write CURRENT.json")
+            sub.add_argument("--update-priors", action="store_true",
+                             help="Aggregate campaign indexes into knowledge/dataset_priors.tsv")
             continue
         if name == "gate":
             sub = subs.add_parser(name, help=help_text)
@@ -191,16 +193,24 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "digest":
-        from wqb_harness.ledger_digest import refresh_index, save_current
+        from wqb_harness.ledger_digest import (
+            aggregate_dataset_priors, refresh_index, save_current,
+        )
 
         summary = refresh_index(args.campaign)
+        prior_note = ""
+        if getattr(args, "update_priors", False):
+            from wqb_harness.core.config import PACKAGE_ROOT
+
+            pri = aggregate_dataset_priors(PACKAGE_ROOT.parent / "campaigns")
+            prior_note = f" priors={pri['groups']}groups"
         extra = ""
         if args.save_current:
             cur = save_current(args.campaign)
             extra = f" current_sha256={cur['sha256'][:8]}"
         print(
             f"digest batches={summary['batches']} rows={summary['rows']} "
-            f"index={summary['index_file']}{extra}"
+            f"index={summary['index_file']}{extra}{prior_note}"
         )
         return 0
 

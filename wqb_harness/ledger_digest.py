@@ -12,6 +12,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from wqb_harness.core.config import PACKAGE_ROOT
 from wqb_harness.core.task_exchange import atomic_write_text
 
 CURRENT_LIMIT_BYTES = 20 * 1024
@@ -112,4 +113,69 @@ def verify_current(campaign_dir: str | Path) -> bool:
     return hashlib.sha256(body.encode("utf-8")).hexdigest() == expected
 
 
-__all__ = ["refresh_index", "save_current", "verify_current", "INDEX_COLUMNS", "CURRENT_LIMIT_BYTES"]
+def aggregate_dataset_priors(
+    campaigns_root: str | Path,
+    output_path: str | Path | None = None,
+) -> dict[str, Any]:
+    """Aggregate compact alpha-index.tsv rows into knowledge/dataset_priors.tsv.
+
+    Reads only the small index files (never raw batch JSON / PnL). Groups by
+    (region, universe, delay) and records sample count, PASS rate, median Sharpe
+    and median Margin. Writes atomically; fail-closed on malformed rows.
+    """
+    import statistics
+    from wqb_harness.core.task_exchange import atomic_write_text
+
+    root = Path(campaigns_root)
+    out = Path(output_path or (PACKAGE_ROOT.parent / "knowledge" / "dataset_priors.tsv"))
+    groups: dict[tuple[str, str, str], list[dict[str, str]]] = {}
+    for index in root.glob("*/alpha-index.tsv"):
+        try:
+            lines = index.read_text(encoding="utf-8-sig").splitlines()
+        except OSError:
+            continue
+        if not lines:
+            continue
+        header = lines[0].split("\t")
+        for line in lines[1:]:
+            row = dict(zip(header, line.split("\t")))
+            key = (
+                str(row.get("region") or "UNKNOWN").upper(),
+                str(row.get("universe") or "UNKNOWN").upper(),
+                str(row.get("delay") or "1").strip(),
+            )
+            groups.setdefault(key, []).append(row)
+
+    def _median(row: dict[str, str], col: str) -> float | None:
+        vals = []
+        for r in row:
+            try:
+                v = float(r.get(col, ""))
+                vals.append(v)
+            except (TypeError, ValueError):
+                continue
+        return statistics.median(vals) if vals else None
+
+    lines_out = ["region\tuniverse\tdelay\tsamples\tpass_rate\tmedian_sharpe\tmedian_margin_bps"]
+    for (region, universe, delay), rows in sorted(groups.items()):
+        passes = sum(1 for r in rows if str(r.get("gate_status") or "").upper() == "PASS")
+        med_sh = _median(rows, "sharpe")
+        med_mg = _median(rows, "margin_bps")
+        lines_out.append(
+            "\t".join([
+                region, universe, delay, str(len(rows)),
+                f"{passes / len(rows):.3f}",
+                "" if med_sh is None else f"{med_sh:.4f}",
+                "" if med_mg is None else f"{med_mg:.2f}",
+            ])
+        )
+    out.parent.mkdir(parents=True, exist_ok=True)
+    atomic_write_text(out, "\n".join(lines_out) + "\n")
+    return {"path": str(out), "groups": len(groups), "rows": sum(len(v) for v in groups.values())}
+
+
+__all__ = [
+    "refresh_index", "save_current", "verify_current",
+    "aggregate_dataset_priors",
+    "INDEX_COLUMNS", "CURRENT_LIMIT_BYTES",
+]
