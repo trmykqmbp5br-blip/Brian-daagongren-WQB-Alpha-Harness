@@ -213,6 +213,18 @@ def test_no_ghost_constitutions_in_repo():
     assert state_gov._find_wild_constitutions() == []
 
 
+def test_wild_constitution_in_wqb_v2_is_flagged(tmp_path, monkeypatch):
+    """Any AGENTS.md outside root -- incl. side projects -- fails the guard."""
+    import wqb_harness.state_gov as sg
+    monkeypatch.setattr(sg, "REPO_ROOT", tmp_path)
+    (tmp_path / "AGENTS.md").write_text("root", encoding="utf-8")
+    wild = tmp_path / "wqb_v2" / "AGENTS.md"
+    wild.parent.mkdir(parents=True)
+    wild.write_text("shadow", encoding="utf-8")
+    assert sg._find_wild_constitutions() == [wild]
+    assert sg.check_constitution() == 1
+
+
 # --- Task 4: exhaustion mode ------------------------------------------------
 
 def _exhaustion_pack(positive=("datasetA", "forumB"), negative=("modelC", "fieldD")):

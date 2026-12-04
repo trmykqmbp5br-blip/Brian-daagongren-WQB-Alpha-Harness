@@ -24,27 +24,26 @@ EXPECTED_SKILLS = (
 )
 
 
-# Top-level dirs that are separate experiments / tooling, not this harness's source.
-_NON_SOURCE_TOP_DIRS = frozenset({".venv", ".git", "notebooklm", "wqb_v2"})
+# Only actual runtime/tool dirs are skipped; every other AGENTS.md outside the
+# repo root counts as a wild constitution and fails check-constitution.
+_SCAN_SKIP_DIRS = frozenset({".venv", ".git", "__pycache__", ".pytest_cache"})
 
 
 def _find_wild_constitutions() -> list[Path]:
-    """AGENTS.md outside repo root, excluding docs/archive and non-source dirs.
+    """Every AGENTS.md outside the repo root, except docs/archive.
 
-    Scans this harness's source tree only: the repo-root AGENTS.md is the single
-    constitution. Untracked side projects (wqb_v2, notebooklm) and archives are
-    not loaded by CLI Agents operating on this repo, so they are excluded.
+    The repo-root AGENTS.md is the single constitution for CLI Agents loading
+    this workspace. Any other AGENTS.md -- including side projects such as
+    wqb_v2/ -- can shadow it, so it is reported and fails the guard.
     """
     wild: list[Path] = []
     for path in REPO_ROOT.rglob("AGENTS.md"):
         parts = path.relative_to(REPO_ROOT).parts
         if len(parts) == 1:  # root AGENTS.md is the only legitimate one
             continue
-        if parts[0] in _NON_SOURCE_TOP_DIRS:
-            continue
         if "docs" in parts and "archive" in parts:
             continue
-        if any(p in {"__pycache__", ".pytest_cache"} for p in parts):
+        if any(p in _SCAN_SKIP_DIRS for p in parts):
             continue
         wild.append(path)
     return sorted(wild)
