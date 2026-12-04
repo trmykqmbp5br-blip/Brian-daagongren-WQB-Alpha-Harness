@@ -12,7 +12,7 @@ from typing import Any
 
 from wqb_harness.core.config import PACKAGE_ROOT, load_settings
 
-STOP_FILE = PACKAGE_ROOT / ".state" / "STOP"
+STOP_FILE = PACKAGE_ROOT.parent / ".state" / "STOP"
 DEFAULT_TARGETS = ("USA/1/TOP3000/fundamental6", "EUR/1/TOP2500/model", "ASI/1/MINVOL1M/model")
 
 
