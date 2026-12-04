@@ -1,21 +1,19 @@
 @echo off
 chcp 65001 >nul
 cd /d "%~dp0"
-REM WQB Alpha Harness - outer-loop daemon loop.
+REM WQB Alpha Harness - outer-loop daemon (new CLI control plane).
 REM Usage: start_daemon.bat [daemon args]
-REM   no args        -> uv run wqb daemon --dry-run   (safe default, no submission)
-REM   any args       -> uv run wqb daemon <args>       (pass-through; live loop is opt-in)
-REM NOTE: uv run wqb daemon currently exposes only --dry-run. A live loop is NOT
-REM implemented in the CLI, so no flag can launch one; the 9-Skill flow never
-REM auto-submits Alpha. Signals at REPO ROOT: .state\STOP -> exit; .state\PAUSE -> skip.
+REM   no args -> module entry, --region USA --dry-run (safe default)
+REM   any args -> pass-through to wqb_harness.cli daemon
+REM Signals at REPO ROOT: .state\STOP -> exit loop; .state\PAUSE -> skip one round.
 if not exist ".state" mkdir ".state"
 :loop
 if exist ".state\STOP" goto end
 if exist ".state\PAUSE" goto skip
 if "%~1"=="" (
-  uv run wqb daemon --dry-run
+  ".\.venv\Scripts\python.exe" -X utf8 -m wqb_harness.cli daemon --region USA --dry-run
 ) else (
-  uv run wqb daemon %*
+  ".\.venv\Scripts\python.exe" -X utf8 -m wqb_harness.cli daemon %*
 )
 :skip
 if exist ".state\STOP" goto end

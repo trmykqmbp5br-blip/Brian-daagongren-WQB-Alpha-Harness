@@ -54,6 +54,10 @@ def build_parser() -> argparse.ArgumentParser:
             sub.add_argument("--allow-ppa-dual", action="store_true",
                              help="Exempt [Power Pool + ATOM] single-field Pure ATOM from forced-route padding")
             sub.add_argument("--fingerprint-db", default=None)
+            sub.add_argument("--live", action="store_true",
+                             help="Use the real WQBAdapter (network + quota); default is offline DryRun")
+            sub.add_argument("--db", default=None,
+                             help="Historical wqb_state.db path (MD5 dual-check + session cache)")
             continue
         if name == "digest":
             sub = subs.add_parser(name, help=help_text)
@@ -105,6 +109,7 @@ def build_parser() -> argparse.ArgumentParser:
             sub.add_argument("--region", default="USA")
             sub.add_argument("--dry-run", action="store_true")
             sub.add_argument("--stop-file", default=None)
+            sub.add_argument("--db", default=None, help="Historical wqb_state.db for real submit-slot gaps")
             continue
         if name == "review":
             sub = subs.add_parser(name, help="Five-dimension confirmation health card")
@@ -168,6 +173,8 @@ def main(argv: list[str] | None = None) -> int:
             channel=args.channel,
             allow_ppa_dual=getattr(args, "allow_ppa_dual", False),
             fingerprint_db=args.fingerprint_db,
+            live=getattr(args, "live", False),
+            db=getattr(args, "db", None),
         )
         if not result.get("ok"):
             print(
@@ -306,9 +313,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "daemon":
         from wqb_harness.daemon_scheduler import plan_slots
 
+        from wqb_harness.core.storage import StorageManager
+
+        storage = StorageManager(db_path=args.db) if getattr(args, "db", None) else None
         plan = plan_slots(
             region=args.region,
             stop_file=args.stop_file,
+            storage=storage,
         )
         if plan.get("stopped"):
             print(f"daemon STOPPED: {plan['reason']}", file=sys.stderr)

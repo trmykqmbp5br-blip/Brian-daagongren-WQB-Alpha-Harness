@@ -46,11 +46,14 @@ def build_goal(
 def plan_slots(
     *, region: str = "USA", cfg: dict[str, Any] | None = None,
     stop_file: str | Path | None = None,
+    storage: Any | None = None,
 ) -> dict[str, Any]:
-    """Dry-run 3+1 slot plan. `os_counts`/`slots` may be supplied by the caller.
+    """Dry-run 3+1 slot plan; real gaps only when a StorageManager is injected.
 
-    Without a live StorageManager this returns an UNKNOWN inventory with zeroed
-    gaps and an explicit reason - never a fabricated 'all clear'.
+    Without live storage this returns an UNKNOWN inventory and the full caps as
+    conservative gaps - never a fabricated 'all clear'. With storage, today's
+    consumed regular/super submit slots are read from the submit ledger and the
+    gaps become the true remaining capacity.
     """
     cfg = cfg or load_settings()
     if stop_requested(stop_file):
@@ -58,17 +61,41 @@ def plan_slots(
     slots_cfg = cfg.get("submit", {}) or {}
     regular_cap = int(slots_cfg.get("daily_regular_slots", 4))
     super_cap = int(slots_cfg.get("daily_super_slots", 1))
-    # No live storage injected: report UNKNOWN rather than inventing OS counts.
+    if storage is None:
+        return {
+            "ok": True,
+            "stopped": False,
+            "mode": "DRY_RUN",
+            "region": region,
+            "inventory": "UNKNOWN",
+            "reason": "no live StorageManager injected; slot counts not queried",
+            "caps": {"regular": regular_cap, "super": super_cap},
+            "gaps": {"regular": regular_cap, "super": super_cap},
+            "goal": build_goal({"regular": regular_cap, "super": super_cap}, region=region),
+            "launched": False,
+        }
+    # Storage injected: read today's consumed slots (account-wide, as the platform
+    # enforces) via the existing SubmitLedgerMixin + QuotaGuard day boundary.
+    from wqb_harness.core.quota import QuotaGuard
+
+    day = QuotaGuard(storage, cfg).today()
+    used_regular = int(storage.submission_slots_used(quota_date=day, slot_kind="REGULAR"))
+    used_super = int(storage.submission_slots_used(quota_date=day, slot_kind="SUPER"))
+    gaps = {
+        "regular": max(0, regular_cap - used_regular),
+        "super": max(0, super_cap - used_super),
+    }
     return {
         "ok": True,
         "stopped": False,
         "mode": "DRY_RUN",
         "region": region,
-        "inventory": "UNKNOWN",
-        "reason": "no live StorageManager injected; slot counts not queried",
+        "inventory": "LIVE_LEDGER",
+        "reason": f"submit ledger day={day}",
         "caps": {"regular": regular_cap, "super": super_cap},
-        "gaps": {"regular": regular_cap, "super": super_cap},
-        "goal": build_goal({"regular": regular_cap, "super": super_cap}, region=region),
+        "used": {"regular": used_regular, "super": used_super},
+        "gaps": gaps,
+        "goal": build_goal(gaps, region=region),
         "launched": False,
     }
 
