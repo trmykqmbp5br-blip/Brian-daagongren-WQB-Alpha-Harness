@@ -24,13 +24,64 @@ from wqb_harness.core.local_corr import (
 )
 from wqb_harness.core.models import SimResult
 
+VALID_CHANNELS = ("RA", "ATOM", "PPA")
+
+
+def _channel_strict_names(cfg: dict[str, Any], channel: str) -> set[str]:
+    """Resolve the strict check-name set for a channel (never一刀切 RA)."""
+    rule = ((cfg.get("channel_check_policy") or {}).get(channel)
+            or (cfg.get("channel_check_policy") or {}).get("RA") or {})
+    ref = str(rule.get("strict_names") or "ra_strict_check_names")
+    names = cfg.get(ref)
+    if not isinstance(names, (list, tuple, set)):
+        names = cfg.get("ra_strict_check_names", [])
+    return {str(n).upper() for n in (names or [])}
+
+
+def _evaluate_channel_checks(
+    checks: list[dict[str, Any]], cfg: dict[str, Any], channel: str,
+) -> tuple[int, list[str], list[str]]:
+    """Per-channel Failed determination.
+
+    * FAIL always counts as a Failed item on every channel.
+    * WARNING escalates only when the check is in the channel's strict set and
+      NOT in that channel's ``ignore_warnings`` list.
+    * ``always_strict`` (e.g. LOW_2Y_SHARPE) stays strict even when its sibling
+      IS_LADDER_SHARPE is exempt for ATOM.
+    """
+    rule = ((cfg.get("channel_check_policy") or {}).get(channel)
+            or (cfg.get("channel_check_policy") or {}).get("RA") or {})
+    strict = _channel_strict_names(cfg, channel)
+    ignore = {str(n).upper() for n in (rule.get("ignore_warnings") or [])}
+    always_strict = {str(n).upper() for n in (rule.get("always_strict") or [])}
+    failed: list[str] = []
+    diagnostics: list[str] = []
+    for check in checks or []:
+        if not isinstance(check, dict):
+            continue
+        name = str(check.get("name", "")).strip().upper()
+        result = str(check.get("result", "")).strip().upper()
+        if not name:
+            continue
+        if result == "FAIL":
+            failed.append(name)
+        elif result == "WARNING":
+            if name in always_strict or (name in strict and name not in ignore):
+                failed.append(name)
+            else:
+                diagnostics.append(name)
+    return len(failed), failed, diagnostics
+
 
 def screen(
-    sims: list[SimResult], *, cfg: dict[str, Any] | None = None
+    sims: list[SimResult], *, cfg: dict[str, Any] | None = None,
+    channel: str = "RA",
 ) -> dict[str, Any]:
-    """厂字形 PnL 剔除 + 严格 Failed RA 17 项计数 (non-compensatory)."""
+    """厂字形 PnL 剔除 + 通道专属 Failed 判定 (non-compensatory)."""
     cfg = cfg or load_settings()
-    strict = set(cfg.get("ra_strict_check_names", []))
+    channel = str(channel or "RA").upper()
+    if channel not in VALID_CHANNELS:
+        raise ValueError(f"unknown channel {channel!r}; expected {VALID_CHANNELS}")
     kept: list[str] = []
     rejected: list[dict[str, Any]] = []
     evidence: list[dict[str, Any]] = []
@@ -40,13 +91,18 @@ def screen(
             sim.pnl_series, pnl_is_cumulative=True
         )
         dead, dead_reason = is_dead_or_invalid_alpha(sim, cfg, pnl_is_cumulative=True)
-        fail_cnt, failed_names, _ = evaluate_ra_checks(sim.checks or [], strict)
+        fail_cnt, failed_names, diagnostics = _evaluate_channel_checks(
+            sim.checks or [], cfg, channel
+        )
         row = {
             "alpha_id": sim.alpha_id,
             "flatline": flat,
             "dead_or_invalid": dead,
+            "channel": channel,
+            "fail_count": fail_cnt,
             "fail_ra_count": fail_cnt,
             "failed_checks": failed_names,
+            "diagnostic_checks": diagnostics,
         }
         evidence.append(row)
         if sim.pnl_series is None or sim.checks is None:
@@ -59,6 +115,7 @@ def screen(
     verdict = "REJECT" if rejected else ("UNKNOWN" if missing else "PASS")
     return {
         "verdict": verdict,
+        "channel": channel,
         "kept": kept,
         "rejected": rejected,
         "evidence_rows": evidence,

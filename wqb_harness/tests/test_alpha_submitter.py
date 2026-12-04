@@ -54,14 +54,11 @@ def test_preflight_blocks_quick_ra_fail_pc_and_over20_ops(tmp_path: Path) -> Non
     ok_pc, errs_pc, _ = sub.preflight_check_alpha(st, "PC_HIGH", cfg=CFG)
     assert not ok_pc and any("prod_corr" in e for e in errs_pc)
 
-    # 4. >20 total operators blocked
-    heavy_expr = (
-        "add(add(add(add(add(add(add("
-        "rank(ts_mean(f1, 5)), rank(ts_mean(f2, 5))), "
-        "rank(ts_mean(f1, 10))), rank(ts_mean(f2, 10))), "
-        "rank(ts_mean(f1, 20))), rank(ts_mean(f2, 20))), "
-        "rank(ts_mean(f1, 60))), rank(ts_mean(f2, 60)))"
-    )
+    # 4. >= configured total-operator cap blocked
+    cap = int(CFG["expression_gate"]["max_total_operators"])
+    heavy_expr = "add(" + ", ".join(
+        f"rank(ts_mean(f{i}, 5))" for i in range(1, cap // 2 + 2)
+    ) + ")"  # 2*N + 1 calls > cap
     _seed_alpha(st, "OP23", heavy_expr, sharpe=2.0, prod_corr=0.45, pnl=_pnl(seed=2))
     ok_op, errs_op, _ = sub.preflight_check_alpha(st, "OP23", cfg=CFG)
     assert not ok_op and any("total operator count" in e for e in errs_op)

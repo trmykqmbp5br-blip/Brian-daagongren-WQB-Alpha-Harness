@@ -51,6 +51,18 @@ def test_lesson61_non_ppa_low_ops_rejected(tmp_path):
     assert any("Lesson 61" in e or "PPA" in e for e in errors)
 
 
+def test_ppa_dual_exemption_allows_single_field_atom(tmp_path):
+    """--allow-ppa-dual and delay=0 exempt Pure ATOM from route padding."""
+    expr = "rank(ts_delta(close, 20))"  # 2 unique ops, 1 field -> PPA-forced on D1
+    assert _check_channel(expr, "ATOM", delay=1)
+    assert _check_channel(expr, "ATOM", delay=1, allow_ppa_dual=True) == []
+    assert _check_channel(expr, "RA", delay=0) == []  # D0 never routed
+    # PPA admission stays strict regardless of the dual flag.
+    assert _check_channel(expr, "PPA", delay=1, allow_ppa_dual=True) == []
+    wide = "rank(add(add(add(close, open), high), low))"  # 4 non-group fields
+    assert _check_channel(wide, "PPA", delay=1, allow_ppa_dual=True)
+
+
 def test_duplicate_md5_and_pure_finetune(tmp_path):
     """⑤ Repeat MD5 and a 5->6 numeric tweak are both intercepted."""
     fp = _fp(tmp_path, "dedup")

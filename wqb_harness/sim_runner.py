@@ -70,6 +70,7 @@ def run_sim(
     adapter: Any | None = None,
     history_storage: Any | None = None,
     fingerprint_db: str | Path | None = None,
+    allow_ppa_dual: bool = False,
 ) -> dict[str, Any]:
     """Run one campaign batch end-to-end and return a compact summary.
 
@@ -86,7 +87,7 @@ def run_sim(
 
     # Stage 1: deterministic precheck (fail-closed).
     report = precheck_batch(
-        draft, channel=channel, cfg=cfg,
+        draft, channel=channel, cfg=cfg, allow_ppa_dual=allow_ppa_dual,
         fingerprint_db=fingerprint_db, history_storage=history_storage,
     )
     if not report.ok:

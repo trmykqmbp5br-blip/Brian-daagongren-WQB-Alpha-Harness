@@ -11,7 +11,7 @@ include = ["wqb_harness*"]
 [project]
 name = "wqb-harness"
 version = "0.2.0"
-description = "WQB Alpha Harness — unattended daemon, portfolio-score driven, human review"
+description = "WQB Alpha Harness — constitution + 9 Skills + wqb CLI + Web human confirmation desk"
 requires-python = ">=3.12"
 dependencies = [
     "beautifulsoup4>=4.15.0",

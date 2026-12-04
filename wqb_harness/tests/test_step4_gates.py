@@ -50,6 +50,33 @@ def test_screen_blocks_flatline_pnl():
     assert "missing_count" in result
 
 
+def test_screen_channel_specific_failed_determination():
+    """ATOM exempts IS_LADDER WARNING but LOW_2Y stays strict; PPA ignores RA SUBMISSION_LIMIT."""
+    checks = [
+        {"name": "IS_LADDER_SHARPE", "result": "WARNING"},
+        {"name": "LOW_2Y_SHARPE", "result": "WARNING"},
+    ]
+    sim = SimResult(alpha_id="ATOM1", expression="rank(close)", settings=S,
+                    pnl_series=_healthy_pnls(), checks=checks)
+    ra = screen([sim], channel="RA")
+    atom = screen([sim], channel="ATOM")
+    assert "IS_LADDER_SHARPE" in ra["evidence_rows"][0]["failed_checks"]
+    assert "IS_LADDER_SHARPE" not in atom["evidence_rows"][0]["failed_checks"]
+    assert "IS_LADDER_SHARPE" in atom["evidence_rows"][0]["diagnostic_checks"]
+    # LOW_2Y_SHARPE is strict on ATOM -> both channels still reject.
+    assert "LOW_2Y_SHARPE" in atom["evidence_rows"][0]["failed_checks"]
+    assert ra["verdict"] == atom["verdict"] == "REJECT"
+
+    ppa_checks = [{"name": "SUBMISSION_LIMIT", "result": "WARNING"}]
+    ppa_sim = SimResult(alpha_id="PPA1", expression="rank(close)", settings=S,
+                        pnl_series=_healthy_pnls(), checks=ppa_checks)
+    ra_ppa = screen([ppa_sim], channel="RA")
+    ppa = screen([ppa_sim], channel="PPA")
+    assert "SUBMISSION_LIMIT" in ra_ppa["evidence_rows"][0]["failed_checks"]
+    assert ppa["evidence_rows"][0]["fail_count"] == 0
+    assert ppa["verdict"] == "PASS"
+
+
 def test_end_gate_closes_low_recent_sharpe():
     """② Recent-2Y Sharpe ~0 closes the alpha before spending PC."""
     sim = SimResult(
@@ -82,6 +109,17 @@ def test_neighbor_grid_and_triple():
     assert len(triple) == 3
     assert any(t.startswith("winsorize(") for t in triple)
     assert all("0.5*" not in t and "0.5 *" not in t for t in triple)
+
+
+def test_neighbor_grid_preserves_field_digits_and_minus_one():
+    """Regression: window +/-1 must not corrupt model110 or the -1 sentinel."""
+    expr = "trade_when(ts_delta(close, 1) > 0, group_rank(model110, industry), -1)"
+    variants = build_neighbor_grid(expr)
+    assert variants  # window 1 detected
+    for v in variants:
+        assert "model110" in v, v          # field-name digits intact
+        assert v.endswith(", -1)"), v       # keep-position sentinel intact
+        assert "model120" not in v
 
 
 def test_audit_persists_evidence(tmp_path):

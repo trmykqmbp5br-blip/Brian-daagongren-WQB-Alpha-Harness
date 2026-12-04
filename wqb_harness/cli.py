@@ -41,6 +41,8 @@ def build_parser() -> argparse.ArgumentParser:
             sub = subs.add_parser(name, help=help_text)
             sub.add_argument("--draft", required=True, help="Path to batch draft JSON")
             sub.add_argument("--channel", default="RA", choices=("RA", "ATOM", "PPA"))
+            sub.add_argument("--allow-ppa-dual", action="store_true",
+                             help="Exempt [Power Pool + ATOM] single-field Pure ATOM from forced-route padding")
             sub.add_argument("--fingerprint-db", default=None, help="Fingerprint SQLite path")
             sub.add_argument("--json", action="store_true", help="Emit full JSON report")
             continue
@@ -49,6 +51,8 @@ def build_parser() -> argparse.ArgumentParser:
             sub.add_argument("--campaign", required=True, help="Campaign directory")
             sub.add_argument("--draft", required=True, help="Batch draft JSON")
             sub.add_argument("--channel", default="RA", choices=("RA", "ATOM", "PPA"))
+            sub.add_argument("--allow-ppa-dual", action="store_true",
+                             help="Exempt [Power Pool + ATOM] single-field Pure ATOM from forced-route padding")
             sub.add_argument("--fingerprint-db", default=None)
             continue
         if name == "digest":
@@ -65,6 +69,8 @@ def build_parser() -> argparse.ArgumentParser:
                 sp.add_argument("--os-pnls", default=None, help="JSON file of OS PnL dict (selfcorr)")
                 sp.add_argument("--prod-corr", type=float, default=None)
                 sp.add_argument("--self-corr", type=float, default=None)
+                sp.add_argument("--channel", default="RA", choices=("RA", "ATOM", "PPA"),
+                                help="Channel for radar/funnel Failed determination")
             continue
         if name == "robust":
             sub = subs.add_parser(name, help=help_text)
@@ -137,7 +143,9 @@ def main(argv: list[str] | None = None) -> int:
         from wqb_harness.ast_sandbox import precheck_from_file
 
         report = precheck_from_file(
-            args.draft, channel=args.channel, fingerprint_db=args.fingerprint_db
+            args.draft, channel=args.channel,
+            allow_ppa_dual=getattr(args, "allow_ppa_dual", False),
+            fingerprint_db=args.fingerprint_db
         )
         if args.json:
             print(_json.dumps(report.as_dict(), ensure_ascii=False))
@@ -157,7 +165,9 @@ def main(argv: list[str] | None = None) -> int:
 
         result = run_sim(
             args.campaign, args.draft,
-            channel=args.channel, fingerprint_db=args.fingerprint_db,
+            channel=args.channel,
+            allow_ppa_dual=getattr(args, "allow_ppa_dual", False),
+            fingerprint_db=args.fingerprint_db,
         )
         if not result.get("ok"):
             print(
@@ -198,7 +208,7 @@ def main(argv: list[str] | None = None) -> int:
         sims = [SimResult.model_validate(i) for i in items]
         cmd = args.gate_cmd
         if cmd == "screen":
-            result = qg.screen(sims)
+            result = qg.screen(sims, channel=args.channel)
         elif cmd == "prune":
             result = qg.prune(sims)
         elif cmd == "end-gate":

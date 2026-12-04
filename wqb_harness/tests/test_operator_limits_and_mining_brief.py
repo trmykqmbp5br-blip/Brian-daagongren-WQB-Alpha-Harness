@@ -48,15 +48,13 @@ def test_expression_gate_rejects_bare_vector_field(tmp_path: Path) -> None:
     assert good.ok, good.errors
 
 
-def test_optimization_guard_enforces_20_total_operators() -> None:
-    expr = (
-        "add(add(add(add(add(add(add("
-        "rank(ts_mean(f1, 5)), rank(ts_mean(f2, 5))), "
-        "rank(ts_mean(f3, 5))), rank(ts_mean(f4, 5))), "
-        "rank(ts_mean(f5, 5))), rank(ts_mean(f6, 5))), "
-        "rank(ts_mean(f7, 5))), rank(ts_mean(f8, 5)))"
-    )
-    assert count_total_operators(expr) > 20
+def test_optimization_guard_enforces_configured_total_operators() -> None:
+    # 12 terms -> 12 rank + 12 ts_mean + 1 add = 25 calls (> cap 24).
+    expr = "add(" + ", ".join(
+        f"rank(ts_mean(f{i}, 5))" for i in range(1, 13)
+    ) + ")"
+    total_cap = int(CFG["anti_overfit_and_dedup"]["max_total_operator_count"])
+    assert count_total_operators(expr) > total_cap
     passed, errors, _ = check_candidate_optimization_guard(
         parent_expr="rank(f1)",
         child_expr=expr,
@@ -159,6 +157,7 @@ def test_mining_brief_cli_dry_run(tmp_path: Path, capsys) -> None:
     rc = harness_main(["mining-brief", "--dry-run", "--db-path", str(db), "--region", "DEU"])
     assert rc == 0
     out = capsys.readouterr().out
+    total_cap = int(CFG["expression_gate"]["max_total_operators"])
     assert "max_total_operators" in out
-    assert "20" in out
+    assert f"`{total_cap}`" in out
     assert "compile-spec" in out

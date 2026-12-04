@@ -1,9 +1,13 @@
-"""Step 7: outer-loop 3+1 slot daemon planner (dry-run by default).
+"""Outer-loop 3+1 slot daemon planner (dry-run by default).
+
+Invoked only through ``uv run wqb daemon`` (the wqb CLI + 9 Skills control plane).
+The old ``wqb_harness.pipelines.harness_cli daemon`` / job_queue queue is no longer
+an entry point and is kept only for historical compatibility.
 
 The daemon does NOTHING micro-managerial: it inventories OS slot gaps, emits a
-/goal instruction for a headless CLI agent, and honours a STOP file circuit
-breaker. This module is a pure PLANNER - it never starts subprocesses, never
-submits, and never spends quota. Live loop wiring is a deliberate opt-in.
+/goal instruction for a headless CLI agent, and honours the repo-root signal files
+``.state/STOP`` (circuit breaker) and ``.state/PAUSE`` (skip one round). This module
+is a pure PLANNER - it never starts subprocesses, never submits, never spends quota.
 """
 from __future__ import annotations
 

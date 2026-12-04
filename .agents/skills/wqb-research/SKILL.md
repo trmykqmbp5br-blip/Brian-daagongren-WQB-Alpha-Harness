@@ -18,7 +18,7 @@ uv run wqb kb search "<query>" --top 7 --explore 3
 uv run wqb kb read <item_id>
 ```
 - 字段五要素：数据集、覆盖率、类型（MATRIX/VECTOR）、90 天禁用表、语义。
-- 自家先验优先：`knowledge/dataset_priors.tsv`（若存在）。
+- 自家先验优先：`knowledge/canonical/` 与 `wqb_harness/kb/rules/` 下的权威结论（精确路径见根 `AGENTS.md`）。
 
 ## 退出条件
 ≤30 行 Hypothesis Spec：机制、字段池、去拥挤/门控意图、目标家族 + 证伪规则。

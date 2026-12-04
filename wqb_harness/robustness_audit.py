@@ -24,8 +24,14 @@ DECAY_GRID = (0, 3, 9, 20)
 
 
 def _replace_window(expr: str, old: int, new: int) -> str:
-    # Replace only standalone integers equal to `old` (windows), never inside names.
-    return re.sub(rf"(?<![A-Za-z0-9_])\b{old}\b(?![A-Za-z0-9_])", str(new), expr)
+    # Replace only standalone integers equal to `old` (windows):
+    #   - never inside a field name (model110 -> model120 guard)
+    #   - never the `-1` sentinel in trade_when(cond, alpha, -1) (keep-position flag)
+    #   - never a keyword argument name containing the number
+    return re.sub(
+        rf"(?<![A-Za-z0-9_\\-])\b{old}\b(?![A-Za-z0-9_])",
+        str(new), expr,
+    )
 
 
 def build_neighbor_grid(expr: str, *, per_window: int = 1) -> list[str]:

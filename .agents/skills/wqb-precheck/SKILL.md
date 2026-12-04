@@ -9,7 +9,8 @@ description: Deterministic pre-simulation guard. Activate before any expression 
 - 任何表达式落盘后、调用 `wqb sim` 之前。
 
 ## 输入契约
-- `batch_draft.json`（`expressions` 或 `batch`）+ `--channel RA|ATOM|PPA`。
+- `campaigns/<id>/batch_draft.json`（`expressions` 或 `batch`）+ `--channel RA|ATOM|PPA`。
+- 单字段 Pure ATOM 双标可加 `--allow-ppa-dual`（或 `delay==0` 自动豁免），免于为躲强制分流硬堆 9+ 算子。
 
 ## 核心命令
 ```bash

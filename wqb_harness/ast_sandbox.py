@@ -78,16 +78,31 @@ class PrecheckReport:
         }
 
 
-def _channel_enforcement(channel: str) -> str:
-    """Lesson 61 mode: PPA strict; non-PPA warns here (definitive check below)."""
-    return "hard" if channel == "PPA" else "warn"
+def _channel_enforcement(channel: str, *, allow_ppa_dual: bool = False,
+                         delay: int = 1) -> str:
+    """Lesson 61 mode: PPA strict; non-PPA warns unless dual-exempt.
+
+    ``--allow-ppa-dual`` (or ``delay==0``, which the platform never force-routes)
+    suppresses the non-PPA route ERROR: the alpha genuinely wants the
+    [Power Pool + ATOM] dual label, so it must NOT be padded to 9+ ops.
+    PPA admission itself stays strict regardless of the flag.
+    """
+    if channel == "PPA":
+        return "hard"
+    if allow_ppa_dual or int(delay) == 0:
+        return "off"
+    return "warn"
 
 
-def _check_channel(expr: str, channel: str, *, delay: int) -> list[str]:
-    """Lesson 61 by-channel split (manual §0 conflict ruling 1).
+def _check_channel(expr: str, channel: str, *, delay: int,
+                   allow_ppa_dual: bool = False) -> list[str]:
+    """Lesson 61 by-channel split with dual-exemption for Pure ATOM / D0.
 
     * PPA slot: require genius_distinct_ops <= 8 and fields <= 3 (platform native).
-    * non-PPA slot: require ppa_forced_route == False (ops > 8 OR fields > 3).
+    * non-PPA slot: require ppa_forced_route == False (ops > 8 OR fields > 3),
+      EXCEPT when ``allow_ppa_dual`` is set or ``delay==0``: a single-dataset
+      Pure ATOM then keeps its legitimate low-op shape instead of being padded
+      with 9+ operators to dodge the route trap.
     """
     if channel not in VALID_CHANNELS:
         return [f"Invalid channel {channel!r}; expected one of {VALID_CHANNELS}"]
@@ -99,10 +114,13 @@ def _check_channel(expr: str, channel: str, *, delay: int) -> list[str]:
                 f"got {m.genius_distinct_ops} ops / {m.field_count} fields"
             ]
         return []
+    if allow_ppa_dual or int(delay) == 0:
+        return []
     if m.ppa_forced_route:
         return [
             f"non-{channel} slot would be force-routed to PPA (Lesson 61): "
-            f"genius_distinct_ops={m.genius_distinct_ops}<=8 and fields={m.field_count}<=3"
+            f"genius_distinct_ops={m.genius_distinct_ops}<=8 and fields={m.field_count}<=3; "
+            "use --allow-ppa-dual for [Power Pool + ATOM] single-field Pure ATOM"
         ]
     return []
 
@@ -155,6 +173,7 @@ def precheck_batch(
     fingerprint_db: str | Path | None = None,
     history_storage: Any | None = None,
     persist: bool = False,
+    allow_ppa_dual: bool = False,
 ) -> PrecheckReport:
     """Precheck every expression in a draft batch. Pure and offline.
 
@@ -207,12 +226,16 @@ def precheck_batch(
             warnings: list[str] = []
             gate = check_expression(
                 expr, cfg=cfg, region=settings.region, delay=settings.delay,
-                enforce_lesson61=_channel_enforcement(channel),
+                enforce_lesson61=_channel_enforcement(
+                    channel, allow_ppa_dual=allow_ppa_dual, delay=settings.delay
+                ),
             )
             errors.extend(gate.errors)
             warnings.extend(gate.warnings)
             repaired = gate.repaired_expression or expr
-            errors.extend(_check_channel(repaired, channel, delay=settings.delay))
+            errors.extend(_check_channel(
+                repaired, channel, delay=settings.delay, allow_ppa_dual=allow_ppa_dual
+            ))
 
             md5 = compute_alpha_md5(repaired, settings)
             if md5 in seen or md5 in history_hits:
@@ -254,11 +277,12 @@ def precheck_from_file(
     cfg: dict[str, Any] | None = None,
     fingerprint_db: str | Path | None = None,
     history_storage: Any | None = None,
+    allow_ppa_dual: bool = False,
 ) -> PrecheckReport:
     """Load a draft JSON file and precheck it."""
     draft = json.loads(Path(path).read_text(encoding="utf-8-sig"))
     return precheck_batch(
-        draft, channel=channel, cfg=cfg,
+        draft, channel=channel, cfg=cfg, allow_ppa_dual=allow_ppa_dual,
         fingerprint_db=fingerprint_db, history_storage=history_storage,
     )
 

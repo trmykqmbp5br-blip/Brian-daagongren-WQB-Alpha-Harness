@@ -15,7 +15,7 @@ description: Unique entry point for resuming a WQB alpha-mining campaign. Activa
 ## 核心命令
 ```bash
 uv run wqb state check-constitution
-uv run wqb digest --campaign campaigns/<id> --save-current
+uv run wqb digest --campaign campaigns/<id> --save-current  # 冻结 campaigns/<id>/CURRENT.json + SHA256
 ```
 - SHA256 不匹配 → fail-closed，不按旧快照续跑。
 - 只读索引行与快照，绝不把大 JSON / 逐日 PnL 读进上下文。

@@ -126,8 +126,8 @@ regions:
 expression_gate:                       # 统一表达式守门员（所有生成路径执行前最后一道防线）
   max_group_backfill: 2                # 单表达式 group_backfill 上限，杜绝 20~30 分钟慢批次
   max_expression_chars: 400            # 表达式长度上限，防止武器嵌套膨胀
-  max_total_operators: 20              # 平台/提交算子总出现次数硬上限（杜绝 >20 算子超限）
-  max_distinct_operators: 12           # 不同算子种类上限（与 anti_overfit_and_dedup 对齐）
+  max_total_operators: 24              # 平台/提交算子总出现次数硬上限（总调用 ≤24；避免过拟合）
+  max_distinct_operators: 16           # 不同算子种类上限（统一放宽至 16，消除与常规 10-16 算子的矛盾）
   forbid_stacked_weapons: true         # 禁止在已加武器的母本外再套一层武器
   forbid_bare_vector: true             # 禁止裸用 VECTOR 字段（必须包 vec_*）
   validate_ast: true                   # AST/算子白名单校验
@@ -196,8 +196,8 @@ anti_overfit_and_dedup:
   max_turnover: 0.40                   # [内部更严：软提示; 实际硬拦截用官方 HIGH_TURNOVER limit，见 T07] 换手率软提示上限
   soft_turnover_hint: 0.20             # 换手率超过 20% 时附加可尝试加 decay 提升 Fitness 提示
   max_operator_count_early: 8          # Tier 0~2 初阶算子数上限 <= 8
-  max_operator_count_optimize: 12      # 症状手术与融合阶段算子数上限放宽至 <= 12
-  max_total_operator_count: 20         # [legacy/unused by orchestrator] 单表达式算子总调用次数硬上限
+  max_operator_count_optimize: 16      # 症状手术与融合阶段算子数上限放宽至 <= 16（与 expression_gate 对齐）
+  max_total_operator_count: 24         # 单表达式算子总调用次数硬上限（与 expression_gate.max_total_operators 对齐）
   max_conditional_count: 2             # [legacy/unused by orchestrator] 条件分支算子（if_else / trade_when / ?:）上限
   max_distinct_windows: 5              # [legacy/unused by orchestrator] 独立时间窗口参数个数上限
   canonical_windows: [1, 2, 3, 5, 10, 20, 21, 40, 60, 63, 120, 126, 160, 252, 500]
@@ -216,6 +216,20 @@ funnel_gates:
 
 # WebDataScope 严格 RA 校验名单：名单内即使返回 WARNING 也一律计为 FAIL；
 # 名单外（如 MATCHES_THEMES）的 WARNING 仅作诊断不拦截。
+# 通道专属 Failed 判定：同名 check 在不同通道按各自规则计 Failed，
+# 绝不一刀切按 Failed RA 误杀（ATOM 免普通 IS LADDER，PPA 走独立配额）。
+channel_check_policy:
+  RA:
+    strict_names: ra_strict_check_names   # 见下方 ra_strict_check_names（17 项）
+  ATOM:
+    strict_names: ra_strict_check_names
+    ignore_warnings: ["IS_LADDER_SHARPE"]        # ATOM 免普通 IS LADDER；LOW_2Y_SHARPE 始终严格
+    always_strict: ["LOW_2Y_SHARPE"]             # 即便被豁免 IS LADDER，2Y 仍严格
+  PPA:
+    strict_names: ra_strict_check_names
+    ignore_warnings: ["SUBMISSION_LIMIT"]        # PPA 独立配额，不套 RA 的 SUBMISSION_LIMIT
+    always_strict: ["LOW_2Y_SHARPE"]
+
 ra_strict_check_names:
   - "LOW_SHARPE"
   - "LOW_FITNESS"

@@ -52,8 +52,8 @@ _WEAPON_OPS = ("winsorize", "quantile", "trade_when", "hump", "reverse")
 class GateConfig:
     max_group_backfill: int = 2
     max_expression_chars: int = 400
-    max_total_operators: int = 20
-    max_distinct_operators: int = 12
+    max_total_operators: int = 24
+    max_distinct_operators: int = 16
     forbid_stacked_weapons: bool = True
     forbid_bare_vector: bool = True
     validate_ast: bool = True
@@ -83,8 +83,8 @@ def gate_config_from_cfg(cfg: dict[str, Any] | None = None) -> GateConfig:
     return GateConfig(
         max_group_backfill=int(raw.get("max_group_backfill", 2)),
         max_expression_chars=int(raw.get("max_expression_chars", 400)),
-        max_total_operators=int(raw.get("max_total_operators", 20)),
-        max_distinct_operators=int(raw.get("max_distinct_operators", 12)),
+        max_total_operators=int(raw.get("max_total_operators", 24)),
+        max_distinct_operators=int(raw.get("max_distinct_operators", 16)),
         forbid_stacked_weapons=bool(raw.get("forbid_stacked_weapons", True)),
         forbid_bare_vector=bool(raw.get("forbid_bare_vector", True)),
         validate_ast=bool(raw.get("validate_ast", True)),

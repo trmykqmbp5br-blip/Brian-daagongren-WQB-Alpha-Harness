@@ -5,7 +5,7 @@ submission entrypoint and fails CLOSED unless:
   1. Explicit user authorization is passed (`authorized=True` / `--i-authorize-submit`).
   2. Preflight checks pass: FULL mode (not QUICK_*), not already APPROVED,
      `fail_ra_count == 0`, a FRESH `prod_corr` below `family_strategy.pc_hard_max`,
-     and `expression_gate` (<=20 total ops,
+     and `expression_gate` (<=24 total ops per config,
      <=12 distinct ops, 90-day ban, no bare VECTOR, no stacked weapons).
   3. Post-submit verification confirms platform `ACTIVE` via `verify_alpha`,
      updates local DB status to `APPROVED`, and records 90-day `submitted_field_usage`.

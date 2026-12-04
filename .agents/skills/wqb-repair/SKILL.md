@@ -9,7 +9,7 @@ description: Symptom-driven single-variable repair for WQB alphas. Activate when
 - 回测有失败检查项，需按药方做结构手术。
 
 ## 输入契约
-- `diagnose` 输出（症状码）+ `prescription_id`；历史参考 `references/dead-paths.md`。
+- `diagnose` 输出（症状码）+ `prescription_id`；历史参考 `.agents/skills/wqb-repair/references/dead-paths.md`。
 
 ## 核心规则
 - 一次只改一个轴（结构/字段/中性化），`validate-opt` 验证 `axes_changed=1`。
@@ -18,7 +18,7 @@ description: Symptom-driven single-variable repair for WQB alphas. Activate when
 
 ## 核心命令
 ```bash
-uv run wqb precheck --draft repaired.json --channel RA
+uv run wqb precheck --draft repaired.json --channel RA|ATOM|PPA
 ```
 
 ## 退出条件
