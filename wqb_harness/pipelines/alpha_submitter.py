@@ -494,11 +494,24 @@ def submit_authorized_alphas(
                         (aid_s,),
                     )
                 # A1: book the consumed regular submission slot.
+                # P1-4: tag pure-PPA rows so the monthly cap can see history;
+                # prefer region_by_alpha over the local record.
+                _cs = (classifications or {}).get(aid_s, set())
+                _is_pure_ppa = (
+                    "POWER_POOL:POWER_POOL_ELIGIBLE" in _cs
+                    and "DATA_USAGE:SINGLE_DATA_SET" not in _cs
+                    and "REGULAR:REGULAR" not in _cs
+                )
+                _region = (
+                    str((region_by_alpha or {}).get(aid_s) or "")
+                    or str((row_dict or {}).get("region") or "")
+                )
                 _ledger(
                     aid_s,
-                    str((row_dict or {}).get("region") or ""),
+                    _region,
                     "SUBMITTED",
                     http_status=http_status,
+                    notes="PURE_PPA" if _is_pure_ppa else None,
                 )
                 if row_dict and row_dict["expression"]:
                     fields = sorted(extract_fields(row_dict["expression"]))

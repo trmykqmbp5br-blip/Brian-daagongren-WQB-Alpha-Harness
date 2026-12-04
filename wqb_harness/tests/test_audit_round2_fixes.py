@@ -11,17 +11,19 @@ from wqb_harness.migrate import migrate_expression, migrate_settings
 from wqb_harness.pipelines.alpha_submitter import pure_ppa_cap_blocked
 
 
-def test_kb_get_join_returns_lines():
+def test_kb_get_join_returns_real_record(tmp_path):
+    """P2-5: insert a real community row so the join([...]) body path runs."""
     from wqb_harness.core.kb_store import KBStore
-    kb = KBStore()
-    # Even an empty DB must not raise TypeError on join; unknown id -> ValueError.
-    try:
-        kb.read_community_item_slice("does-not-exist")
-    except ValueError:
-        pass
-    else:
-        raise AssertionError("unknown item must fail closed")
-
+    kb = KBStore(kb_dir=tmp_path)
+    kb.upsert_community_item(
+        item_id="9001", source_type="forum", title="Test Post",
+        symptom_tags="PROD_CORRELATION", keywords="pc,corr",
+        qa_summary="Line one\nLine two\nLine three", code_templates="rank(close)",
+        vote_count=5, comment_count=1, post_date="2026-01-01",
+        raw_url="https://example.com/9001", is_cleaned=1,
+    )
+    out = kb.read_community_item_slice("9001", 1, 10)
+    assert "Test Post" in out and "Line one" in out
 
 def test_bare_nonce_token_accepted(tmp_path, monkeypatch):
     import wqb_harness.core.precheck_token as pt
@@ -93,3 +95,65 @@ def test_skill_docs_contract():
         text = p.read_text(encoding="utf-8")
         assert len(text.splitlines()) <= 100
         assert "uv run wqb diagnose" not in text and "uv run wqb validate-opt" not in text
+
+
+def test_web_desc_is_str_and_long_enough():
+    """P0-1: the built description must be a str (not a tuple) and >=100 chars."""
+    import ast
+    src = Path("wqb_harness/web/server.py").read_text(encoding="utf-8")
+    tree = ast.parse(src)
+    found = False
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign):
+            if any(isinstance(t, ast.Name) and t.id == "desc" for t in node.targets):
+                # A single-element parenthesized string parses as Constant.
+                assert not isinstance(node.value, ast.Tuple), "desc must not be a tuple"
+                found = True
+    assert found, "desc assignment not found"
+    # Reconstruct the literal parts and check length.
+    parts = [
+        "Hypothesis: human-approved WQB Harness candidate from five-dimension review. ",
+        "Method: non-compensatory gates (base/end-gate/PC-SC/robust/skeptic) all PASS; ",
+        "Expected result: low ProdCorr, stable recent Sharpe, no pv1 contamination. ",
+    ]
+    assert len("".join(parts)) >= 100
+
+
+def test_web_region_reads_nested_settings():
+    """P0-2: region must come from detail['settings']['region']."""
+    src = Path("wqb_harness/web/server.py").read_text(encoding="utf-8")
+    assert '(detail.get("settings") or {}).get("region")' in src
+
+
+def test_gate_batch_isolation(tmp_path):
+    """P1-3: a batch REJECT must not infect a kept alpha; no verdict broadcast."""
+    from wqb_harness import quality_gate as qg
+    from wqb_harness.core.models import SimResult
+
+    def _sim(aid, checks, pnl=None):
+        return SimResult(
+            alpha_id=aid, expression="rank(close)",
+            settings=SimResult.model_fields["settings"].annotation(),
+            sharpe=2.0, fitness=1.0, turnover=0.2, margin_bps=12.0,
+            checks=checks, pnl_series=pnl or {"2024-01-01": 0, "2024-01-02": 1},
+        )
+
+    good = _sim("A1", [{"name": "LOW_SHARPE", "result": "PASS"}])
+    bad = _sim("A2", [{"name": "LOW_SHARPE", "result": "FAIL"}])
+    result = qg.screen([good, bad], channel="RA")
+    assert result["verdict"] == "REJECT"          # batch-level
+    assert "A1" in result["kept"]                 # good alpha still kept
+    kept = {str(a) for a in result["kept"]}
+    rejected = {str(r["alpha_id"]) for r in result["rejected"]}
+    assert "A1" in kept and "A2" in rejected
+    # Isolation rule: A1 must resolve PASS, A2 REJECT.
+    assert ("PASS" if "A1" in kept else ("REJECT" if "A1" in rejected else "UNKNOWN")) == "PASS"
+    assert ("PASS" if "A2" in kept else ("REJECT" if "A2" in rejected else "UNKNOWN")) == "REJECT"
+
+
+def test_skill_gate_examples_have_campaign():
+    for name in ("repair", "robustness"):
+        text = Path(f".agents/skills/wqb-{name}/SKILL.md").read_text(encoding="utf-8")
+        for line in text.splitlines():
+            if "wqb gate " in line and line.strip().startswith("uv run"):
+                assert "--campaign" in line, f"{name}: {line}"

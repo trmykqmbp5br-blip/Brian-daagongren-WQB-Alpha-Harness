@@ -14,8 +14,8 @@ description: Two-stage robustness audit (pre-PC end gate and post-PC torture tes
 ## 核心命令（均为 cli.py 实存）
 ```bash
 # 阶段 1：PC 前，零平台额度前置（末端分段 + 聚类 + 三角不等式下限）
-uv run wqb gate end-gate --input sim.json --channel RA
-uv run wqb gate pc-preflight --input sim.json --os-pnls pnls.json --prod-corr-reference curves.json --channel RA
+uv run wqb gate end-gate --input sim.json --channel RA --campaign campaigns/<id>
+uv run wqb gate pc-preflight --input sim.json --os-pnls pnls.json --prod-corr-reference curves.json --channel RA --campaign campaigns/<id>
 # 阶段 2：PC 后上刑三件套
 uv run wqb robust --alpha-id <ID> --expr "<expr>" --campaign campaigns/<id> --original-sharpe <S> --variant-sharpes variants.json
 # 过闸后固化：更新阶梯计数器 + 沉淀有效骨架/结论（需 0-FAIL + PC<0.70）

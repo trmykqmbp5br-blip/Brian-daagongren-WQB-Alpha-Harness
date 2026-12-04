@@ -293,20 +293,45 @@ def main(argv: list[str] | None = None) -> int:
             print("gate: unknown subcommand", file=sys.stderr)
             return 2
         # H1: persist the verdict atomically so Web confirmation is not a deadlock.
+        # P1-3: per-alpha isolation - never broadcast one verdict onto unmeasured
+        # alphas, and never let a batch-level REJECT infect a kept alpha.
         camp_arg = getattr(args, "campaign", None)
         if camp_arg:
             from wqb_harness.core.task_exchange import atomic_write_text
             audits = Path(camp_arg) / "audits"
             audits.mkdir(parents=True, exist_ok=True)
-            names = []
-            if isinstance(raw, list):
-                names = [str(i.alpha_id) for i in sims]
-            elif getattr(sims[0], "alpha_id", None):
-                names = [str(sims[0].alpha_id)]
-            for aid in names:
-                payload = dict(result)
-                payload["alpha_id"] = aid
-                payload["gate_cmd"] = cmd
+            rows_by_aid = {
+                str(r.get("alpha_id")): r
+                for r in (result.get("evidence_rows") or [])
+                if isinstance(r, dict) and r.get("alpha_id")
+            }
+            payloads: list[tuple[str, dict]] = []
+            if cmd == "screen":
+                kept = {str(a) for a in (result.get("kept") or [])}
+                rejected = {str(r.get("alpha_id")) for r in (result.get("rejected") or [])
+                            if isinstance(r, dict) and r.get("alpha_id")}
+                for sim in sims:
+                    aid = str(sim.alpha_id)
+                    row = rows_by_aid.get(aid, {})
+                    if aid in kept:
+                        per = "PASS"
+                    elif aid in rejected:
+                        per = "REJECT"
+                    else:
+                        per = "UNKNOWN"
+                    payloads.append((aid, {
+                        "verdict": per,
+                        "alpha_id": aid,
+                        "gate_cmd": cmd,
+                        "channel": result.get("channel"),
+                        "evidence_rows": [row] if row else [],
+                        "missing_count": 1 if per == "UNKNOWN" else 0,
+                    }))
+            else:
+                # Single-candidate gates only ever evaluated sims[0].
+                aid = str(sims[0].alpha_id)
+                payloads.append((aid, {**dict(result), "alpha_id": aid, "gate_cmd": cmd}))
+            for aid, payload in payloads:
                 atomic_write_text(
                     audits / f"{cmd}_{aid}.json",
                     _json.dumps(payload, ensure_ascii=False, indent=2),

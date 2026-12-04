@@ -829,14 +829,18 @@ def make_handler(ctx: HarnessAppContext) -> type[BaseHTTPRequestHandler]:
                                 ids = {str((c or {}).get("id", "")) for c in (detail.get("classifications") or [])
                                        if isinstance(c, dict)}
                                 classes = {aid: ids} if ids else {}
-                                reg_of = {aid: str(detail.get("region") or "USA").upper()}
+                                # P0-2: region lives under settings.region in the
+                                # raw /alphas/{id} payload, not at the top level.
+                                raw_region = ((detail.get("settings") or {}).get("region")
+                                              or detail.get("region") or "")
+                                reg_of = {aid: str(raw_region or "USA").upper()}
                                 region = reg_of[aid]
                                 desc = (
                                     "Hypothesis: human-approved WQB Harness candidate from five-dimension review. "
                                     "Method: non-compensatory gates (base/end-gate/PC-SC/robust/skeptic) all PASS; "
                                     f"region={region}; expression verified offline. "
                                     "Expected result: low ProdCorr, stable recent Sharpe, no pv1 contamination. "
-                                    f"Reviewed via Web confirmation desk for {aid}.",
+                                    f"Reviewed via Web confirmation desk for {aid}."
                                 )
                                 outcomes = submit_authorized_alphas(
                                     adapter, storage, [aid], authorized=True,
