@@ -131,7 +131,15 @@ def _check_channel(expr: str, channel: str, *, delay: int,
     return []
 
 
-def _fingerprint_settings(cfg: dict[str, Any]) -> SimSettings:
+def _fingerprint_settings(cfg: dict[str, Any], draft: dict[str, Any] | None = None) -> SimSettings:
+    """FIX(ced11a4-audit): use the SAME settings as sim_runner (merge draft).
+
+    Previously precheck always used cfg defaults (USA/D1), so a DEU/D0 draft
+    collided with Lesson 61 and produced a different MD5 than sim_runner.
+    """
+    if draft is not None:
+        from wqb_harness.sim_runner import _settings_from_draft
+        return _settings_from_draft(draft, cfg)
     sim = (cfg.get("simulation") or {})
     return SimSettings(
         region=str(sim.get("region", "USA")),
@@ -290,7 +298,7 @@ def precheck_batch(
 
     db_path = Path(fingerprint_db or DEFAULT_FINGERPRINT_DB)
     conn = _init_fingerprint_store(db_path)
-    settings = _fingerprint_settings(cfg)
+    settings = _fingerprint_settings(cfg, draft)
     seen: set[str] = {row[0] for row in conn.execute("SELECT md5 FROM fingerprints")}
     seen_skeletons: set[str] = {row[0] for row in conn.execute("SELECT skeleton_hash FROM skeletons")}
     # Dual-read candidate MD5s against the historical wqb_state.db (if provided).

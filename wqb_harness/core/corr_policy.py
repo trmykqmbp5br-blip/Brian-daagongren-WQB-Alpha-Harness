@@ -145,6 +145,11 @@ def lower_bound_prod_corr(corr_to_ref: float, known_pc: float) -> float | None:
 
 
 def should_skip_platform_pc(lower_bounds: list[float | None], ceiling: float = 0.70) -> bool:
-    """Skip platform PC only when EVERY known lower bound exceeds the ceiling."""
+    """Skip platform PC when ANY known lower bound exceeds the ceiling.
+
+    FIX(ced11a4-audit): a single historical curve whose derived lower bound is
+    already > ceiling proves the candidate must exceed the ceiling; requiring
+    `all()` almost never pruned anything (Post 31431137051927).
+    """
     vals = [v for v in lower_bounds if v is not None]
-    return bool(vals) and all(v > float(ceiling) for v in vals)
+    return bool(vals) and any(v > float(ceiling) for v in vals)

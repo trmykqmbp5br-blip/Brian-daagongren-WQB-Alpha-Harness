@@ -59,13 +59,16 @@ def os_gap_snapshot(alphas: list[dict], *, cfg: dict | None = None) -> dict:
     counts = Counter(classify_alpha(a) for a in alphas)
     n = len(alphas)
     s_a = (counts["ATOM_PPA"] + counts["ATOM"]) / float(n)
+    # FIX(ced11a4-audit): pyramid bucket = (region, delay, category); S_P = P/P_max.
     buckets = Counter(
         (str(a.get("region") or "UNK").upper(),
-         str(a.get("delay") if a.get("delay") is not None else 1))
+         str(a.get("delay") if a.get("delay") is not None else 1),
+         str(a.get("pyramid_category") or a.get("category") or a.get("dataset_id") or "general"))
         for a in alphas
     )
     p = len(buckets)
-    s_p = min(1.0, p / float(max(p, 1)))
+    p_max = max(p, int(esc.get("pyramid_p_max", 67)))
+    s_p = p / float(p_max)
     s_h = 0.0
     if p > 1:
         s_h = min(1.0, -sum((c / n) * math.log(c / n) for c in buckets.values()) / math.log(p))
@@ -76,6 +79,7 @@ def os_gap_snapshot(alphas: list[dict], *, cfg: dict | None = None) -> dict:
             pure_ppa[reg] = pure_ppa.get(reg, 0) + 1
     threshold = float(esc.get("atom_recovery_s_a_max", 0.50))
     return {"N": n, "S_A": round(s_a, 4), "S_P": round(s_p, 4), "S_H": round(s_h, 4),
+            "P": p, "P_max": p_max,
             "pure_ppa_by_region": pure_ppa,
             "atom_recovery_priority": s_a < threshold, "inventory": "LIVE_OS"}
 

@@ -73,6 +73,7 @@ def run_sim(
     allow_ppa_dual: bool = False,
     live: bool = False,
     db: str | Path | None = None,
+    mode: str = "probe",  # FIX(ced11a4-audit): forward precheck mode
 ) -> dict[str, Any]:
     """Run one campaign batch end-to-end and return a compact summary.
 
@@ -94,7 +95,7 @@ def run_sim(
     # Stage 1: deterministic precheck (fail-closed).
     report = precheck_batch(
         draft, channel=channel, cfg=cfg, allow_ppa_dual=allow_ppa_dual,
-        fingerprint_db=fingerprint_db, history_storage=history_storage,
+        fingerprint_db=fingerprint_db, history_storage=history_storage, mode=mode,
     )
     if not report.ok:
         return {

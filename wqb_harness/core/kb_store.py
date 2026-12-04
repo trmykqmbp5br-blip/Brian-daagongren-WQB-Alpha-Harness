@@ -802,6 +802,29 @@ class KBStore:
             })
         return rows
 
+    def read_community_item_slice(self, item_id: str, start: int = 1, max_lines: int = 120) -> str:
+        """FIX(ced11a4-audit): slice a FTS5 community item body by item_id.
+
+        Bridges `kb search` (which returns community_items.item_id) to `kb get`.
+        """
+        if start < 1 or max_lines < 1 or max_lines > 120:
+            raise ValueError("lines must be 1-based and slice <=120")
+        with self._connect_fts() as conn:
+            row = conn.execute(
+                "SELECT item_id, title, qa_summary, code_templates FROM community_items "
+                "WHERE item_id = ?", (str(item_id),),
+            ).fetchone()
+        if row is None:
+            raise ValueError(f"no community item: {item_id}")
+        d = dict(row)
+        body = "\n".join(
+            f"# {d.get('title') or d['item_id']}",
+            str(d.get("qa_summary") or ""),
+            str(d.get("code_templates") or ""),
+        )
+        lines = body.splitlines()
+        return "\n".join(lines[start - 1:start - 1 + max_lines])
+
     def read_doc_slice(self, rel_path: str, start: int = 1, max_lines: int = 120) -> str:
         """Read <=max_lines from a knowledge doc under repo knowledge/ (no traversal)."""
         from wqb_harness.core.config import PACKAGE_ROOT

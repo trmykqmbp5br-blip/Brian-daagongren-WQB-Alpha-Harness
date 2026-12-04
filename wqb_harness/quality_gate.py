@@ -9,7 +9,9 @@ from __future__ import annotations
 from typing import Any
 
 from wqb_harness.core.config import load_settings
-from wqb_harness.core.corr_policy import pc_hard_max, self_corr_hard_max
+from wqb_harness.core.corr_policy import (
+    lower_bound_prod_corr, pc_hard_max, self_corr_hard_max, should_skip_platform_pc,
+)
 from wqb_harness.core.gates import (
     detect_step_flatline_pnl,
     evaluate_channel_checks,
@@ -19,6 +21,7 @@ from wqb_harness.core.gates import (
 )
 from wqb_harness.core.local_corr import (
     build_pnl_matrix,
+    cluster_same_batch,
     compute_local_self_corr_stats,
     multichannel_decay_prune,
 )
@@ -121,14 +124,31 @@ def _end_segment_health(sim: SimResult, cfg: dict[str, Any]) -> dict[str, Any]:
     years.sort()
     recent = years[-3:]
     critical = [sh for _, sh in recent if sh < floor]
-    last_year = years[-1][0] if years else None
-    stale = bool(last_year is not None and (2026 - last_year) >= stale_days / 365.0)
+    # FIX(ced11a4-audit): never derive staleness from a hardcoded year (2026 -
+    # last_year kills every normal alpha whose IS table ends in 2023/2024).
+    # Instead detect a flat tail: >=stale_days consecutive zero daily deltas.
+    stale = False
+    flat_tail_days = 0
+    pnl = sim.pnl_series or {}
+    if pnl:
+        ordered = [float(pnl[k]) for k in sorted(pnl.keys())]
+        deltas = [round(ordered[i] - ordered[i - 1], 12) for i in range(1, len(ordered))]
+        run = 0
+        max_run = 0
+        for d in deltas[::-1]:
+            if d == 0.0:
+                run += 1
+                max_run = max(max_run, run)
+            else:
+                break
+        flat_tail_days = max_run
+        stale = flat_tail_days >= stale_days
     old_drawdown = [sh for yr, sh in years[:-3] if sh < floor]
     reasons: list[str] = []
     if critical:
         reasons.append(f"recent Sharpe {min(critical):.2f} < {floor}")
     if stale:
-        reasons.append(f"tail stale: last year {last_year}")
+        reasons.append(f"tail stale: {flat_tail_days} flat days >= {stale_days}")
     return {
         "reject": bool(reasons),
         "reasons": reasons,
@@ -165,6 +185,40 @@ def end_gate(
         "missing_count": missing,
     }
 
+
+
+
+def pc_preflight(
+    candidate: SimResult,
+    *,
+    os_pnls: dict[str, dict[str, float]] | None = None,
+    pc_curves: dict[str, tuple[float, float]] | None = None,
+    cfg: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    # FIX(ced11a4-audit): zero-quota PC preflight using cluster + triangle wheels.
+    cfg = cfg or load_settings()
+    funnel = cfg.get("prodcorr_funnel") or {}
+    threshold = float(funnel.get("batch_cluster_corr", 0.90))
+    ceiling = float(funnel.get("pc_lower_bound_ceiling", 0.70))
+    reps: list[str] = []
+    if candidate.pnl_series:
+        pnls = dict(os_pnls or {})
+        pnls.setdefault(str(candidate.alpha_id), dict(candidate.pnl_series))
+        reps = cluster_same_batch(pnls, threshold=threshold)
+    bounds: list[float | None] = []
+    for corr, known_pc in (pc_curves or {}).values():
+        lb = lower_bound_prod_corr(corr, known_pc)
+        if lb is not None:
+            bounds.append(lb)
+    skip = should_skip_platform_pc(bounds, ceiling)
+    return {
+        "verdict": "SKIP_PC" if skip else "PROCEED_PC",
+        "cluster_representatives": reps,
+        "lower_bounds": bounds,
+        "ceiling": ceiling,
+        "evidence_rows": [{"alpha_id": candidate.alpha_id, "reps": reps, "bounds": bounds}],
+        "missing_count": 0 if (reps or not os_pnls) else 1,
+    }
 
 def selfcorr(
     candidate: SimResult,
@@ -228,4 +282,4 @@ def evidence(sim: SimResult, *, self_corr: float | None = None,
     return {**verdict, "evidence_rows": [verdict]}
 
 
-__all__ = ["screen", "prune", "end_gate", "selfcorr", "prodcorr", "evidence"]
+__all__ = ["screen", "prune", "end_gate", "pc_preflight", "selfcorr", "prodcorr", "evidence"]

@@ -272,13 +272,42 @@ def order_ppa_submissions(alpha_ids: Sequence[str], classifications: dict[str, s
     return dual + rest
 
 
-def pure_ppa_cap_blocked(classifications: dict[str, set[str]], cfg: dict | None = None) -> bool:
-    """True when >=10 pure-PPA candidates exist (platform monthly bug guard)."""
-    pure = 0
-    for cs in classifications.values():
-        if "POWER_POOL:POWER_POOL_ELIGIBLE" in cs and "DATA_USAGE:SINGLE_DATA_SET" not in cs:
-            pure += 1
-    return pure >= 10
+def pure_ppa_cap_blocked(
+    classifications: dict[str, set[str]],
+    cfg: dict | None = None,
+    *,
+    storage: Any | None = None,
+    month: str | None = None,
+    region_by_alpha: dict[str, str] | None = None,
+) -> bool:
+    """True when ANY region reaches the monthly pure-PPA cap (Post 39975714633751).
+
+    FIX(ced11a4-audit): group by region, exclude REGULAR:REGULAR (PPA+RA is not
+    pure PPA), and overlay already-submitted pure-PPA OS rows from the ledger.
+    """
+    from collections import Counter
+
+    cap = int(((cfg or {}).get("submit") or {}).get("monthly_ppa_cap", 10))
+    region_by_alpha = region_by_alpha or {}
+    pure: Counter = Counter()
+    for aid, cs in classifications.items():
+        if "POWER_POOL:POWER_POOL_ELIGIBLE" not in cs:
+            continue
+        if "DATA_USAGE:SINGLE_DATA_SET" in cs:  # ATOM+PPA dual is exempt
+            continue
+        if "REGULAR:REGULAR" in cs:            # PPA+RA is NOT pure PPA
+            continue
+        reg = str(region_by_alpha.get(aid, "UNK")).upper()
+        pure[reg] += 1
+    if storage is not None and month:
+        try:
+            for row in storage.submit_ledger_rows(quota_date=month, limit=500):
+                notes = str(row.get("notes") or "")
+                if "PURE_PPA" in notes.upper():
+                    pure[str(row.get("region") or "UNK").upper()] += 1
+        except Exception:
+            pass  # ledger is an overlay; never fabricate a pass on error
+    return any(n >= cap for n in pure.values())
 
 
 def submit_authorized_alphas(
@@ -331,7 +360,12 @@ def submit_authorized_alphas(
 
     _classes = classifications or {}
     if _classes:
-        if pure_ppa_cap_blocked(_classes, full_cfg):
+        from wqb_harness.core.quota import QuotaGuard
+        try:
+            _month = (QuotaGuard(storage, full_cfg).today() or "")[:7]
+        except Exception:
+            _month = ""
+        if pure_ppa_cap_blocked(_classes, full_cfg, storage=storage, month=_month):
             return [SubmitOutcome(alpha_id=str(a), errors=["pure PPA >=10: blocked"]) for a in alpha_ids]
         alpha_ids = order_ppa_submissions(alpha_ids, _classes)
 

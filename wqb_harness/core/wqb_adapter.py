@@ -1277,9 +1277,16 @@ class WQBAdapter:
 
     def check_prod_correlation(self, alpha_id: str) -> float:
         """Query WQB production correlation protected by adaptive ProdCorrLock."""
+        import time
         self.prod_corr_lock.acquire()
         self._ensure_session()
-        payload, headers = api_get_prod_corr_with_headers(self.http, alpha_id)
+        t0 = time.monotonic()
+        try:
+            payload, headers = api_get_prod_corr_with_headers(self.http, alpha_id)
+        finally:
+            # FIX(ced11a4-audit): feed the slow-response breaker with real latency.
+            elapsed = time.monotonic() - t0
+            self.prod_corr_lock.record_latency(elapsed, cfg=self.cfg)
         self.prod_corr_lock.update_from_headers(headers)
         return parse_prod_corr_payload(payload)
 

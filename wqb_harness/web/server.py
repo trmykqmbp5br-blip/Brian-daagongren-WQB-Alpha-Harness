@@ -806,8 +806,21 @@ def make_handler(ctx: HarnessAppContext) -> type[BaseHTTPRequestHandler]:
                         try:
                             if decision == "APPROVED" and not dry_run:
                                 adapter = ctx.adapter_for(dry_run=False)
-                                # A human explicitly clicked "approve" in the review console,
-                                # which is exactly the authorization the adapter now requires.
+                                # FIX(ced11a4-audit): Web approval is the single submit exit.
+                                # Call the sole authorized submitter with stage readback;
+                                # never auto-submit on dry_run or without a green card.
+                                from wqb_harness.pipelines.alpha_submitter import submit_authorized_alphas
+                                outcomes = submit_authorized_alphas(
+                                    adapter, storage, [aid], authorized=True,
+                                    description="Approved by WQB Harness review",
+                                    cfg=ctx.cfg,
+                                )
+                                if not outcomes or not outcomes[0].verified_active:
+                                    raise RuntimeError(
+                                        "submit did not verify stage==OS: "
+                                        + "; ".join(outcomes[0].errors if outcomes else ["no outcome"]),
+                                    )
+                                # Mark BLUE only after the submitter confirmed OS.
                                 adapter.mark_alpha_blue(
                                     aid,
                                     "Approved by WQB Harness review",

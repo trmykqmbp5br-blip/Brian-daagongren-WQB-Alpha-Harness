@@ -74,11 +74,12 @@ def build_parser() -> argparse.ArgumentParser:
         if name == "gate":
             sub = subs.add_parser(name, help=help_text)
             g = sub.add_subparsers(dest="gate_cmd")
-            for cmd in ("screen", "prune", "end-gate", "selfcorr", "prodcorr", "evidence"):
+            for cmd in ("screen", "prune", "end-gate", "selfcorr", "prodcorr", "evidence", "pc-preflight"):
                 sp = g.add_parser(cmd)
                 sp.add_argument("--input", required=True, help="JSON file: SimResult dict(s)")
                 sp.add_argument("--os-pnls", default=None, help="JSON file of OS PnL dict (selfcorr)")
                 sp.add_argument("--prod-corr", type=float, default=None)
+                sp.add_argument("--prod-corr-reference", default=None, help="JSON: ref -> [corr, known_pc]")
                 sp.add_argument("--self-corr", type=float, default=None)
                 sp.add_argument("--channel", default="RA", choices=("RA", "ATOM", "PPA"),
                                 help="Channel for radar/funnel Failed determination")
@@ -195,6 +196,12 @@ def main(argv: list[str] | None = None) -> int:
         from wqb_harness.sim_runner import run_sim
 
         _tok = getattr(args, "precheck_token", None)
+        _live = getattr(args, "live", False)
+        # FIX(ced11a4-audit): live mode must NEVER run without a valid token.
+        if _live and not _tok:
+            print("sim FAILED stage=precheck_token reason=live mode requires --precheck-token",
+                  file=sys.stderr)
+            return 1
         if _tok:
             from wqb_harness.core.precheck_token import verify_token
             _ok, _reason = verify_token(
@@ -209,8 +216,9 @@ def main(argv: list[str] | None = None) -> int:
             channel=args.channel,
             allow_ppa_dual=getattr(args, "allow_ppa_dual", False),
             fingerprint_db=args.fingerprint_db,
-            live=getattr(args, "live", False),
+            live=_live,
             db=getattr(args, "db", None),
+            mode=getattr(args, "mode", "probe"),  # FIX: pass mode through to precheck
         )
         if not result.get("ok"):
             print(
@@ -273,6 +281,11 @@ def main(argv: list[str] | None = None) -> int:
             result = qg.selfcorr(sims[0], os_pnls)
         elif cmd == "prodcorr":
             result = qg.prodcorr(sims[0], prod_corr=args.prod_corr)
+        elif cmd == "pc-preflight":
+            # FIX(ced11a4-audit): wired cluster + triangle wheels, zero platform quota.
+            os_pnls = _json.loads(Path(args.os_pnls).read_text(encoding="utf-8-sig")) if args.os_pnls else {}
+            curves = _json.loads(Path(args.prod_corr_reference).read_text(encoding="utf-8-sig")) if getattr(args, "prod_corr_reference", None) else {}
+            result = qg.pc_preflight(sims[0], os_pnls=os_pnls, pc_curves=curves)
         elif cmd == "evidence":
             result = qg.evidence(sims[0], self_corr=args.self_corr, prod_corr=args.prod_corr)
         else:
@@ -283,7 +296,7 @@ def main(argv: list[str] | None = None) -> int:
             f"evidence_rows={len(result.get('evidence_rows', []))} "
             f"missing_count={result.get('missing_count', 0)}"
         )
-        return 0 if result.get("verdict") in ("PASS",) else 1
+        return 0 if result.get("verdict") in ("PASS", "SKIP_PC", "PROCEED_PC") else 1
 
     if args.command == "robust":
         import json as _json
@@ -322,7 +335,12 @@ def main(argv: list[str] | None = None) -> int:
                 start, end = int(a), int(b)
                 if end - start + 1 > 120:
                     raise ValueError("slice exceeds 120-line cap")
-                print(kb.read_doc_slice(args.item_id, start, end - start + 1))
+                # FIX(ced11a4-audit): accept BOTH knowledge/<path> and a FTS5 item_id.
+                try:
+                    text = kb.read_doc_slice(args.item_id, start, end - start + 1)
+                except ValueError:
+                    text = kb.read_community_item_slice(args.item_id, start, end - start + 1)
+                print(text)
             except (ValueError, OSError) as exc:
                 print(f"kb get FAILED: {exc}", file=sys.stderr)
                 return 1

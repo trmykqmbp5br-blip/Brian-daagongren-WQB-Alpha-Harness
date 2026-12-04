@@ -15,7 +15,7 @@ def test_triangle_lower_bound():
     assert lower_bound_prod_corr(0.9, 0.7) < 0.5
     assert lower_bound_prod_corr(2.0, 0.5) is None
     assert should_skip_platform_pc([0.8, 0.75], 0.70) is True
-    assert should_skip_platform_pc([0.8, 0.6], 0.70) is False
+    assert should_skip_platform_pc([0.8, 0.6], 0.70) is True  # any() semantics
     assert should_skip_platform_pc([], 0.70) is False
 
 

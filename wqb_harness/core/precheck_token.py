@@ -75,18 +75,31 @@ def issue_token(
 
 
 def _load_token(token: str | dict[str, Any]) -> dict[str, Any] | None:
-    if isinstance(token, dict):
-        return token
+    """Resolve token to the LIVE on-disk record.
+
+    FIX(ced11a4-audit): a JSON/dict token must also reference a nonce file that
+    still exists; otherwise the same signed payload can be replayed forever.
+    The canonical payload is always loaded from _TOKENS/<nonce>.json.
+    """
+    data = token if isinstance(token, dict) else None
+    if data is None:
+        try:
+            parsed = json.loads(str(token))
+            data = parsed if isinstance(parsed, dict) else None
+        except (TypeError, ValueError):
+            data = None
+    if data is None:
+        return None
+    nonce = str(data.get("nonce", ""))
+    if not nonce or any(c not in "0123456789abcdef" for c in nonce):
+        return None
+    p = _TOKENS / (nonce + ".json")
+    if not p.is_file():
+        return None  # consumed or never issued -> no replay
     try:
-        data = json.loads(token)
-        return data if isinstance(data, dict) else None
-    except (TypeError, ValueError):
-        # Treat a bare nonce string as a lookup into the token store.
-        nonce = str(token)
-        if not nonce or any(c not in "0123456789abcdef" for c in nonce):
-            return None
-        p = _TOKENS / (nonce + ".json")
-        return json.loads(p.read_text(encoding="utf-8")) if p.is_file() else None
+        return json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
 
 
 def verify_token(
@@ -117,7 +130,11 @@ def verify_token(
         return False, "precheck token is not ok"
     nonce = str(payload.get("nonce", ""))
     token_file = _TOKENS / (nonce + ".json")
-    if consume and token_file.exists():
+    # FIX(ced11a4-audit): never pass without a live token record; consume means
+    # delete it so a second verification (JSON or nonce form) fails closed.
+    if not token_file.exists():
+        return False, "token already consumed"
+    if consume:
         token_file.unlink()
     return True, "ok"
 

@@ -262,7 +262,7 @@ def verify_capsule(campaign_dir: str | Path) -> dict[str, Any]:
 # --- Gap 5: ladder escape counters (deterministic state machine) -----------
 def update_campaign_counters(campaign_dir, *, dataset, checks, full_sharpe_ok,
                              two_year_sharpe, full_gate_passed, tech_fail=False,
-                             cfg=None):
+                             leg_count=0, cfg=None):
     """Update atom_2y_stuck_batches / cooldown_rotation in CURRENT.json, rehashed."""
     from wqb_harness.core.config import load_settings
     from wqb_harness.core.task_exchange import atomic_write_text
@@ -294,13 +294,17 @@ def update_campaign_counters(campaign_dir, *, dataset, checks, full_sharpe_ok,
                 directives.append("ESCAPE_TO_DUAL_RA")
         else:
             stuck[dataset] = 0
+        zkey = dataset + ":zero_batches"
+        lkey = dataset + ":legs"
         if full_gate_passed:
+            # FIX(ced11a4-audit): reset the SAME keys the failure branch increments.
             cool[dataset] = 0
+            cool[zkey] = 0
+            cool[lkey] = 0
         else:
-            zkey = dataset + ":zero_batches"
-            lkey = dataset + ":legs"
             cool[zkey] = int(cool.get(zkey, 0)) + 1
-            cool[lkey] = int(cool.get(lkey, 0)) + 1
+            # FIX(ced11a4-audit): count actual legs, not a fixed +1.
+            cool[lkey] = int(cool.get(lkey, 0)) + max(0, int(leg_count or 0))
             if int(cool[zkey]) >= zero_limit or int(cool[lkey]) >= leg_limit:
                 directives.append("ROTATE_TO_COOLDOWN")
     extra["atom_2y_stuck_batches"] = stuck
@@ -308,9 +312,11 @@ def update_campaign_counters(campaign_dir, *, dataset, checks, full_sharpe_ok,
     if directives:
         extra["escape_directives"] = directives
     doc["extra"] = extra
-    body = {k: v for k, v in doc.items() if k != "sha256"}
-    canonical = json.dumps(body, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-    doc["sha256"] = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    # FIX(ced11a4-audit): use the SAME canonical serialization as verify_current
+    # (indent=2, sort_keys=True) so the written hash actually verifies.
+    body = json.dumps({k: v for k, v in doc.items() if k != "sha256"},
+                      ensure_ascii=False, sort_keys=True, indent=2)
+    doc["sha256"] = hashlib.sha256(body.encode("utf-8")).hexdigest()
     atomic_write_text(path, json.dumps(doc, ensure_ascii=False, indent=2))
     return doc
 
@@ -397,11 +403,25 @@ def kb_append(target: str, record: dict[str, Any], *, human_review: str = "",
             print("kb-append FAILED: need 0-FAIL + PC<0.70 or --human-review; hit-count banned",
                   file=sys.stderr)
             return 1
-        dest = SKELETONS_FILE if target == "verified-skeletons" else (CANONICAL_DIR / "extra.md")
+        # FIX(ced11a4-audit): allow a path-validated filename, and refuse appends
+        # that would break the 4096-byte canonical hard lock BEFORE writing.
+        if target == "verified-skeletons":
+            dest = SKELETONS_FILE
+        else:
+            name = str(record.get("filename") or "extra.md")
+            if Path(name).name != name or not name.endswith(".md"):
+                print("kb-append canonical FAILED: invalid filename", file=sys.stderr)
+                return 1
+            dest = CANONICAL_DIR / name
         line = "\n" + "- " + str(record.get("note", "approved entry")) + "\n"
+        existing = dest.stat().st_size if dest.is_file() else 0
+        if existing + len(line.encode("utf-8")) > CANONICAL_MAX_BYTES:
+            print(f"kb-append {target} FAILED: would exceed {CANONICAL_MAX_BYTES} bytes",
+                  file=sys.stderr)
+            return 1
         with dest.open("a", encoding="utf-8") as fh:
             fh.write(line)
-        print(f"kb-append {target} ok")
+        print(f"kb-append {target} ok bytes={dest.stat().st_size}")
         return 0
     print(f"kb-append: unknown target {target!r}", file=sys.stderr)
     return 2
@@ -471,6 +491,7 @@ def dispatch(args: object) -> int:
             two_year_sharpe=rec.get("two_year_sharpe"),
             full_gate_passed=bool(rec.get("full_gate_passed", False)),
             tech_fail=bool(rec.get("tech_fail", False)),
+            leg_count=int(rec.get("leg_count", 0) or 0),
         )
         print(f"update-counters stuck={doc['extra']['atom_2y_stuck_batches']} directives={doc['extra'].get('escape_directives', [])}")
         return 0

@@ -168,6 +168,7 @@ escape_ladder:                         # Gap 5: 阶梯逃生阀（全部确定�
   cooldown_zero_pass_batches: 2        # 同矿连续 N 批零过门 -> ROTATE_TO_COOLDOWN
   cooldown_min_legs: 32                # 或累计 >=N 腿无全门候选
   atom_recovery_s_a_max: 0.50          # 30 日 S_A 低于此值开启 ATOM_RECOVERY_PRIORITY
+  pyramid_p_max: 67                    # S_P = P/P_max 的金字塔桶总数（Post 34407009062167）
   resume_cooldown_s: 300               # 异常退出后续跑冷却
   resume_max_per_day: 12               # 单日续跑上限
 
@@ -406,6 +407,10 @@ dataset_reroute:                       # Station-1 AI 的 abandon 判定如何�
   # datafields_cache 中字段数 >= min_fields 的数据集（保证 sync-fields 已就绪）。
   min_fields: 20
 
+robustness:                            # 邻域网格与 Decay 断崖硬闸
+  neighbor_sharpe_floor_ratio: 0.50    # 邻域 Sharpe 不得低于母本的 50%
+  decay_sharpe_floor_ratio: 0.50       # Decay 网格最低 Sharpe 不得低于母本的 50%
+
 overfit:                               # T15 防过拟合
   min_dsr: 0.90                        # 终审 DSR 下限；低于则 REJECTED (LOW_DSR)
   neutralization_swap_test: false      # 换中性化复测（消耗额度，默认关闭）
@@ -419,6 +424,7 @@ review:                                # T12 人工确认页
 submit:                                # A1 提交名额账本（平台每日 4 常规 + 1 Super，按美东日切）
   daily_regular_slots: 4               # 常规 alpha 每日名额；超限默认硬拦截，--authorize-extra-slot 可显式放行
   daily_super_slots: 1                 # SuperAlpha 每日名额（不计入常规 4 个）
+  monthly_ppa_cap: 10                  # 每区每月纯 PPA 上限（Post 39975714633751）
 
 quota:                                 # T10 每日额度账本
   daily_sim_limit: 5000               # 用户授权：每日 5000 次回测额度；守护进程可实盘启动

@@ -102,7 +102,19 @@ def audit(
     if rank_sharpe is not None and sign_sharpe is not None:
         rank_sign_ok = evaluate_rank_sign_test(orig_sharpe, rank_sharpe, sign_sharpe)
 
-    verdict = "UNKNOWN" if missing_count else ("PASS" if rank_sign_ok else "REJECT")
+    # FIX(ced11a4-audit): neighbor grid + decay cliff now participate in verdict.
+    from wqb_harness.core.config import load_settings
+    rob = (load_settings().get("robustness") or {})
+    n_floor = float(rob.get("neighbor_sharpe_floor_ratio", 0.50))
+    d_floor = float(rob.get("decay_sharpe_floor_ratio", 0.50))
+    base = float(orig_sharpe) if orig_sharpe is not None else 0.0
+    neighbor_vals = [sharpes[v] for v in neighbors if v in sharpes and sharpes[v] is not None]
+    decay_vals = [sharpes[v] for v in decay_keys if v in sharpes and sharpes[v] is not None]
+    neighbor_ok = bool(neighbor_vals) and all(float(s) >= n_floor * base for s in neighbor_vals)
+    decay_ok = bool(decay_vals) and all(float(s) >= d_floor * base for s in decay_vals)
+    verdict = "UNKNOWN" if missing_count else (
+        "PASS" if (rank_sign_ok and neighbor_ok and decay_ok) else "REJECT"
+    )
     payload = {
         "alpha_id": alpha_id,
         "expression": expr,
@@ -112,6 +124,8 @@ def audit(
         "triple_batch": triple,
         "variant_sharpes": sharpes,
         "rank_sign_ok": rank_sign_ok,
+        "neighbor_ok": neighbor_ok,
+        "decay_ok": decay_ok,
         "evidence_rows": [
             {"variant": v, "sharpe": sharpes.get(v), "measured": v in sharpes}
             for v in all_variants
