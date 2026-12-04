@@ -157,3 +157,56 @@ def test_skill_gate_examples_have_campaign():
         for line in text.splitlines():
             if "wqb gate " in line and line.strip().startswith("uv run"):
                 assert "--campaign" in line, f"{name}: {line}"
+
+
+def test_screen_missing_data_is_unknown_not_pass(tmp_path):
+    """P1: missing checks/pnl must not land as PASS in the audit file."""
+    import subprocess
+    import sys as _sys
+
+    from wqb_harness.core.models import SimResult
+
+    sim = SimResult(
+        alpha_id="M1", expression="rank(close)",
+        settings=SimResult.model_fields["settings"].annotation(),
+        sharpe=None, fitness=None, checks=[], pnl_series=None,
+    )
+    dump = tmp_path / "m1.json"
+    dump.write_text(sim.model_dump_json(), encoding="utf-8")
+    camp = tmp_path / "camp"
+    camp.mkdir()
+    subprocess.run(
+        [_sys.executable, "-m", "wqb_harness.cli", "gate", "screen",
+         "--input", str(dump), "--channel", "RA", "--campaign", str(camp)],
+        check=False, capture_output=True, text=True,
+    )
+    audit = camp / "audits" / "screen_M1.json"
+    assert audit.is_file()
+    payload = json.loads(audit.read_text(encoding="utf-8"))
+    assert payload["verdict"] == "UNKNOWN"
+    assert payload["missing_count"] == 1
+
+
+def test_gate_empty_input_exits_2(tmp_path):
+    """P2: an empty list must not raise IndexError."""
+    import subprocess
+    import sys as _sys
+
+    empty = tmp_path / "empty.json"
+    empty.write_text("[]", encoding="utf-8")
+    proc = subprocess.run(
+        [_sys.executable, "-m", "wqb_harness.cli", "gate", "end-gate",
+         "--input", str(empty)],
+        check=False, capture_output=True, text=True,
+    )
+    assert proc.returncode == 2
+    assert "empty input" in proc.stderr
+    assert "IndexError" not in proc.stderr
+
+
+def test_pure_ppa_classification_fallback_source():
+    """P2: CLI path falls back to live_detail classifications."""
+    src = Path("wqb_harness/pipelines/alpha_submitter.py").read_text(encoding="utf-8")
+    assert 'if not _cs and isinstance(live_detail, dict):' in src
+    assert 'live_detail.get("classifications")' in src
+    assert "live_detail: dict[str, Any] = {}" in src

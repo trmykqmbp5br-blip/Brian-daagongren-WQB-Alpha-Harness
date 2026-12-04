@@ -270,6 +270,9 @@ def main(argv: list[str] | None = None) -> int:
             raw = raw["results"]
         items = raw if isinstance(raw, list) else [raw]
         sims = [SimResult.model_validate(i) for i in items]
+        if not sims:
+            print("gate: empty input", file=sys.stderr)
+            return 2
         cmd = args.gate_cmd
         if cmd == "screen":
             result = qg.screen(sims, channel=args.channel)
@@ -313,7 +316,11 @@ def main(argv: list[str] | None = None) -> int:
                 for sim in sims:
                     aid = str(sim.alpha_id)
                     row = rows_by_aid.get(aid, {})
-                    if aid in kept:
+                    # P1: a missing checks/PnL series is never a PASS, even though
+                    # quality_gate keeps it in `kept` for batch bookkeeping.
+                    if sim.checks is None or sim.pnl_series is None:
+                        per = "UNKNOWN"
+                    elif aid in kept:
                         per = "PASS"
                     elif aid in rejected:
                         per = "REJECT"

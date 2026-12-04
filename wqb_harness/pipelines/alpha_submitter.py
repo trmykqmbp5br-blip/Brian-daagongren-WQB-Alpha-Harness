@@ -397,6 +397,7 @@ def submit_authorized_alphas(
 
         adapter._ensure_session()
         before_tags: list[str] = []
+        live_detail: dict[str, Any] = {}  # safe default for the classification fallback
         if hasattr(adapter, "http") and hasattr(adapter.http, "request"):
             # Live pre-submit recheck against platform + 3-part description PATCH
             try:
@@ -497,6 +498,14 @@ def submit_authorized_alphas(
                 # P1-4: tag pure-PPA rows so the monthly cap can see history;
                 # prefer region_by_alpha over the local record.
                 _cs = (classifications or {}).get(aid_s, set())
+                # P2: CLI callers may omit classifications; fall back to the live
+                # platform detail already fetched above.
+                if not _cs and isinstance(live_detail, dict):
+                    _cs = {
+                        str((c or {}).get("id", ""))
+                        for c in (live_detail.get("classifications") or [])
+                        if isinstance(c, dict)
+                    } - {""}
                 _is_pure_ppa = (
                     "POWER_POOL:POWER_POOL_ELIGIBLE" in _cs
                     and "DATA_USAGE:SINGLE_DATA_SET" not in _cs
