@@ -49,3 +49,34 @@ uv run pytest -q
 uv run wqb state check-kb
 uv run wqb state check-constitution
 ```
+
+---
+
+## 五、`fix(audit-round2)` 补充审核（提交 7ecb1c7）
+
+> 提交：[7ecb1c7](https://github.com/trmykqmbp5br-blip/Brian-daagongren-WQB-Alpha-Harness/commit/7ecb1c7a481e3b48f583ff45a208a3a84e0f1b81) · 21 文件，+307/-62 · 测试 550 passed
+> 本节链接固定到该提交。
+
+| 文件 | 修复内容 |
+| :--- | :--- |
+| [SKILL.md](https://github.com/trmykqmbp5br-blip/Brian-daagongren-WQB-Alpha-Harness/blob/7ecb1c7a481e3b48f583ff45a208a3a84e0f1b81/.agents/skills/wqb-generator/SKILL.md) | 探索批 5+3/≥4 骨架契约 + --mode explore |
+| [SKILL.md](https://github.com/trmykqmbp5br-blip/Brian-daagongren-WQB-Alpha-Harness/blob/7ecb1c7a481e3b48f583ff45a208a3a84e0f1b81/.agents/skills/wqb-precheck/SKILL.md) | --mode/--precheck-token；--live 无令牌必拒 |
+| [SKILL.md](https://github.com/trmykqmbp5br-blip/Brian-daagongren-WQB-Alpha-Harness/blob/7ecb1c7a481e3b48f583ff45a208a3a84e0f1b81/.agents/skills/wqb-repair/SKILL.md) | 移除不存在的 diagnose/validate-opt，改用真实 gate 命令 |
+| [SKILL.md](https://github.com/trmykqmbp5br-blip/Brian-daagongren-WQB-Alpha-Harness/blob/7ecb1c7a481e3b48f583ff45a208a3a84e0f1b81/.agents/skills/wqb-research/SKILL.md) | 切换 kb get --lines 切片命令 |
+| [SKILL.md](https://github.com/trmykqmbp5br-blip/Brian-daagongren-WQB-Alpha-Harness/blob/7ecb1c7a481e3b48f583ff45a208a3a84e0f1b81/.agents/skills/wqb-robustness/SKILL.md) | 纳入 pc-preflight / state check-kb / kb-append |
+| [SKILL.md](https://github.com/trmykqmbp5br-blip/Brian-daagongren-WQB-Alpha-Harness/blob/7ecb1c7a481e3b48f583ff45a208a3a84e0f1b81/.agents/skills/wqb-session-close/SKILL.md) | 纳入 state check-kb / kb-append / update-counters |
+| [ast_sandbox.py](https://github.com/trmykqmbp5br-blip/Brian-daagongren-WQB-Alpha-Harness/blob/7ecb1c7a481e3b48f583ff45a208a3a84e0f1b81/wqb_harness/ast_sandbox.py) | 骨架洪泛字段提取改用 AST |
+| [cli.py](https://github.com/trmykqmbp5br-blip/Brian-daagongren-WQB-Alpha-Harness/blob/7ecb1c7a481e3b48f583ff45a208a3a84e0f1b81/wqb_harness/cli.py) | gate --campaign 落盘 audits/ 裁决 |
+| [confirmation_desk.py](https://github.com/trmykqmbp5br-blip/Brian-daagongren-WQB-Alpha-Harness/blob/7ecb1c7a481e3b48f583ff45a208a3a84e0f1b81/wqb_harness/confirmation_desk.py) | 五维确认台读取 gate 审计 sidecar，解除死锁 |
+| [kb_store.py](https://github.com/trmykqmbp5br-blip/Brian-daagongren-WQB-Alpha-Harness/blob/7ecb1c7a481e3b48f583ff45a208a3a84e0f1b81/wqb_harness/core/kb_store.py) | 修复 read_community_item_slice 的 join() TypeError |
+| [precheck_token.py](https://github.com/trmykqmbp5br-blip/Brian-daagongren-WQB-Alpha-Harness/blob/7ecb1c7a481e3b48f583ff45a208a3a84e0f1b81/wqb_harness/core/precheck_token.py) | 恢复裸 hex nonce 令牌路径 |
+| [submit.py](https://github.com/trmykqmbp5br-blip/Brian-daagongren-WQB-Alpha-Harness/blob/7ecb1c7a481e3b48f583ff45a208a3a84e0f1b81/wqb_harness/core/storage/submit.py) | YYYY-MM 月度账本改用 LIKE 前缀 |
+| [wqb_adapter.py](https://github.com/trmykqmbp5br-blip/Brian-daagongren-WQB-Alpha-Harness/blob/7ecb1c7a481e3b48f583ff45a208a3a84e0f1b81/wqb_harness/core/wqb_adapter.py) | 遗留根目录改 env 覆盖 |
+| [ledger_digest.py](https://github.com/trmykqmbp5br-blip/Brian-daagongren-WQB-Alpha-Harness/blob/7ecb1c7a481e3b48f583ff45a208a3a84e0f1b81/wqb_harness/ledger_digest.py) | 索引新增 prod_corr/end_gate 列 |
+| [migrate.py](https://github.com/trmykqmbp5br-blip/Brian-daagongren-WQB-Alpha-Harness/blob/7ecb1c7a481e3b48f583ff45a208a3a84e0f1b81/wqb_harness/migrate.py) | 空字段集报全缺口；官方快照中性化 |
+| [alpha_submitter.py](https://github.com/trmykqmbp5br-blip/Brian-daagongren-WQB-Alpha-Harness/blob/7ecb1c7a481e3b48f583ff45a208a3a84e0f1b81/wqb_harness/pipelines/alpha_submitter.py) | region_by_alpha 接入纯 PPA 上限 |
+| [mining_brief.py](https://github.com/trmykqmbp5br-blip/Brian-daagongren-WQB-Alpha-Harness/blob/7ecb1c7a481e3b48f583ff45a208a3a84e0f1b81/wqb_harness/pipelines/mining_brief.py) | 硬编码 python 路径改 sys.executable |
+| [robustness_audit.py](https://github.com/trmykqmbp5br-blip/Brian-daagongren-WQB-Alpha-Harness/blob/7ecb1c7a481e3b48f583ff45a208a3a84e0f1b81/wqb_harness/robustness_audit.py) | 纯截面因子（无邻域）不再误杀 |
+| [state_gov.py](https://github.com/trmykqmbp5br-blip/Brian-daagongren-WQB-Alpha-Harness/blob/7ecb1c7a481e3b48f583ff45a208a3a84e0f1b81/wqb_harness/state_gov.py) | 4KB 锁仅作用于 canonical |
+| [test_audit_round2_fixes.py](https://github.com/trmykqmbp5br-blip/Brian-daagongren-WQB-Alpha-Harness/blob/7ecb1c7a481e3b48f583ff45a208a3a84e0f1b81/wqb_harness/tests/test_audit_round2_fixes.py) | 新增 8 条回归测试 |
+| [server.py](https://github.com/trmykqmbp5br-blip/Brian-daagongren-WQB-Alpha-Harness/blob/7ecb1c7a481e3b48f583ff45a208a3a84e0f1b81/wqb_harness/web/server.py) | 三段式描述/classifications/提交后 OS 同步；TSV 精确匹配 |
