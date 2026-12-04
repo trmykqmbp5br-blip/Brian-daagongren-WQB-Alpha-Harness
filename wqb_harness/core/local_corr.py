@@ -436,3 +436,44 @@ def evaluate_local_corr_dual_mode(
         "ppac_alpha_id": ppac_aid,
         "reasons": reasons,
     }
+
+
+# --- Gap 4: same-batch |corr| cluster -> one representative per component ------
+def cluster_same_batch(pnls: dict[str, dict[str, float]], *, threshold: float = 0.90) -> list[str]:
+    """Return representative alpha ids: union-find over |corr| >= threshold.
+
+    Inputs are cumulative PnL dicts; daily diffs and a 4-year common window are used.
+    Fail-closed: each cluster keeps its lexicographically smallest id as representative.
+    """
+    if not pnls:
+        return []
+    series = {aid: _dict_to_series(p, is_cumulative=True) for aid, p in pnls.items() if p}
+    ids = sorted(series)
+    if len(ids) <= 1:
+        return ids
+    mat = pd.DataFrame(series).sort_index().tail(4 * 252)
+    corr = mat.corr(min_periods=30).abs()
+    parent = {i: i for i in ids}
+
+    def find(x: str) -> str:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def union(a: str, b: str) -> None:
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[rb] = ra
+
+    for i, a in enumerate(ids):
+        for b in ids[i + 1:]:
+            v = corr.loc[a, b] if a in corr.index and b in corr.columns else None
+            if v is not None and pd.notna(v) and float(v) >= float(threshold):
+                union(a, b)
+    reps: dict[str, str] = {}
+    for aid in ids:
+        root = find(aid)
+        if root not in reps or aid < reps[root]:
+            reps[root] = aid
+    return sorted(reps.values())

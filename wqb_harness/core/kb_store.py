@@ -95,6 +95,8 @@ class PlaybookEntry(BaseModel):
     boundary: str = ""
     source: str = "layer1"
     score: float = 1.0
+    tags: str = ""          # Gap 2: compact tag string for TSV summary
+    snippet_80c: str = ""   # Gap 2: <=80-char snippet for TSV summary
 
 
 class BlockerRule(BaseModel):
@@ -771,7 +773,8 @@ class KBStore:
                 tactic_signature=tactic_sig,
                 operator_pattern=str(row_dict.get("code_templates") or ""),
                 evidence=str(row_dict.get("qa_summary") or row_dict.get("title") or "")[:240],
-                boundary=f"Community source ({row_dict.get('source_type', 'forum')}, votes={row_dict.get('vote_count', 0)})",
+                boundary=f"Community source ({row_dict.get('source_type', 'forum')}, votes={row_dict.get('vote_count', 0)})",                tags=str(row_dict.get("keywords") or "")[:80],
+                snippet_80c=str(row_dict.get("qa_summary") or row_dict.get("title") or "")[:80],
                 source="layer2_explore" if is_explore else "layer2",
                 score=round(score_val, 4),
             )
@@ -780,6 +783,38 @@ class KBStore:
         out.extend(_row_to_entry(sc, d, True) for sc, d in explore_pairs)
         return out, len(explore_pairs)
 
+    # ------------------------------------------------------------------
+    # Gap 2: compact TSV summary + sliced document read
+
+    def search_summary(self, query: str, top: int = 7, explore: int = 3) -> list[dict[str, str]]:
+        """Return 4-column TSV-ready rows: item_id / title / tags / snippet_80c."""
+        entries, _ = self.search_layer2(query, top_core=top, random_explore=explore)
+        rows: list[dict[str, str]] = []
+        for e in entries:
+            iid = str(getattr(e, "prescription_id", "") or "")
+            if iid.startswith("L2-"):
+                iid = iid[3:]
+            rows.append({
+                "item_id": iid,
+                "title": str(getattr(e, "title", "") or ""),
+                "tags": str(getattr(e, "tags", "") or ""),
+                "snippet_80c": str(getattr(e, "snippet_80c", "") or "")[:80],
+            })
+        return rows
+
+    def read_doc_slice(self, rel_path: str, start: int = 1, max_lines: int = 120) -> str:
+        """Read <=max_lines from a knowledge doc under repo knowledge/ (no traversal)."""
+        from wqb_harness.core.config import PACKAGE_ROOT
+        root = (PACKAGE_ROOT.parent / "knowledge").resolve()
+        target = (root / rel_path).resolve()
+        if root not in target.parents and target != root:
+            raise ValueError("path escapes knowledge/")
+        if not target.is_file():
+            raise ValueError(f"no such knowledge doc: {rel_path}")
+        if start < 1 or max_lines < 1 or max_lines > 120:
+            raise ValueError("lines must be 1-based and slice <=120")
+        lines = target.read_text(encoding="utf-8").splitlines()
+        return "\n".join(lines[start - 1:start - 1 + max_lines])
     # ------------------------------------------------------------------
     # Unified Dual-Layer Query Router
     # ------------------------------------------------------------------

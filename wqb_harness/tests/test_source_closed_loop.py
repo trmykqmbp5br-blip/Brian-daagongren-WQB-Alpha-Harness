@@ -389,3 +389,100 @@ def test_load_contracts_warns_on_bad_yaml(tmp_path, caplog):
     with caplog.at_level(logging.WARNING):
         assert load_contracts(bad) == {}
     assert any("failed to load operator contracts" in r.message for r in caplog.records)
+
+
+# --- Gap 1: recursive governance scan + single submit entry ----------------
+
+def test_wild_skill_md_is_flagged(tmp_path, monkeypatch):
+    """Gap 1: a SKILL.md outside .agents/skills/*/ fails check-constitution."""
+    import wqb_harness.state_gov as sg
+    monkeypatch.setattr(sg, "REPO_ROOT", tmp_path)
+    (tmp_path / "AGENTS.md").write_text("root", encoding="utf-8")
+    for name in sg.EXPECTED_SKILLS:
+        p = tmp_path / ".agents" / "skills" / name / "SKILL.md"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("x", encoding="utf-8")
+    assert sg.check_constitution() == 0
+    wild = tmp_path / "wqb_v2" / "skills" / "foo" / "SKILL.md"
+    wild.parent.mkdir(parents=True)
+    wild.write_text("shadow", encoding="utf-8")
+    assert ("SKILL.md", wild) in sg._scan_governance_files()
+    assert sg.check_constitution() == 1
+
+
+def test_archived_skills_are_exempt(tmp_path, monkeypatch):
+    import wqb_harness.state_gov as sg
+    monkeypatch.setattr(sg, "REPO_ROOT", tmp_path)
+    (tmp_path / "AGENTS.md").write_text("root", encoding="utf-8")
+    for name in sg.EXPECTED_SKILLS:
+        p = tmp_path / ".agents" / "skills" / name / "SKILL.md"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("x", encoding="utf-8")
+    archived = tmp_path / "docs" / "archive" / "old" / "SKILL.md"
+    archived.parent.mkdir(parents=True)
+    archived.write_text("old", encoding="utf-8")
+    assert sg.check_constitution() == 0
+
+
+def test_no_auto_submit_reference_in_unattended_modules():
+    """The irreversible submit function must never be referenced headlessly."""
+    from wqb_harness.core.config import PACKAGE_ROOT
+    forbidden = ("alpha_submitter", "submit_authorized")
+    for rel in ("cli.py", "sim_runner.py", "daemon_scheduler.py", "migrate.py"):
+        text = (PACKAGE_ROOT / rel).read_text(encoding="utf-8")
+        # Ignore docstring-only mentions that are not call sites.
+        for token in forbidden:
+            for line in text.splitlines():
+                code = line.split("#", 1)[0]
+                stripped = code.strip()
+                if token in code and not stripped.startswith(('"', "*", "#")):
+                    pytest.fail(f"{rel} references {token}: {line.strip()}")
+
+
+
+# --- Gap 2: knowledge flywheel hard locks ---
+
+def test_check_kb_enforces_4kb_limit(tmp_path, monkeypatch):
+    import wqb_harness.state_gov as sg
+    monkeypatch.setattr(sg, "CANONICAL_DIR", tmp_path / "canonical")
+    monkeypatch.setattr(sg, "SKELETONS_FILE", tmp_path / "verified_skeletons.md")
+    monkeypatch.setattr(sg, "DEAD_PATHS_FILE", tmp_path / "dead-paths.md")
+    (tmp_path / "canonical").mkdir()
+    (tmp_path / "canonical" / "DEU_model.md").write_text("x" * 100, encoding="utf-8")
+    (tmp_path / "verified_skeletons.md").write_text("x", encoding="utf-8")
+    (tmp_path / "dead-paths.md").write_text("x", encoding="utf-8")
+    assert sg.check_kb() == 0
+    (tmp_path / "canonical" / "BIG.md").write_text("x" * 5000, encoding="utf-8")
+    assert sg.check_kb() == 1
+
+
+def test_kb_append_rejects_tech_fail_and_hit_count(tmp_path, monkeypatch):
+    import wqb_harness.state_gov as sg
+    dp = tmp_path / "dead-paths.md"
+    dp.write_text("header\n", encoding="utf-8")
+    monkeypatch.setattr(sg, "DEAD_PATHS_FILE", dp)
+    assert sg.kb_append("dead-paths", {"batch_id": "B1", "fail_label": "TECH_FAIL",
+                                       "fail_basis": "timeout", "sample_n": 2}) == 1
+    assert dp.read_text(encoding="utf-8") == "header\n"
+    assert sg.kb_append("dead-paths", {"batch_id": "B1", "fail_label": "LOW_SHARPE",
+                                       "fail_basis": "sharpe<1", "sample_n": 2}) == 0
+    assert "batch_id=B1" in dp.read_text(encoding="utf-8")
+    sk = tmp_path / "skeletons.md"
+    sk.write_text("header\n", encoding="utf-8")
+    monkeypatch.setattr(sg, "SKELETONS_FILE", sk)
+    assert sg.kb_append("verified-skeletons", {"hit_count": 10, "note": "x"}) == 1
+    assert sg.kb_append("verified-skeletons", {"fail_count": 0, "pc": 0.5, "note": "S1"}) == 0
+
+
+def test_kb_get_slice_and_search_summary(tmp_path):
+    from wqb_harness.core.kb_store import KBStore
+    kb = KBStore()
+    rows = kb.search_summary("prod correlation", top=7, explore=3)
+    assert isinstance(rows, list)
+    for row in rows:
+        assert set(row) == {"item_id", "title", "tags", "snippet_80c"}
+    text = kb.read_doc_slice("canonical/DEU_model.md", 1, 5)
+    assert len(text.splitlines()) <= 5
+    with pytest.raises(ValueError):
+        kb.read_doc_slice("../AGENTS.md", 1, 5)
+

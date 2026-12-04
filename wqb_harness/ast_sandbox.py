@@ -23,7 +23,10 @@ from wqb_harness.core.config import PACKAGE_ROOT, load_settings
 from wqb_harness.core.expression_gate import check_expression
 from wqb_harness.core.models import SimSettings
 from wqb_harness.core.op_compressor import measure_expression_complexity
-from wqb_harness.core.optimization_guard import is_pure_parameter_finetune
+from wqb_harness.core.optimization_guard import (
+    expression_structural_skeleton,
+    is_pure_parameter_finetune,
+)
 from wqb_harness.core.storage.schema import compute_alpha_md5
 
 REPO_ROOT = PACKAGE_ROOT.parent
@@ -62,10 +65,11 @@ class PrecheckReport:
     passed: int
     rejected: int
     items: list[PrecheckItem]
+    batch_errors: list[str] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
-        return self.rejected == 0
+        return self.rejected == 0 and not self.batch_errors
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -75,6 +79,7 @@ class PrecheckReport:
             "rejected": self.rejected,
             "ok": self.ok,
             "items": [i.as_dict() for i in self.items],
+            "batch_errors": self.batch_errors,
         }
 
 
@@ -95,7 +100,7 @@ def _channel_enforcement(channel: str, *, allow_ppa_dual: bool = False,
 
 
 def _check_channel(expr: str, channel: str, *, delay: int,
-                   allow_ppa_dual: bool = False) -> list[str]:
+                   allow_ppa_dual: bool = False, cfg: dict | None = None) -> list[str]:
     """Lesson 61 by-channel split with dual-exemption for Pure ATOM / D0.
 
     * PPA slot: require genius_distinct_ops <= 8 and fields <= 3 (platform native).
@@ -107,10 +112,11 @@ def _check_channel(expr: str, channel: str, *, delay: int,
     if channel not in VALID_CHANNELS:
         return [f"Invalid channel {channel!r}; expected one of {VALID_CHANNELS}"]
     m = measure_expression_complexity(expr, delay=delay)
+    max_ops, max_fields = _ppa_limits(cfg or load_settings())
     if channel == "PPA":
-        if m.genius_distinct_ops > 8 or m.field_count > 3:
+        if m.genius_distinct_ops > max_ops or m.field_count > max_fields:
             return [
-                f"PPA slot requires genius_distinct_ops<=8 and fields<=3; "
+                f"PPA slot requires genius_distinct_ops<={max_ops} and fields<={max_fields}; "
                 f"got {m.genius_distinct_ops} ops / {m.field_count} fields"
             ]
         return []
@@ -145,14 +151,32 @@ def _init_fingerprint_store(db_path: Path) -> sqlite3.Connection:
         "CREATE TABLE IF NOT EXISTS fingerprints ("
         "md5 TEXT PRIMARY KEY, expression TEXT NOT NULL, created_at TEXT DEFAULT CURRENT_TIMESTAMP)"
     )
+    # Gap 3: second layer - de-parameterized skeleton hash (<W> masking).
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS skeletons (skeleton_hash TEXT PRIMARY KEY, "
+        "expression TEXT NOT NULL, exact_md5 TEXT NOT NULL, "
+        "created_at TEXT DEFAULT CURRENT_TIMESTAMP)"
+    )
     conn.commit()
     return conn
+
+
+def _ppa_limits(cfg) -> tuple[int, int]:
+    """Read PPA ceilings from settings.yaml (single source of truth)."""
+    eg = cfg.get("expression_gate") or {}
+    return (int(eg.get("ppa_max_distinct_ops", 8)), int(eg.get("ppa_max_fields", 3)))
+
+
+def skeleton_hash(expression: str) -> str:
+    """De-parameterized skeleton hash: numeric windows -> <W> placeholder."""
+    import hashlib
+    return hashlib.sha256(expression_structural_skeleton(expression).encode("utf-8")).hexdigest()
 
 
 def record_fingerprint(
     md5: str, expression: str, *, fingerprint_db: str | Path | None = None
 ) -> None:
-    """Persist a fingerprint after a simulation is submitted (Step 3 hook)."""
+    """Persist BOTH fingerprint layers after a simulation is submitted."""
     db_path = Path(fingerprint_db or DEFAULT_FINGERPRINT_DB)
     conn = _init_fingerprint_store(db_path)
     try:
@@ -160,10 +184,81 @@ def record_fingerprint(
             "INSERT OR IGNORE INTO fingerprints(md5, expression) VALUES (?, ?)",
             (md5, expression),
         )
+        try:
+            sk = skeleton_hash(expression)
+            conn.execute(
+                "INSERT OR IGNORE INTO skeletons(skeleton_hash, expression, exact_md5) "
+                "VALUES (?, ?, ?)", (sk, expression, md5),
+            )
+        except Exception:
+            pass  # skeleton hashing is best-effort; exact MD5 remains authoritative
         conn.commit()
     finally:
         conn.close()
 
+
+
+
+_ATOM_BLOCKED_FIELDS_DEFAULT = ("cap", "close", "returns", "vwap", "pv1")
+_ATOM_BLOCKED_OPS_DEFAULT = ("convert", "inst_pnl")
+
+
+def _extract_atom_tokens(expr: str) -> set[str]:
+    """Cheap token extraction (identifiers) used only for pv1-contamination guard."""
+    import re
+    return {t.lower() for t in re.findall(r"[A-Za-z_][A-Za-z0-9_]*", expr)}
+
+
+def _atom_contamination(expr: str, cfg: dict) -> list[str]:
+    eg = cfg.get("expression_gate") or {}
+    blocked_fields = {str(x).lower() for x in eg.get("atom_blocked_fields", _ATOM_BLOCKED_FIELDS_DEFAULT)}
+    blocked_ops = {str(x).lower() for x in eg.get("atom_blocked_ops", _ATOM_BLOCKED_OPS_DEFAULT)}
+    tokens = _extract_atom_tokens(expr)
+    hits = sorted((blocked_fields | blocked_ops) & tokens)
+    return [f"PURE_ATOM implicit pv1 contamination: {h}" for h in hits]
+
+
+def _batch_quota_errors(items: list[dict], cfg: dict, *, mode: str) -> list[str]:
+    """Gap 3: 5 templates + >=3 originals and >=4 distinct skeletons in explore mode."""
+    if str(mode) != "explore":
+        return []
+    eg = cfg.get("expression_gate") or {}
+    min_tpl = int(eg.get("precheck_explore_min_templates", 5))
+    min_orig = int(eg.get("precheck_explore_min_originals", 3))
+    min_skel = int(eg.get("precheck_explore_min_skeletons", 4))
+    n_tpl = sum(1 for it in items if str(it.get("source", "template")).lower() == "template")
+    n_orig = sum(1 for it in items if str(it.get("source", "")).lower() == "original")
+    errors: list[str] = []
+    if n_tpl < min_tpl:
+        errors.append(f"explore batch needs >= {min_tpl} templates (got {n_tpl})")
+    if n_orig < min_orig:
+        errors.append(f"explore batch needs >= {min_orig} originals (got {n_orig})")
+    skeletons = set()
+    for it in items:
+        try:
+            skeletons.add(expression_structural_skeleton(str(it.get("expression", ""))))
+        except Exception:
+            pass
+    if len(skeletons) < min_skel:
+        errors.append(f"explore batch needs >= {min_skel} distinct skeletons (got {len(skeletons)})")
+    return errors
+
+
+def _same_skeleton_window_flood(items: list[dict], cfg: dict) -> bool:
+    """True when >max same-field + same-skeleton window-only variants in one batch."""
+    eg = cfg.get("expression_gate") or {}
+    max_same = int(eg.get("precheck_explore_max_same_skeleton", 2))
+    groups: dict[tuple[frozenset[str], str], int] = {}
+    for it in items:
+        expr = str(it.get("expression", ""))
+        try:
+            sk = expression_structural_skeleton(expr)
+        except Exception:
+            continue
+        fields = frozenset(t.lower() for t in _extract_atom_tokens(expr) if t[0].islower())
+        key = (fields, sk)
+        groups[key] = groups.get(key, 0) + 1
+    return any(n > max_same for n in groups.values())
 
 def precheck_batch(
     draft: dict[str, Any],
@@ -174,6 +269,7 @@ def precheck_batch(
     history_storage: Any | None = None,
     persist: bool = False,
     allow_ppa_dual: bool = False,
+    mode: str = "probe",
 ) -> PrecheckReport:
     """Precheck every expression in a draft batch. Pure and offline.
 
@@ -196,6 +292,7 @@ def precheck_batch(
     conn = _init_fingerprint_store(db_path)
     settings = _fingerprint_settings(cfg)
     seen: set[str] = {row[0] for row in conn.execute("SELECT md5 FROM fingerprints")}
+    seen_skeletons: set[str] = {row[0] for row in conn.execute("SELECT skeleton_hash FROM skeletons")}
     # Dual-read candidate MD5s against the historical wqb_state.db (if provided).
     history_hits: set[str] = set()
     if history_storage is not None:
@@ -234,13 +331,23 @@ def precheck_batch(
             warnings.extend(gate.warnings)
             repaired = gate.repaired_expression or expr
             errors.extend(_check_channel(
-                repaired, channel, delay=settings.delay, allow_ppa_dual=allow_ppa_dual
+                repaired, channel, delay=settings.delay, allow_ppa_dual=allow_ppa_dual, cfg=cfg,
             ))
+            if channel == "ATOM" and not allow_ppa_dual:
+                errors.extend(_atom_contamination(repaired, cfg))
 
             md5 = compute_alpha_md5(repaired, settings)
             if md5 in seen or md5 in history_hits:
                 errors.append("Duplicate MD5 fingerprint (already simulated or earlier in batch)")
             seen.add(md5)
+            try:
+                sk = skeleton_hash(repaired)
+                if str(mode) == "explore" and sk in seen_skeletons:
+                    errors.append("Duplicate de-parameterized skeleton (window-only finetune)")
+                if str(mode) == "explore":
+                    seen_skeletons.add(sk)
+            except Exception:
+                sk = ""
 
             for prev in expressions[:idx]:
                 if prev != expr and is_pure_parameter_finetune(prev, expr):
@@ -258,15 +365,27 @@ def precheck_batch(
                     "INSERT OR IGNORE INTO fingerprints(md5, expression) VALUES (?, ?)",
                     (md5, repaired),
                 )
+                if sk:
+                    conn.execute(
+                        "INSERT OR IGNORE INTO skeletons(skeleton_hash, expression, exact_md5) "
+                        "VALUES (?, ?, ?)", (sk, repaired, md5),
+                    )
         if persist:
             conn.commit()
     finally:
         conn.close()
 
     passed = sum(1 for i in items if i.ok)
+    batch_errors: list[str] = []
+    raw_items = draft.get("batch") or draft.get("expressions") or []
+    item_metas = [it if isinstance(it, dict) else {"expression": str(it)} for it in raw_items]
+    if str(mode) == "explore":
+        batch_errors.extend(_batch_quota_errors(item_metas, cfg, mode=mode))
+        if _same_skeleton_window_flood(item_metas, cfg):
+            batch_errors.append("explore batch rejected: >2 same-field same-skeleton window-only variants")
     return PrecheckReport(
         channel=channel, total=len(items), passed=passed,
-        rejected=len(items) - passed, items=items,
+        rejected=len(items) - passed, items=items, batch_errors=batch_errors,
     )
 
 
@@ -278,12 +397,13 @@ def precheck_from_file(
     fingerprint_db: str | Path | None = None,
     history_storage: Any | None = None,
     allow_ppa_dual: bool = False,
+    mode: str = "probe",
 ) -> PrecheckReport:
     """Load a draft JSON file and precheck it."""
     draft = json.loads(Path(path).read_text(encoding="utf-8-sig"))
     return precheck_batch(
         draft, channel=channel, cfg=cfg, allow_ppa_dual=allow_ppa_dual,
-        fingerprint_db=fingerprint_db, history_storage=history_storage,
+        fingerprint_db=fingerprint_db, history_storage=history_storage, mode=mode,
     )
 
 

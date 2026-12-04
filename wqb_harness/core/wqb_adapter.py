@@ -210,6 +210,38 @@ class ProdCorrLock:
             self._sleep_fn(wait_seconds)
         return wait_seconds
 
+    # --- Gap 4 stage 4: slow-response circuit breaker ------------------------
+    def record_latency(self, elapsed_s: float, *, cfg: dict[str, Any] | None = None) -> bool:
+        """Record a PC call latency; if >2.5x median and >8s, open a 300s cooldown.
+
+        Returns True when a breaker was triggered. Uses only stdlib statistics.
+        """
+        import statistics
+        cfg = cfg or {}
+        funnel = cfg.get("prodcorr_funnel") or {}
+        mult = float(funnel.get("slow_response_multiplier", 2.5))
+        min_s = float(funnel.get("slow_response_min_s", 8.0))
+        cooldown = float(funnel.get("slow_response_cooldown_s", 300))
+        hist_path = self.mutex_path.with_name(self.lock_path.name + ".latencies.json")
+        try:
+            history = json.loads(hist_path.read_text(encoding="utf-8")) if hist_path.exists() else []
+        except (OSError, ValueError):
+            history = []
+        history = [float(x) for x in history[-9:]]
+        median = statistics.median(history) if history else float(elapsed_s)
+        tripped = bool(history) and float(elapsed_s) > mult * median and float(elapsed_s) > min_s
+        history.append(float(elapsed_s))
+        try:
+            hist_path.parent.mkdir(parents=True, exist_ok=True)
+            hist_path.write_text(json.dumps(history[-10:]), encoding="utf-8")
+        except OSError:
+            pass
+        if tripped:
+            with _os_file_lock(self.mutex_path):
+                now = float(self._time_fn())
+                self._write_timestamp(max(self._read_last_timestamp(), now) + cooldown)
+        return tripped
+
     @staticmethod
     def _first_header(norm: Mapping[str, Any], *names: str) -> Any:
         """Return the first present non-empty header among ``names`` (case-insensitive)."""

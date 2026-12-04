@@ -137,6 +137,17 @@ expression_gate:                       # 统一表达式守门员（所有生成
   max_global_sim_slots: 8              # 跨进程全局并发批数硬上限（KB 44506972640535: 账号 8 / GLB 4）；动态控制器在其内升降
   sim_slot_timeout_s: 120              # 拿不到全局槽位时的等待上限（秒）。超时=FAIL CLOSED，不再静默直跑
   sim_slot_stale_after_s: 900          # 槽位 token 心跳过期即回收；进程被杀后不再永久占槽
+  precheck_token_ttl_s: 900            # 一次性 precheck_ok 令牌有效期（秒）
+  ppa_max_distinct_ops: 8              # PPA 原生上限：唯一算子数（含通道判定唯一口径）
+  ppa_max_fields: 3                    # PPA 原生上限：非豁免字段数
+  precheck_explore_min_templates: 5    # 探索批 5 模板配额
+  precheck_explore_min_originals: 3    # 探索批 >=3 裸信号/原创配额
+  precheck_explore_min_skeletons: 4    # 探索批批内不同骨架签名数硬下限
+  precheck_explore_max_same_skeleton: 2 # 同字段+同骨架仅换窗口单批上限
+  precheck_repair_max_rounds: 3        # repair 模式近门腿最多打磨轮数
+  precheck_repair_max_gap_pct: 10.0     # repair 模式近门判定阈值（差门 <=10%）
+  atom_blocked_fields: ["cap", "close", "returns", "vwap", "pv1"]  # PURE_ATOM 隐式 pv1 污染硬拦
+  atom_blocked_ops: ["convert", "inst_pnl"]                       # PURE_ATOM 隐式 pv1 算子
 
 dataset_report:                        # 数据集产出【报告】，不做自动判死/拦截
   # 曾有一版按「0 命中 + 统计检验」自动判死并跳过，已撤销：全库仅 4 天数据、
@@ -151,6 +162,25 @@ run_wave:                              # P0: run-wave 接入配额账本与硬�
   enforce_max_sims: true               # require --max-sims, positive int (elastic 2..max batching)
   default_max_sims: 16
   default_quick_max_sims: 800          # QUICK 默认上限；实测 8.2 sims/min 下 800 条约 98 分钟，与单次挖掘窗口匹配
+
+escape_ladder:                         # Gap 5: 阶梯逃生阀（全部确定性计数器）
+  atom_stuck_batches: 2                # 连续 N 批卡 LOW_2Y_SHARPE -> ESCAPE_TO_DUAL_RA
+  cooldown_zero_pass_batches: 2        # 同矿连续 N 批零过门 -> ROTATE_TO_COOLDOWN
+  cooldown_min_legs: 32                # 或累计 >=N 腿无全门候选
+  atom_recovery_s_a_max: 0.50          # 30 日 S_A 低于此值开启 ATOM_RECOVERY_PRIORITY
+  resume_cooldown_s: 300               # 异常退出后续跑冷却
+  resume_max_per_day: 12               # 单日续跑上限
+
+prodcorr_funnel:                       # Gap 4: ProdCorr 四级漏斗（零额度前置）
+  end_segment_min_sharpe: 1.4          # 近 2–3 年 Sharpe 低于此值淘汰
+  end_segment_stale_days: 60           # 末端停更天数阈值
+  batch_cluster_corr: 0.90             # 同批候选 |corr|>=0.90 聚类，每簇 1 名代表查 PC
+  pc_lower_bound_ceiling: 0.70         # 三角不等式下限超过此值跳过平台 PC
+  slow_response_multiplier: 2.5        # 单次耗时 >2.5x 中位数触发熔断
+  slow_response_min_s: 8.0             # 且 >8 秒才熔断
+  slow_response_cooldown_s: 300        # 熔断休眠秒数
+  max_consecutive_failures: 5          # 连续失败放弃阈值
+  pa_submit_corr_flags: {"RA": 0.70, "PPA": 0.50}  # 提交后自动标红阈值
 
 prodcorr_daemon:                       # A4: PC 失败冷却 + 家族去重
   failure_cooldown_s: 3600             # 查询失败的 alpha 冷却 1 小时，避免反复烧 300s 锁

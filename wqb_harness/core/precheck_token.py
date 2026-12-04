@@ -1,0 +1,125 @@
+"""Gap 3: one-time signed precheck_ok tokens (deterministic, offline).
+
+The token binds: draft bytes SHA256, canonical precheck report verdict, channel,
+fingerprint db path, mode and an expiry. It is consumed exactly once by
+`wqb sim`. No network, no heavy dependencies; HMAC key comes from
+`.state/precheck_secret` (created lazily with restrictive perms).
+"""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import os
+import secrets
+import time
+from pathlib import Path
+from typing import Any
+
+from wqb_harness.core.config import PACKAGE_ROOT
+
+_STATE = PACKAGE_ROOT.parent / ".state"
+_SECRET_PATH = _STATE / "precheck_secret"
+_TOKENS = _STATE / "precheck_tokens"
+
+
+def _secret() -> bytes:
+    """Load (or lazily create) the local HMAC secret; never committed."""
+    _STATE.mkdir(parents=True, exist_ok=True)
+    if not _SECRET_PATH.exists():
+        _SECRET_PATH.write_text(secrets.token_hex(32), encoding="utf-8")
+        try:
+            os.chmod(_SECRET_PATH, 0o600)
+        except OSError:
+            pass
+    return _SECRET_PATH.read_text(encoding="utf-8").strip().encode("utf-8")
+
+
+def _canonical(payload: dict[str, Any]) -> bytes:
+    return json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+
+def _sign(payload: dict[str, Any]) -> str:
+    return hmac.new(_secret(), _canonical(payload), hashlib.sha256).hexdigest()
+
+
+def issue_token(
+    draft_path: str | Path,
+    *,
+    channel: str,
+    verdict: dict[str, Any],
+    ttl_s: int = 900,
+    fingerprint_db: str | Path | None = None,
+    mode: str = "explore",
+) -> dict[str, Any]:
+    """Sign a one-time precheck_ok token and persist it for later verification."""
+    raw = Path(draft_path).read_bytes()
+    payload = {
+        "draft_sha256": hashlib.sha256(raw).hexdigest(),
+        "channel": str(channel).upper(),
+        "total": int(verdict.get("total", 0)),
+        "passed": int(verdict.get("passed", 0)),
+        "rejected": int(verdict.get("rejected", 0)),
+        "ok": bool(verdict.get("ok", False)),
+        "fingerprint_db": str(fingerprint_db or ""),
+        "mode": str(mode),
+        "nonce": secrets.token_hex(16),
+        "expires_at": time.time() + float(ttl_s),
+    }
+    payload["sig"] = _sign(payload)
+    _TOKENS.mkdir(parents=True, exist_ok=True)
+    (_TOKENS / (payload["nonce"] + ".json")).write_text(
+        json.dumps(payload, ensure_ascii=False), encoding="utf-8"
+    )
+    return payload
+
+
+def _load_token(token: str | dict[str, Any]) -> dict[str, Any] | None:
+    if isinstance(token, dict):
+        return token
+    try:
+        data = json.loads(token)
+        return data if isinstance(data, dict) else None
+    except (TypeError, ValueError):
+        # Treat a bare nonce string as a lookup into the token store.
+        nonce = str(token)
+        if not nonce or any(c not in "0123456789abcdef" for c in nonce):
+            return None
+        p = _TOKENS / (nonce + ".json")
+        return json.loads(p.read_text(encoding="utf-8")) if p.is_file() else None
+
+
+def verify_token(
+    token: str | dict[str, Any],
+    draft_path: str | Path,
+    *,
+    channel: str,
+    mode: str = "explore",
+    consume: bool = True,
+) -> tuple[bool, str]:
+    """Verify signature, expiry, draft identity, channel/mode; optionally consume."""
+    payload = _load_token(token)
+    if not payload:
+        return False, "missing token"
+    sig = payload.pop("sig", None)
+    if not sig or not hmac.compare_digest(str(sig), _sign(payload)):
+        return False, "bad signature"
+    if float(payload.get("expires_at", 0)) < time.time():
+        return False, "expired token"
+    draft_sha = hashlib.sha256(Path(draft_path).read_bytes()).hexdigest()
+    if payload.get("draft_sha256") != draft_sha:
+        return False, "draft changed since precheck"
+    if str(payload.get("channel", "")).upper() != str(channel).upper():
+        return False, "channel mismatch"
+    if str(payload.get("mode", "explore")) != str(mode):
+        return False, "mode mismatch"
+    if not bool(payload.get("ok")):
+        return False, "precheck token is not ok"
+    nonce = str(payload.get("nonce", ""))
+    token_file = _TOKENS / (nonce + ".json")
+    if consume and token_file.exists():
+        token_file.unlink()
+    return True, "ok"
+
+
+__all__ = ["issue_token", "verify_token"]

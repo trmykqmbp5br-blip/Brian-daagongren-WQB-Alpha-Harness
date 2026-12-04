@@ -12,9 +12,9 @@ from wqb_harness.core.config import load_settings
 from wqb_harness.core.corr_policy import pc_hard_max, self_corr_hard_max
 from wqb_harness.core.gates import (
     detect_step_flatline_pnl,
+    evaluate_channel_checks,
     evaluate_complexity_and_recent_decay,
     evaluate_evidence_completeness,
-    evaluate_ra_checks,
     is_dead_or_invalid_alpha,
 )
 from wqb_harness.core.local_corr import (
@@ -25,52 +25,6 @@ from wqb_harness.core.local_corr import (
 from wqb_harness.core.models import SimResult
 
 VALID_CHANNELS = ("RA", "ATOM", "PPA")
-
-
-def _channel_strict_names(cfg: dict[str, Any], channel: str) -> set[str]:
-    """Resolve the strict check-name set for a channel (never一刀切 RA)."""
-    rule = ((cfg.get("channel_check_policy") or {}).get(channel)
-            or (cfg.get("channel_check_policy") or {}).get("RA") or {})
-    ref = str(rule.get("strict_names") or "ra_strict_check_names")
-    names = cfg.get(ref)
-    if not isinstance(names, (list, tuple, set)):
-        names = cfg.get("ra_strict_check_names", [])
-    return {str(n).upper() for n in (names or [])}
-
-
-def _evaluate_channel_checks(
-    checks: list[dict[str, Any]], cfg: dict[str, Any], channel: str,
-) -> tuple[int, list[str], list[str]]:
-    """Per-channel Failed determination.
-
-    * FAIL always counts as a Failed item on every channel.
-    * WARNING escalates only when the check is in the channel's strict set and
-      NOT in that channel's ``ignore_warnings`` list.
-    * ``always_strict`` (e.g. LOW_2Y_SHARPE) stays strict even when its sibling
-      IS_LADDER_SHARPE is exempt for ATOM.
-    """
-    rule = ((cfg.get("channel_check_policy") or {}).get(channel)
-            or (cfg.get("channel_check_policy") or {}).get("RA") or {})
-    strict = _channel_strict_names(cfg, channel)
-    ignore = {str(n).upper() for n in (rule.get("ignore_warnings") or [])}
-    always_strict = {str(n).upper() for n in (rule.get("always_strict") or [])}
-    failed: list[str] = []
-    diagnostics: list[str] = []
-    for check in checks or []:
-        if not isinstance(check, dict):
-            continue
-        name = str(check.get("name", "")).strip().upper()
-        result = str(check.get("result", "")).strip().upper()
-        if not name:
-            continue
-        if result == "FAIL":
-            failed.append(name)
-        elif result == "WARNING":
-            if name in always_strict or (name in strict and name not in ignore):
-                failed.append(name)
-            else:
-                diagnostics.append(name)
-    return len(failed), failed, diagnostics
 
 
 def screen(
@@ -91,7 +45,7 @@ def screen(
             sim.pnl_series, pnl_is_cumulative=True
         )
         dead, dead_reason = is_dead_or_invalid_alpha(sim, cfg, pnl_is_cumulative=True)
-        fail_cnt, failed_names, diagnostics = _evaluate_channel_checks(
+        fail_cnt, failed_names, diagnostics = evaluate_channel_checks(
             sim.checks or [], cfg, channel
         )
         row = {
@@ -152,6 +106,37 @@ def prune(
     }
 
 
+def _end_segment_health(sim: SimResult, cfg: dict[str, Any]) -> dict[str, Any]:
+    """Gap 4 stage 1: recent Sharpe floor + stale tail; old years only YEAR_WARN."""
+    funnel = cfg.get("prodcorr_funnel") or {}
+    floor = float(funnel.get("end_segment_min_sharpe", 1.4))
+    stale_days = int(funnel.get("end_segment_stale_days", 60))
+    years: list[tuple[int, float]] = []
+    for row in sim.yearly_stats or []:
+        if not isinstance(row, dict) or row.get("sharpe") is None:
+            continue
+        yr = str(row.get("year") or row.get("yr") or row.get("date") or "")[:4]
+        if yr.isdigit():
+            years.append((int(yr), float(row["sharpe"])))
+    years.sort()
+    recent = years[-3:]
+    critical = [sh for _, sh in recent if sh < floor]
+    last_year = years[-1][0] if years else None
+    stale = bool(last_year is not None and (2026 - last_year) >= stale_days / 365.0)
+    old_drawdown = [sh for yr, sh in years[:-3] if sh < floor]
+    reasons: list[str] = []
+    if critical:
+        reasons.append(f"recent Sharpe {min(critical):.2f} < {floor}")
+    if stale:
+        reasons.append(f"tail stale: last year {last_year}")
+    return {
+        "reject": bool(reasons),
+        "reasons": reasons,
+        "year_warn": bool(old_drawdown),
+        "recent_sharpe_floor": floor,
+    }
+
+
 def end_gate(
     sim: SimResult, *, cfg: dict[str, Any] | None = None
 ) -> dict[str, Any]:
@@ -167,11 +152,14 @@ def end_gate(
     missing = 0
     if sim.yearly_stats is None:
         missing += 1
+    health = _end_segment_health(sim, cfg)
     # Fail closed: CLOSE dominates; missing yearly stats -> UNKNOWN, never PASS.
-    verdict = "CLOSE" if diag.get("recent_2y_decay") else ("UNKNOWN" if missing else "PASS")
+    verdict = "CLOSE" if (diag.get("recent_2y_decay") or health["reject"]) \
+        else ("UNKNOWN" if missing else "PASS")
     return {
         "verdict": verdict,
         "recent_2y_decay": bool(diag.get("recent_2y_decay")),
+        "end_segment_health": health,
         "diagnostics": diag,
         "evidence_rows": [diag],
         "missing_count": missing,

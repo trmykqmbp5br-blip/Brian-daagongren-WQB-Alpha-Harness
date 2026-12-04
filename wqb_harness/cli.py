@@ -44,6 +44,8 @@ def build_parser() -> argparse.ArgumentParser:
             sub.add_argument("--allow-ppa-dual", action="store_true",
                              help="Exempt [Power Pool + ATOM] single-field Pure ATOM from forced-route padding")
             sub.add_argument("--fingerprint-db", default=None, help="Fingerprint SQLite path")
+            sub.add_argument("--mode", default="probe", choices=("probe", "explore", "repair"),
+                             help="explore=5+3 quota + skeleton hard-block; repair=near-gate polish")
             sub.add_argument("--json", action="store_true", help="Emit full JSON report")
             continue
         if name == "sim":
@@ -54,6 +56,9 @@ def build_parser() -> argparse.ArgumentParser:
             sub.add_argument("--allow-ppa-dual", action="store_true",
                              help="Exempt [Power Pool + ATOM] single-field Pure ATOM from forced-route padding")
             sub.add_argument("--fingerprint-db", default=None)
+            sub.add_argument("--mode", default="probe", choices=("probe", "explore", "repair"))
+            sub.add_argument("--precheck-token", default=None,
+                             help="One-time signed precheck_ok token (JSON or nonce)")
             sub.add_argument("--live", action="store_true",
                              help="Use the real WQBAdapter (network + quota); default is offline DryRun")
             sub.add_argument("--db", default=None,
@@ -94,6 +99,9 @@ def build_parser() -> argparse.ArgumentParser:
             sp.add_argument("--top", type=int, default=7)
             sp.add_argument("--explore", type=int, default=3)
             sp.add_argument("--region", default="")
+            sp3 = k.add_parser("get", help="Slice one knowledge doc (<=120 lines)")
+            sp3.add_argument("item_id")
+            sp3.add_argument("--lines", default="1:120", help="A:B 1-based slice")
             sp2 = k.add_parser("read", help="Read one KB markdown by id/path")
             sp2.add_argument("item_id")
             continue
@@ -112,6 +120,10 @@ def build_parser() -> argparse.ArgumentParser:
             sub.add_argument("--dry-run", action="store_true")
             sub.add_argument("--stop-file", default=None)
             sub.add_argument("--db", default=None, help="Historical wqb_state.db for real submit-slot gaps")
+            sub.add_argument("--os-gap-json", default=None,
+                             help="Gap 5: JSON list of OS alpha records for classifications gap sensing")
+            sub.add_argument("--resume-after-abnormal", default=None,
+                             help="Gap 5: JSON {returncode,timed_out,context_compressed} resume planner")
             continue
         if name == "review":
             sub = subs.add_parser(name, help="Five-dimension confirmation health card")
@@ -152,10 +164,20 @@ def main(argv: list[str] | None = None) -> int:
         report = precheck_from_file(
             args.draft, channel=args.channel,
             allow_ppa_dual=getattr(args, "allow_ppa_dual", False),
-            fingerprint_db=args.fingerprint_db
+            fingerprint_db=args.fingerprint_db, mode=getattr(args, "mode", "probe"),
         )
+        from wqb_harness.core.config import load_settings as _load_cfg
+        from wqb_harness.core.precheck_token import issue_token
+        _cfg = _load_cfg()
+        _ttl = int((_cfg.get("expression_gate") or {}).get("precheck_token_ttl_s", 900))
+        _token = issue_token(
+            args.draft, channel=args.channel, verdict=report.as_dict(), ttl_s=_ttl,
+            fingerprint_db=args.fingerprint_db, mode=getattr(args, "mode", "probe"),
+        ) if report.ok else None
         if args.json:
-            print(_json.dumps(report.as_dict(), ensure_ascii=False))
+            payload = report.as_dict()
+            payload["precheck_token"] = _token["nonce"] if _token else ""
+            print(_json.dumps(payload, ensure_ascii=False))
         else:
             # Compact conclusion: one line per rejected item + summary.
             for item in report.items:
@@ -165,10 +187,22 @@ def main(argv: list[str] | None = None) -> int:
                 f"precheck channel={report.channel} total={report.total} "
                 f"passed={report.passed} rejected={report.rejected} ok={report.ok}"
             )
+            if _token:
+                print(f"precheck_ok token={_token['nonce']}")
         return 0 if report.ok else 1
 
     if args.command == "sim":
         from wqb_harness.sim_runner import run_sim
+
+        _tok = getattr(args, "precheck_token", None)
+        if _tok:
+            from wqb_harness.core.precheck_token import verify_token
+            _ok, _reason = verify_token(
+                _tok, args.draft, channel=args.channel, mode=getattr(args, "mode", "probe"),
+            )
+            if not _ok:
+                print(f"sim FAILED stage=precheck_token reason={_reason}", file=sys.stderr)
+                return 1
 
         result = run_sim(
             args.campaign, args.draft,
@@ -274,15 +308,24 @@ def main(argv: list[str] | None = None) -> int:
 
         kb = KBStore()
         if args.kb_cmd == "search":
-            entries, total = kb.search_layer2(
-                args.query, top_core=args.top, random_explore=args.explore
-            )
-            # Compact single-line-per-hit summary table (no bodies in stdout).
-            for e in entries:
-                eid = getattr(e, "prescription_id", "") or getattr(e, "item_id", "")
-                summary = (getattr(e, "title", "") or getattr(e, "text", "") or "")[:60]
-                print(f"{eid}\t{str(summary).replace(chr(9), ' ').replace(chr(10), ' ')}")
-            print(f"kb search hits={len(entries)} total_indexed={total}")
+            rows = kb.search_summary(args.query, top=args.top, explore=args.explore)
+            # Gap 2: 4-column UTF-8 TSV; no body text in stdout.
+            for row in rows:
+                cells = [str(row.get(k, "")).replace(chr(9), " ").replace(chr(10), " ")
+                         for k in ("item_id", "title", "tags", "snippet_80c")]
+                print(chr(9).join(cells))
+            print(f"kb search hits={len(rows)}")
+            return 0
+        if args.kb_cmd == "get":
+            try:
+                a, b = args.lines.split(":", 1)
+                start, end = int(a), int(b)
+                if end - start + 1 > 120:
+                    raise ValueError("slice exceeds 120-line cap")
+                print(kb.read_doc_slice(args.item_id, start, end - start + 1))
+            except (ValueError, OSError) as exc:
+                print(f"kb get FAILED: {exc}", file=sys.stderr)
+                return 1
             return 0
         if args.kb_cmd == "read":
             try:
@@ -339,6 +382,23 @@ def main(argv: list[str] | None = None) -> int:
             f"inventory={plan['inventory']} caps={plan['caps']} "
             f"launched={plan['launched']}"
         )
+        import json as _json
+        if getattr(args, "os_gap_json", None):
+            from wqb_harness.daemon_scheduler import os_gap_snapshot
+            alphas = _json.loads(Path(args.os_gap_json).read_text(encoding="utf-8-sig"))
+            snap = os_gap_snapshot(alphas if isinstance(alphas, list) else [])
+            print(f"os-gap N={snap['N']} S_A={snap['S_A']} S_P={snap['S_P']} "
+                  f"S_H={snap['S_H']} atom_recovery={snap['atom_recovery_priority']}")
+            if snap.get("atom_recovery_priority"):
+                print("ATOM_RECOVERY_PRIORITY: Slot 1 优先 PPA+ATOM 双标")
+        if getattr(args, "resume_after_abnormal", None):
+            from wqb_harness.daemon_scheduler import plan_resume_after_abnormal_exit
+            rec = _json.loads(args.resume_after_abnormal)
+            rp = plan_resume_after_abnormal_exit(
+                returncode=rec.get("returncode"), timed_out=bool(rec.get("timed_out", False)),
+                context_compressed=bool(rec.get("context_compressed", False)),
+            )
+            print(f"resume-planner resume={rp['resume']} reason={rp['reason']}")
         if plan.get("goal"):
             print(plan["goal"])
         return 0

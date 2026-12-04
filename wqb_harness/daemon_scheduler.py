@@ -25,6 +25,98 @@ def stop_requested(stop_file: str | Path | None = None) -> bool:
     return Path(stop_file or STOP_FILE).exists()
 
 
+# --- Gap 5: real OS gap sensing (classifications[].id, never string matching) ---
+CLASS_ATOM = "DATA_USAGE:SINGLE_DATA_SET"
+CLASS_PPA = "POWER_POOL:POWER_POOL_ELIGIBLE"
+CLASS_REGULAR = "REGULAR:REGULAR"
+
+
+def classify_alpha(item: dict) -> str:
+    """Classify a platform alpha by exact classifications[].id (never tag text)."""
+    ids = {str((c or {}).get("id", "")) for c in (item.get("classifications") or [])
+           if isinstance(c, dict)}
+    if CLASS_PPA in ids and CLASS_ATOM in ids:
+        return "ATOM_PPA"
+    if CLASS_PPA in ids:
+        return "PPA"
+    if CLASS_ATOM in ids:
+        return "ATOM"
+    if CLASS_REGULAR in ids:
+        return "REGULAR"
+    return "UNKNOWN"
+
+
+def os_gap_snapshot(alphas: list[dict], *, cfg: dict | None = None) -> dict:
+    """Compute 30d S_A/S_P/S_H and monthly pure-PPA counts from OS alpha records."""
+    import math
+    from collections import Counter
+    cfg = cfg or load_settings()
+    esc = cfg.get("escape_ladder") or {}
+    if not alphas:
+        return {"N": 0, "S_A": 0.0, "S_P": 0.0, "S_H": 0.0,
+                "pure_ppa_by_region": {}, "atom_recovery_priority": False,
+                "inventory": "UNKNOWN"}
+    counts = Counter(classify_alpha(a) for a in alphas)
+    n = len(alphas)
+    s_a = (counts["ATOM_PPA"] + counts["ATOM"]) / float(n)
+    buckets = Counter(
+        (str(a.get("region") or "UNK").upper(),
+         str(a.get("delay") if a.get("delay") is not None else 1))
+        for a in alphas
+    )
+    p = len(buckets)
+    s_p = min(1.0, p / float(max(p, 1)))
+    s_h = 0.0
+    if p > 1:
+        s_h = min(1.0, -sum((c / n) * math.log(c / n) for c in buckets.values()) / math.log(p))
+    pure_ppa: dict[str, int] = {}
+    for a in alphas:
+        if classify_alpha(a) == "PPA":
+            reg = str(a.get("region") or "UNK").upper()
+            pure_ppa[reg] = pure_ppa.get(reg, 0) + 1
+    threshold = float(esc.get("atom_recovery_s_a_max", 0.50))
+    return {"N": n, "S_A": round(s_a, 4), "S_P": round(s_p, 4), "S_H": round(s_h, 4),
+            "pure_ppa_by_region": pure_ppa,
+            "atom_recovery_priority": s_a < threshold, "inventory": "LIVE_OS"}
+
+
+def plan_resume_after_abnormal_exit(
+    *, returncode: int | None, timed_out: bool = False,
+    context_compressed: bool = False, state_dir: str | Path | None = None,
+    cfg: dict | None = None,
+) -> dict:
+    """Planner-only 5-min cooldown / 12-per-day cap; never spawns subprocesses."""
+    import json
+    import time
+    from wqb_harness.core.task_exchange import atomic_write_text
+
+    cfg = cfg or load_settings()
+    esc = cfg.get("escape_ladder") or {}
+    cooldown = float(esc.get("resume_cooldown_s", 300))
+    cap = int(esc.get("resume_max_per_day", 12))
+    state = Path(state_dir) if state_dir else (PACKAGE_ROOT.parent / ".state")
+    rec_path = state / "resume_cooldown.json"
+    if returncode == 0 and not timed_out and not context_compressed:
+        return {"resume": False, "reason": "clean exit"}
+    now = time.time()
+    try:
+        rec = json.loads(rec_path.read_text(encoding="utf-8")) if rec_path.is_file() else {}
+    except (OSError, ValueError):
+        rec = {}
+    day = time.strftime("%Y-%m-%d", time.localtime(now))
+    if str(rec.get("day")) != day:
+        rec = {"day": day, "count": 0, "last": 0.0}
+    if int(rec.get("count", 0)) >= cap:
+        return {"resume": False, "reason": "daily cap reached"}
+    if now - float(rec.get("last", 0.0)) < cooldown:
+        return {"resume": False, "reason": "cooldown active"}
+    rec["count"] = int(rec.get("count", 0)) + 1
+    rec["last"] = now
+    state.mkdir(parents=True, exist_ok=True)
+    atomic_write_text(rec_path, json.dumps(rec))
+    return {"resume": True, "reason": "abnormal exit", "goal_flag": "--resume-capsule"}
+
+
 def build_goal(
     gaps: dict[str, Any],
     *,
@@ -40,6 +132,8 @@ def build_goal(
         "repair/robustness→skeptic-gate→session-close；绝不自动提交 Alpha。",
         "目标数据集/宇宙：" + ", ".join(targets),
     ]
+    if gaps.get("atom_recovery_priority"):
+        lines.append("ATOM_RECOVERY_PRIORITY: Slot 1 优先 PPA+ATOM 双标（S_A<0.50）")
     return "\n".join(lines)
 
 
@@ -100,4 +194,4 @@ def plan_slots(
     }
 
 
-__all__ = ["plan_slots", "build_goal", "stop_requested", "STOP_FILE", "DEFAULT_TARGETS"]
+__all__ = ["plan_slots", "build_goal", "stop_requested", "STOP_FILE", "DEFAULT_TARGETS", "classify_alpha", "os_gap_snapshot", "plan_resume_after_abnormal_exit"]

@@ -26,6 +26,7 @@ logger = logging.getLogger("wqb_harness.verify_active")
 class VerifyResult:
     alpha_id: str
     platform_status: str = "UNKNOWN"
+    stage: str = "UNKNOWN"           # Gap 4: must read back stage == "OS"
     is_active: bool = False
     self_corr_failed: bool = False
     failed_checks: list[str] = field(default_factory=list)
@@ -69,11 +70,16 @@ def verify_alpha(adapter: Any, alpha_id: str) -> VerifyResult:
         return r
     status, scf, failed = parse_alpha_detail(payload)
     r.platform_status = status
-    r.is_active = status == "ACTIVE"
+    raw_stage = payload.get("stage")
+    r.stage = str(raw_stage or "UNKNOWN").upper()
+    # Fail closed on an explicitly different stage; legacy payloads without the
+    # field keep the historical ACTIVE-only behaviour (never a fabricated pass).
+    stage_ok = raw_stage is None or r.stage == "OS"
+    r.is_active = status == "ACTIVE" and stage_ok
     r.self_corr_failed = scf
     r.failed_checks = failed
     if not r.is_active:
-        r.notes.append("status=%s (expected ACTIVE)" % status)
+        r.notes.append("status=%s stage=%s (expected ACTIVE/OS)" % (status, r.stage))
     if scf:
         r.notes.append("SELF_CORRELATION check FAILED — alpha may stay UNSUBMITTED")
     return r

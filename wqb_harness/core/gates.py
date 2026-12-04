@@ -176,6 +176,56 @@ def evaluate_ra_checks(
     return len(failed_checks), failed_checks, diagnostic_warnings
 
 
+def channel_strict_names(cfg: dict[str, Any], channel: str) -> set[str]:
+    """Canonical resolver for a channel's strict check-name set.
+
+    Reads channel_check_policy.<channel>.strict_names from settings.yaml and
+    falls back to the global ra_strict_check_names list.
+    """
+    policy = cfg.get("channel_check_policy") or {}
+    rule = policy.get(channel) or policy.get("RA") or {}
+    ref = str(rule.get("strict_names") or "ra_strict_check_names")
+    names = cfg.get(ref)
+    if not isinstance(names, (list, tuple, set)):
+        names = cfg.get("ra_strict_check_names", [])
+    return {str(n).upper() for n in (names or [])}
+
+
+def evaluate_channel_checks(
+    checks: list[dict[str, Any]], cfg: dict[str, Any], channel: str,
+) -> tuple[int, list[str], list[str]]:
+    """Canonical per-channel Failed determination.
+
+    * FAIL always counts on every channel.
+    * WARNING escalates only when in the channel strict set and NOT in
+      that channel's ignore_warnings list.
+    * always_strict (e.g. LOW_2Y_SHARPE) stays strict even when ATOM/PPA
+      exempts a sibling check (IS_LADDER_SHARPE / SUBMISSION_LIMIT).
+    """
+    policy = cfg.get("channel_check_policy") or {}
+    rule = policy.get(channel) or policy.get("RA") or {}
+    strict = channel_strict_names(cfg, channel)
+    ignore = {str(n).upper() for n in (rule.get("ignore_warnings") or [])}
+    always_strict = {str(n).upper() for n in (rule.get("always_strict") or [])}
+    failed: list[str] = []
+    diagnostics: list[str] = []
+    for chk in checks or []:
+        if not isinstance(chk, dict):
+            continue
+        name = str(chk.get("name", "")).strip().upper()
+        result = str(chk.get("result", "")).strip().upper()
+        if not name:
+            continue
+        if result == "FAIL":
+            failed.append(name)
+        elif result == "WARNING":
+            if name in always_strict or (name in strict and name not in ignore):
+                failed.append(name)
+            else:
+                diagnostics.append(name)
+    return len(failed), failed, diagnostics
+
+
 def passes_official_checks(checks: list[dict[str, Any]]) -> tuple[bool, list[str]]:
     """T07: FAIL means blocked; PENDING checks are deferred to later stages."""
     failed: list[str] = []

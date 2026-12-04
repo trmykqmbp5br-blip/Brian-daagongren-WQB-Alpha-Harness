@@ -261,6 +261,26 @@ def _extract_review_description(row_dict: dict[str, Any] | None) -> str | None:
     return None
 
 
+def order_ppa_submissions(alpha_ids: Sequence[str], classifications: dict[str, set[str]]) -> list[str]:
+    """Gap 4: [ATOM+PPA] before pure PPA; pure PPA cap is checked separately."""
+    def is_atom_ppa(aid: str) -> bool:
+        cs = classifications.get(aid, set())
+        return "POWER_POOL:POWER_POOL_ELIGIBLE" in cs and "DATA_USAGE:SINGLE_DATA_SET" in cs
+
+    dual = [a for a in alpha_ids if is_atom_ppa(str(a))]
+    rest = [a for a in alpha_ids if not is_atom_ppa(str(a))]
+    return dual + rest
+
+
+def pure_ppa_cap_blocked(classifications: dict[str, set[str]], cfg: dict | None = None) -> bool:
+    """True when >=10 pure-PPA candidates exist (platform monthly bug guard)."""
+    pure = 0
+    for cs in classifications.values():
+        if "POWER_POOL:POWER_POOL_ELIGIBLE" in cs and "DATA_USAGE:SINGLE_DATA_SET" not in cs:
+            pure += 1
+    return pure >= 10
+
+
 def submit_authorized_alphas(
     adapter: Any,
     storage: StorageManager,
@@ -276,6 +296,7 @@ def submit_authorized_alphas(
     authorize_extra_slot: bool = False,
     description: str | None = None,
     cfg: dict[str, Any] | None = None,
+    classifications: dict[str, set[str]] | None = None,
 ) -> list[SubmitOutcome]:
     """Submit alphas ONLY when explicitly authorized (`authorized=True`), then verify ACTIVE."""
     if not authorized and not dry_run:
@@ -307,6 +328,12 @@ def submit_authorized_alphas(
             )
         except Exception as ledger_exc:  # pragma: no cover - defensive
             logger.warning("[submit-alpha] ledger write failed for %s: %s", aid_s, ledger_exc)
+
+    _classes = classifications or {}
+    if _classes:
+        if pure_ppa_cap_blocked(_classes, full_cfg):
+            return [SubmitOutcome(alpha_id=str(a), errors=["pure PPA >=10: blocked"]) for a in alpha_ids]
+        alpha_ids = order_ppa_submissions(alpha_ids, _classes)
 
     for aid in alpha_ids:
         aid_s = str(aid).strip()

@@ -24,29 +24,42 @@ EXPECTED_SKILLS = (
 )
 
 
-# Only actual runtime/tool dirs are skipped; every other AGENTS.md outside the
-# repo root counts as a wild constitution and fails check-constitution.
-_SCAN_SKIP_DIRS = frozenset({".venv", ".git", "__pycache__", ".pytest_cache"})
+# Gap 1: only runtime/tool dirs are skipped. Every AGENTS.md / SKILL.md outside
+# the explicit whitelist is a wild governance file and fails check-constitution.
+_SCAN_SKIP_DIRS = frozenset({".venv", "__pycache__", ".pytest_cache"})
+
+
+def _legal_skill_rel(parts: tuple[str, ...]) -> bool:
+    """Only .agents/skills/<name>/SKILL.md is legal (docs/archive is exempt)."""
+    return len(parts) == 4 and parts[0] == ".agents" and parts[1] == "skills" \
+        and parts[3] == "SKILL.md"
+
+
+def _scan_governance_files() -> list[tuple[str, Path]]:
+    """Recursively find every AGENTS.md / SKILL.md outside the legal whitelist.
+
+    Legal: repo-root AGENTS.md and .agents/skills/*/SKILL.md.  docs/archive/** is
+    the historical archive and is the only exempt subtree.
+    """
+    wild: list[tuple[str, Path]] = []
+    for name in ("AGENTS.md", "SKILL.md"):
+        for path in REPO_ROOT.rglob(name):
+            parts = path.relative_to(REPO_ROOT).parts
+            if any(p in _SCAN_SKIP_DIRS for p in parts):
+                continue
+            if len(parts) >= 2 and parts[0] == "docs" and parts[1] == "archive":
+                continue
+            if name == "AGENTS.md" and len(parts) == 1:
+                continue
+            if name == "SKILL.md" and _legal_skill_rel(parts):
+                continue
+            wild.append((name, path))
+    return sorted(wild, key=lambda pair: str(pair[1]))
 
 
 def _find_wild_constitutions() -> list[Path]:
-    """Every AGENTS.md outside the repo root, except docs/archive.
-
-    The repo-root AGENTS.md is the single constitution for CLI Agents loading
-    this workspace. Any other AGENTS.md -- including side projects such as
-    wqb_v2/ -- can shadow it, so it is reported and fails the guard.
-    """
-    wild: list[Path] = []
-    for path in REPO_ROOT.rglob("AGENTS.md"):
-        parts = path.relative_to(REPO_ROOT).parts
-        if len(parts) == 1:  # root AGENTS.md is the only legitimate one
-            continue
-        if "docs" in parts and "archive" in parts:
-            continue
-        if any(p in _SCAN_SKIP_DIRS for p in parts):
-            continue
-        wild.append(path)
-    return sorted(wild)
+    """Backward-compatible subset: wild AGENTS.md paths only."""
+    return [path for name, path in _scan_governance_files() if name == "AGENTS.md"]
 
 
 def check_constitution() -> int:
@@ -76,8 +89,8 @@ def check_constitution() -> int:
         if status == "OVER":
             ok = False
 
-    for wild in _find_wild_constitutions():
-        print(f"WILD AGENTS.md: {wild.relative_to(REPO_ROOT)} [FAIL]", file=sys.stderr)
+    for name, wild in _scan_governance_files():
+        print(f"WILD {name}: {wild.relative_to(REPO_ROOT)} [FAIL]", file=sys.stderr)
         ok = False
     return 0 if ok else 1
 
@@ -246,11 +259,169 @@ def verify_capsule(campaign_dir: str | Path) -> dict[str, Any]:
     return {"ok": True, "sha256": doc["sha256"], "bytes": len(raw)}
 
 
+# --- Gap 5: ladder escape counters (deterministic state machine) -----------
+def update_campaign_counters(campaign_dir, *, dataset, checks, full_sharpe_ok,
+                             two_year_sharpe, full_gate_passed, tech_fail=False,
+                             cfg=None):
+    """Update atom_2y_stuck_batches / cooldown_rotation in CURRENT.json, rehashed."""
+    from wqb_harness.core.config import load_settings
+    from wqb_harness.core.task_exchange import atomic_write_text
+
+    cfg = cfg if cfg is not None else load_settings()
+    esc = cfg.get("escape_ladder") or {}
+    stuck_limit = int(esc.get("atom_stuck_batches", 2))
+    zero_limit = int(esc.get("cooldown_zero_pass_batches", 2))
+    leg_limit = int(esc.get("cooldown_min_legs", 32))
+    camp = Path(campaign_dir)
+    path = camp / "CURRENT.json"
+    doc = _read_json(path)
+    extra = dict(doc.get("extra") or {})
+    stuck = dict(extra.get("atom_2y_stuck_batches") or {})
+    cool = dict(extra.get("cooldown_rotation") or {})
+    directives: list[str] = []
+
+    if tech_fail:
+        pass  # TECH_FAIL is never evidence for an escape or a death.
+    else:
+        names = {str(c.get("name", "")).upper() for c in checks if isinstance(c, dict)}
+        low_2y = "LOW_2Y_SHARPE" in names
+        ladder = "IS_LADDER_SHARPE" in names
+        # Never use ``ladder_val or 0 < limit``: None must stay UNKNOWN.
+        has_2y = two_year_sharpe is not None
+        if low_2y and not ladder and full_sharpe_ok and has_2y:
+            stuck[dataset] = int(stuck.get(dataset, 0)) + 1
+            if int(stuck[dataset]) >= stuck_limit:
+                directives.append("ESCAPE_TO_DUAL_RA")
+        else:
+            stuck[dataset] = 0
+        if full_gate_passed:
+            cool[dataset] = 0
+        else:
+            zkey = dataset + ":zero_batches"
+            lkey = dataset + ":legs"
+            cool[zkey] = int(cool.get(zkey, 0)) + 1
+            cool[lkey] = int(cool.get(lkey, 0)) + 1
+            if int(cool[zkey]) >= zero_limit or int(cool[lkey]) >= leg_limit:
+                directives.append("ROTATE_TO_COOLDOWN")
+    extra["atom_2y_stuck_batches"] = stuck
+    extra["cooldown_rotation"] = cool
+    if directives:
+        extra["escape_directives"] = directives
+    doc["extra"] = extra
+    body = {k: v for k, v in doc.items() if k != "sha256"}
+    canonical = json.dumps(body, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    doc["sha256"] = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    atomic_write_text(path, json.dumps(doc, ensure_ascii=False, indent=2))
+    return doc
+
+
+def verify_resume_readiness(campaign_dir):
+    """Gap 5 fail-closed resume check: CURRENT+capsule hashes agree, no STOP."""
+    camp = Path(campaign_dir)
+    cur = verify_current(camp)
+    cap = verify_capsule(camp)
+    stop = (REPO_ROOT / ".state" / "STOP").exists()
+    doc = _read_json(camp / "CURRENT.json")
+    capsule = _read_json(camp / "context_capsule.json")
+    linked = str(capsule.get("current_sha256", "")) == str(doc.get("sha256", ""))
+    ok = bool(cur.get("ok")) and bool(cap.get("ok")) and linked and not stop
+    return {"ok": ok, "current_ok": cur.get("ok"), "capsule_ok": cap.get("ok"),
+            "hash_linked": linked, "stop": stop}
+
+# --- Gap 2: knowledge flywheel hard locks ---
+CANONICAL_DIR = REPO_ROOT / "knowledge" / "canonical"
+CANONICAL_MAX_BYTES = 4096
+SKELETONS_FILE = REPO_ROOT / "knowledge" / "templates" / "verified_skeletons.md"
+DEAD_PATHS_FILE = REPO_ROOT / ".agents" / "skills" / "wqb-repair" / "references" / "dead-paths.md"
+DEAD_PATHS_REQUIRED = ("batch_id", "fail_label", "fail_basis", "sample_n")
+
+
+def check_kb() -> int:
+    """Fail-closed knowledge layout check: canonical <=4KB + required assets."""
+    ok = True
+    if not CANONICAL_DIR.is_dir():
+        print("canonical/: MISSING", file=sys.stderr)
+        ok = False
+    else:
+        files = sorted(CANONICAL_DIR.glob("*.md"))
+        if not files:
+            print("canonical/: NO_MD_FILES", file=sys.stderr)
+            ok = False
+        for p in files:
+            size = p.stat().st_size
+            status = "OK" if size <= CANONICAL_MAX_BYTES else "OVER"
+            print(f"canonical/{p.name}: {size} bytes / {CANONICAL_MAX_BYTES} [{status}]")
+            if status == "OVER":
+                ok = False
+    for label, path in (("verified_skeletons", SKELETONS_FILE), ("dead-paths", DEAD_PATHS_FILE)):
+        status = "OK" if path.is_file() else "MISSING"
+        print(f"{label}: {status}")
+        if not path.is_file():
+            ok = False
+    return 0 if ok else 1
+
+
+def kb_append(target: str, record: dict[str, Any], *, human_review: str = "",
+              cfg: dict[str, Any] | None = None) -> int:
+    """Deterministic structured append to the knowledge flywheel.
+
+    * dead-paths: require batch_id/fail_label/fail_basis/sample_n; physically
+      reject TECH_FAIL (network/timeout/syntax errors are not directional deaths).
+    * verified-skeletons/canonical: require zero-FAIL + PC<0.70 evidence via
+      hard gates, or an explicit human review. Hit-count telemetry is banned.
+    """
+    from wqb_harness.core.config import load_settings
+    from wqb_harness.core.task_exchange import atomic_write_text
+
+    cfg = cfg if cfg is not None else load_settings()
+    if target == "dead-paths":
+        missing = [k for k in DEAD_PATHS_REQUIRED if not record.get(k)]
+        if missing:
+            print(f"kb-append dead-paths FAILED: missing {missing}", file=sys.stderr)
+            return 1
+        if str(record.get("fail_label", "")).upper() == "TECH_FAIL":
+            print("kb-append dead-paths FAILED: TECH_FAIL is not a directional death", file=sys.stderr)
+            return 1
+        line = "- " + " | ".join(f"{k}={record[k]}" for k in DEAD_PATHS_REQUIRED) + "\n"
+        with DEAD_PATHS_FILE.open("a", encoding="utf-8") as fh:
+            fh.write(line)
+        print(f"kb-append dead-paths ok batch={record['batch_id']}")
+        return 0
+    if target in ("verified-skeletons", "canonical"):
+        ban_hit_count = any(k in record for k in ("hit_count", "rule_usage", "win_rate"))
+        hard_ok = (int(record.get("fail_count", 1)) == 0
+                   and record.get("pc") is not None
+                   and float(record["pc"]) < 0.70)
+        human_ok = bool(human_review.strip())
+        if ban_hit_count or not (hard_ok or human_ok):
+            print("kb-append FAILED: need 0-FAIL + PC<0.70 or --human-review; hit-count banned",
+                  file=sys.stderr)
+            return 1
+        dest = SKELETONS_FILE if target == "verified-skeletons" else (CANONICAL_DIR / "extra.md")
+        line = "\n" + "- " + str(record.get("note", "approved entry")) + "\n"
+        with dest.open("a", encoding="utf-8") as fh:
+            fh.write(line)
+        print(f"kb-append {target} ok")
+        return 0
+    print(f"kb-append: unknown target {target!r}", file=sys.stderr)
+    return 2
+
 def register(subparsers: object) -> None:
     """Attach state subcommands to the wqb CLI parser."""
     state = subparsers.add_parser("state", help="State governance / constitution guard")  # type: ignore[attr-defined]
     ss = state.add_subparsers(dest="state_cmd")
-    ss.add_parser("check-constitution", help="Check root constitution + 9 skills + no wild AGENTS.md")
+    ss.add_parser("check-constitution", help="Check root constitution + 9 skills + no wild governance files")
+    ss.add_parser("check-kb", help="Gap 2: canonical <=4KB + KB assets present")
+    ka = ss.add_parser("kb-append", help="Gap 2: structured KB append with hard evidence")
+    ka.add_argument("--target", required=True, choices=("dead-paths", "verified-skeletons", "canonical"))
+    ka.add_argument("--record", required=True, help="JSON file with structured fields")
+    ka.add_argument("--human-review", default="", help="Reviewer id for manual promotion")
+    uc = ss.add_parser("update-counters", help="Gap 5: update CURRENT.json escape counters")
+    uc.add_argument("--campaign", required=True)
+    uc.add_argument("--dataset", required=True)
+    uc.add_argument("--record", required=True, help="JSON: checks/full_sharpe_ok/two_year_sharpe/full_gate_passed/tech_fail")
+    rc = ss.add_parser("resume-check", help="Gap 5: fail-closed capsule resume readiness")
+    rc.add_argument("--campaign", required=True)
     pk = ss.add_parser("pack-skeptic", help="Build a <=8KB read-only skeptic task pack")
     pk.add_argument("--alpha-id", required=True)
     pk.add_argument("--input", required=True, help="JSON file: evidence bundle")
@@ -278,6 +449,35 @@ def dispatch(args: object) -> int:
     cmd = getattr(args, "state_cmd", None)
     if cmd == "check-constitution":
         return check_constitution()
+    if cmd == "check-kb":
+        return check_kb()
+    if cmd == "kb-append":
+        try:
+            rec = _read_json(Path(args.record))
+        except (OSError, ValueError) as exc:
+            print(f"state kb-append FAILED: {exc}", file=sys.stderr)
+            return 1
+        return kb_append(args.target, rec, human_review=args.human_review)
+    if cmd == "update-counters":
+        try:
+            rec = _read_json(Path(args.record))
+        except (OSError, ValueError) as exc:
+            print(f"state update-counters FAILED: {exc}", file=sys.stderr)
+            return 1
+        doc = update_campaign_counters(
+            args.campaign, dataset=args.dataset,
+            checks=rec.get("checks") or [],
+            full_sharpe_ok=bool(rec.get("full_sharpe_ok", False)),
+            two_year_sharpe=rec.get("two_year_sharpe"),
+            full_gate_passed=bool(rec.get("full_gate_passed", False)),
+            tech_fail=bool(rec.get("tech_fail", False)),
+        )
+        print(f"update-counters stuck={doc['extra']['atom_2y_stuck_batches']} directives={doc['extra'].get('escape_directives', [])}")
+        return 0
+    if cmd == "resume-check":
+        r = verify_resume_readiness(args.campaign)
+        print(f"resume-check ok={r['ok']} current={r['current_ok']} capsule={r['capsule_ok']} hash_linked={r['hash_linked']} stop={r['stop']}")
+        return 0 if r["ok"] else 1
     if cmd == "pack-skeptic":
         from wqb_harness.skeptic_gate import pack_skeptic
 

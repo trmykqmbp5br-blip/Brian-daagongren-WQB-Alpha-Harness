@@ -88,3 +88,70 @@ def test_duplicate_md5_and_pure_finetune(tmp_path):
         {"expressions": exprs}, channel="PPA", cfg={}, fingerprint_db=fp
     )
     assert any("MD5" in e for e in report2.items[0].errors)
+
+
+# --- Gap 3: explore/repair modes, skeleton layer, token, ATOM contamination ---
+
+def test_explore_quota_and_skeleton_flood(tmp_path):
+    from wqb_harness.ast_sandbox import precheck_batch
+    fp = _fp(tmp_path, "quota")
+    # A probe batch of 2 near-identical expressions must fail in explore mode.
+    report = precheck_batch(
+        {"expressions": ["ts_rank(close, 20)", "ts_rank(close, 21)"]},
+        channel="PPA", cfg={}, fingerprint_db=fp, mode="explore",
+    )
+    assert report.ok is False
+    assert any("templates" in e for e in report.batch_errors)
+    assert any("originals" in e for e in report.batch_errors)
+
+
+def test_atom_pv1_contamination_blocked(tmp_path):
+    from wqb_harness.ast_sandbox import precheck_batch
+    fp = _fp(tmp_path, "atom")
+    report = precheck_batch(
+        {"expressions": ["rank(ts_delta(close, 20))"]},
+        channel="ATOM", cfg={}, fingerprint_db=fp, allow_ppa_dual=False,
+    )
+    assert any("pv1" in e.lower() for e in report.items[0].errors)
+    # with dual exemption the contamination guard is not applied.
+    report2 = precheck_batch(
+        {"expressions": ["rank(ts_delta(close, 20))"]},
+        channel="ATOM", cfg={}, fingerprint_db=fp, allow_ppa_dual=True,
+    )
+    assert not any("pv1" in e.lower() for e in report2.items[0].errors)
+
+
+def test_skeleton_layer_persists_and_blocks_window_tweak(tmp_path):
+    from wqb_harness.ast_sandbox import precheck_batch, record_fingerprint, skeleton_hash
+    fp = _fp(tmp_path, "skel")
+    expr = "ts_rank(close, 20)"
+    record_fingerprint("md5-fake", expr, fingerprint_db=fp)
+    assert skeleton_hash(expr) == skeleton_hash("ts_rank(close, 21)")
+    report = precheck_batch(
+        {"expressions": ["ts_rank(close, 21)"]},
+        channel="PPA", cfg={}, fingerprint_db=fp, mode="explore",
+    )
+    assert any("skeleton" in e.lower() for e in report.items[0].errors)
+
+
+def test_one_time_precheck_token(tmp_path, monkeypatch):
+    from wqb_harness import core
+    from wqb_harness.core.precheck_token import issue_token, verify_token
+    d = tmp_path / "draft.json"
+    d.write_text('{"expressions": ["rank(close)"]}', encoding="utf-8")
+    import wqb_harness.core.precheck_token as pt
+    monkeypatch.setattr(pt, "_SECRET_PATH", tmp_path / "secret")
+    monkeypatch.setattr(pt, "_TOKENS", tmp_path / "tokens")
+    tok = issue_token(d, channel="RA", verdict={"ok": True, "total": 1, "passed": 1, "rejected": 0})
+    ok, _ = verify_token(tok, d, channel="RA")
+    assert ok is True
+    # second use fails (one-time consumption)
+    nonce = tok["nonce"]
+    ok2, reason = verify_token(nonce, d, channel="RA")
+    assert ok2 is False and "signature" not in reason.lower()
+    # tampered draft fails identity check
+    tok2 = issue_token(d, channel="RA", verdict={"ok": True})
+    d.write_text('{"expressions": ["rank(volume)"]}', encoding="utf-8")
+    ok3, _ = verify_token(tok2, d, channel="RA")
+    assert ok3 is False
+

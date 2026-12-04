@@ -122,3 +122,29 @@ def _to_utc(value: Any) -> datetime | None:
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
     return dt.astimezone(timezone.utc)
+
+
+# --- Gap 4: triangle-inequality ProdCorr lower-bound pruning ---------------
+def lower_bound_prod_corr(corr_to_ref: float, known_pc: float) -> float | None:
+    """Lower bound on PC(candidate, OS) given corr to a reference with known PC.
+
+    Uses |corr(c, r) - corr(os, r)| <= sqrt(1-corr(c,r)^2)*sqrt(1-corr(os,r)^2)
+    (a correlation-space triangle inequality), so:
+        PC_min = y*pc - sqrt(1-pc^2)*sqrt(1-y^2)
+    where y = corr(candidate, reference), pc = ProdCorr(reference, OS).
+    Returns None when inputs are missing/out of range (never fabricate a pass).
+    """
+    try:
+        y = float(corr_to_ref)
+        pc = float(known_pc)
+    except (TypeError, ValueError):
+        return None
+    if not (-1.0 <= y <= 1.0 and 0.0 <= pc <= 1.0):
+        return None
+    return y * pc - (1.0 - pc * pc) ** 0.5 * (1.0 - y * y) ** 0.5
+
+
+def should_skip_platform_pc(lower_bounds: list[float | None], ceiling: float = 0.70) -> bool:
+    """Skip platform PC only when EVERY known lower bound exceeds the ceiling."""
+    vals = [v for v in lower_bounds if v is not None]
+    return bool(vals) and all(v > float(ceiling) for v in vals)
