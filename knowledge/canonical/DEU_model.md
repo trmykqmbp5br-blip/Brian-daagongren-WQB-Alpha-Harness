@@ -6,7 +6,7 @@
 ## 1. 硬约束（不可违反）
 
 - 严禁调用/实现 `submit_alpha`；过审因子一律 `PENDING_REVIEW`，唯一提交出口是人工确认台。
-- 不提交密钥；不改 `wqb_state.db` schema；Exact-4 批量回测；90 天禁用字段表；300 秒跨进程 ProdCorr 锁。
+- 不提交密钥；不改 `wqb_state.db` schema；批量回测按 `core/batch_policy.py` 弹性窗口（单区默认 2~10、GLB 上限 4~5，绝不单条；重构后每批 8 式、GLB 4 式/批），旧 Exact-4 已废弃；90 天禁用字段表；300 秒跨进程 ProdCorr 锁。
 - 解释器固定 `./.venv/Scripts/python.exe`（系统无全局 python）；`WQBAdapter(config=cfg, storage=storage)` 必须关键字传参，`SimResult` 利润率属性是 `margin_bps`。
 
 ## 2. 收益杠杆（已验证结论）
@@ -14,7 +14,7 @@
 - Value Factor = 个体 OS 质量 × 经济学假说分散度 × 独特性（低 SelfCorr + 低 ProdCorr）。重复提交同家族微调不增收；5~8 个真正正交家族（两两 SelfCorr ≤ 0.50、PC < 0.55、Margin 20~40bps）为最优。
 - PC 降维两真杠杆：① 稀疏门控改变持仓集合 `trade_when(cond, MAIN, nan)`；② 外层分布重塑 `quantile(gaussian)` + `rank`/`group_rank`。
 - 去拥挤用非对称乘法 `MAIN*(1-k*rank(crowding))`，优于线性相减；保留非拥挤股方向性、压零拥挤股。
-- DEU 专属：Core+Satellite（`zscore(group_neutralize(winsorize(core,std=4), bucket(rank(cap),range='0.1,1,0.1')))` + `0.5*zscore(group_rank(satellite,subindustry))`）配 `FAST` 中性化，论坛 TOP500 实证有效。
+- DEU 专属：Core+Satellite（CORE 经 `zscore(group_neutralize(winsorize(core,std=4), bucket(rank(cap),range='0.1,1,0.1')))`，SATELLITE 经 `zscore(group_rank(satellite,subindustry))`，实装用 `add`/`rank` 无常数权重合成）配 `FAST` 中性化，论坛 TOP500 实证有效。
 - ATOM 单数据集（纯 `predictive_starmine`）免严苛 IS_LADDER_SHARPE，天然 30~39bps Margin / 6~8% 低换手；Sharpe/PC/2Y/Sub-Universe/Margin 是同一旋钮的耦合读数，禁止单参数硬凑。
 - 金字塔红利：DEU/D1/model 1.8x、D0/model 1.9x；DEU OS 因子为 0，提交高分散 DEU/model 组合可解锁新金字塔且对 USA 存量 OS 近零 SelfCorr。Genius 考核 operatorAvg（结构精炼、算子无冗余）与 fieldAvg（字段不重复堆砌）。
 

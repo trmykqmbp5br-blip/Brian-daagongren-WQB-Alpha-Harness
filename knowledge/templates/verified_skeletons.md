@@ -11,6 +11,7 @@ zscore(group_neutralize(winsorize(CORE, std=4), bucket(rank(cap), range='0.1,1,0
 # settings.neutralization = FAST
 ```
 - CORE 取估值/质量主线，SATELLITE 取独立小信号；`winsorize` 仅一次，不叠加 `quantile`。
+- **常数权重警示**：上面 `0.5 * zscore(...)` 仅为原始论坛表述；`expression_gate.py` 与 `kb/rules/expression_hygiene_and_tuning.md` 禁止信号组合位使用常数权重，实装必须去掉 `0.5`，改用 `add(zscore(CORE...), zscore(group_rank(SATELLITE...)))` 或先 `rank` 再合成，否则预检会拦截。
 
 ## S2 — 稀疏门控（降 PC 杠杆一）
 
