@@ -151,7 +151,8 @@ def build_mining_brief(
                 for r in f_rows
             ]
 
-    py_exe = r'"d:\Brian 打工人\.venv\Scripts\python.exe"'
+    import sys
+    py_exe = f'"{sys.executable}"'  # FIX: use the active interpreter, never a hardcoded path
     commands = {
         "sync_fields": f"& {py_exe} -m wqb_harness.pipelines.harness_cli sync-fields --targets DEU/1/TOP500,DEU/0/TOP500",
         "inspect_dataset_fields": f"& {py_exe} -m wqb_harness.pipelines.harness_cli mining-brief --region {reg} --delay {dly} --dataset <dataset_id>",

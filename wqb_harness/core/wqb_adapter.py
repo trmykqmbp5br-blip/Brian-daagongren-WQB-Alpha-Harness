@@ -66,7 +66,10 @@ from wqb_harness.core.official_settings import (
 logger = logging.getLogger(__name__)
 
 BRAIN_API_URL = "https://api.worldquantbrain.com"
-DEFAULT_LEGACY_ROOT = Path(r"D:\打工人")  # deprecated: credentials data source only
+import os
+DEFAULT_LEGACY_ROOT = Path(
+    os.environ.get("WQB_LEGACY_ROOT", r"D:\打工人")
+)  # deprecated: credentials data source only; env-overridable
 _GROUP_BUILTINS = {"market", "sector", "industry", "subindustry", "country", "exchange"}
 
 

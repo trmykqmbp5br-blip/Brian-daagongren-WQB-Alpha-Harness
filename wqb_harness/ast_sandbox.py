@@ -263,7 +263,14 @@ def _same_skeleton_window_flood(items: list[dict], cfg: dict) -> bool:
             sk = expression_structural_skeleton(expr)
         except Exception:
             continue
-        fields = frozenset(t.lower() for t in _extract_atom_tokens(expr) if t[0].islower())
+        # FIX: use real AST identifier extraction (returns ops, fields); the old
+        # t[0].islower() heuristic mixed lowercase operators into the field set.
+        from wqb_harness.core.ast_corrector import extract_identifiers
+        try:
+            _ops_used, used_fields = extract_identifiers(expr)
+            fields = frozenset(str(f).lower() for f in used_fields)
+        except Exception:
+            fields = frozenset()
         key = (fields, sk)
         groups[key] = groups.get(key, 0) + 1
     return any(n > max_same for n in groups.values())

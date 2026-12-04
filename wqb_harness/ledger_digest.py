@@ -19,7 +19,7 @@ CURRENT_LIMIT_BYTES = 20 * 1024
 INDEX_COLUMNS = (
     "alpha_id", "expression", "region", "universe", "delay",
     "sharpe", "fitness", "turnover", "margin_bps", "rank_score",
-    "gate_status", "failure_reason",
+    "gate_status", "prod_corr", "end_gate", "failure_reason",
 )
 
 

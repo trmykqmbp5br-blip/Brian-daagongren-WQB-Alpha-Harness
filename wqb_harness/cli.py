@@ -77,6 +77,7 @@ def build_parser() -> argparse.ArgumentParser:
             for cmd in ("screen", "prune", "end-gate", "selfcorr", "prodcorr", "evidence", "pc-preflight"):
                 sp = g.add_parser(cmd)
                 sp.add_argument("--input", required=True, help="JSON file: SimResult dict(s)")
+                sp.add_argument("--campaign", default=None, help="H1: persist verdict to audits/<cmd>_<alpha_id>.json")
                 sp.add_argument("--os-pnls", default=None, help="JSON file of OS PnL dict (selfcorr)")
                 sp.add_argument("--prod-corr", type=float, default=None)
                 sp.add_argument("--prod-corr-reference", default=None, help="JSON: ref -> [corr, known_pc]")
@@ -291,6 +292,25 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print("gate: unknown subcommand", file=sys.stderr)
             return 2
+        # H1: persist the verdict atomically so Web confirmation is not a deadlock.
+        camp_arg = getattr(args, "campaign", None)
+        if camp_arg:
+            from wqb_harness.core.task_exchange import atomic_write_text
+            audits = Path(camp_arg) / "audits"
+            audits.mkdir(parents=True, exist_ok=True)
+            names = []
+            if isinstance(raw, list):
+                names = [str(i.alpha_id) for i in sims]
+            elif getattr(sims[0], "alpha_id", None):
+                names = [str(sims[0].alpha_id)]
+            for aid in names:
+                payload = dict(result)
+                payload["alpha_id"] = aid
+                payload["gate_cmd"] = cmd
+                atomic_write_text(
+                    audits / f"{cmd}_{aid}.json",
+                    _json.dumps(payload, ensure_ascii=False, indent=2),
+                )
         print(
             f"gate {cmd} verdict={result.get('verdict')} "
             f"evidence_rows={len(result.get('evidence_rows', []))} "

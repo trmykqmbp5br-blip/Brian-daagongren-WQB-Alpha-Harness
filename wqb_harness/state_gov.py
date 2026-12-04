@@ -415,7 +415,7 @@ def kb_append(target: str, record: dict[str, Any], *, human_review: str = "",
             dest = CANONICAL_DIR / name
         line = "\n" + "- " + str(record.get("note", "approved entry")) + "\n"
         existing = dest.stat().st_size if dest.is_file() else 0
-        if existing + len(line.encode("utf-8")) > CANONICAL_MAX_BYTES:
+        if target == "canonical" and existing + len(line.encode("utf-8")) > CANONICAL_MAX_BYTES:
             print(f"kb-append {target} FAILED: would exceed {CANONICAL_MAX_BYTES} bytes",
                   file=sys.stderr)
             return 1

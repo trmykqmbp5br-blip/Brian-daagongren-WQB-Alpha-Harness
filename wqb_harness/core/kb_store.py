@@ -817,11 +817,11 @@ class KBStore:
         if row is None:
             raise ValueError(f"no community item: {item_id}")
         d = dict(row)
-        body = "\n".join(
+        body = "\n".join([
             f"# {d.get('title') or d['item_id']}",
             str(d.get("qa_summary") or ""),
             str(d.get("code_templates") or ""),
-        )
+        ])
         lines = body.splitlines()
         return "\n".join(lines[start - 1:start - 1 + max_lines])
 

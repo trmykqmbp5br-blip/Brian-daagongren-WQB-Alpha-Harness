@@ -69,7 +69,12 @@ def _pc_sc_dimension(
     pc_limit = pc_hard_max(cfg)
     sc_limit = self_corr_hard_max(cfg)
 
+    # H1: prod_corr sidecar from `wqb gate prodcorr --campaign`.
     pc_raw = row.get("prod_corr")
+    if pc_raw is None or str(pc_raw).strip() == "":
+        side_pc = _read_json(campaign_dir / "audits" / f"prodcorr_{alpha_id}.json")
+        if side_pc is not None:
+            pc_raw = side_pc.get("prod_corr")
     pc = _as_number(pc_raw)
     # local_self_corr may live in the index row or in a sidecar JSON file.
     sc_raw = row.get("local_sc") or row.get("self_corr")
@@ -106,6 +111,12 @@ def _end_gate_dimension(
     """Read the REAL end-gate verdict, never copy robust.verdict."""
     verdict = row.get("end_gate", "")
     source = "alpha-index.tsv:end_gate"
+    if not verdict:
+        # H1: `wqb gate end-gate --campaign` writes audits/end-gate_<id>.json.
+        gate = _read_json(campaign_dir / "audits" / f"end-gate_{alpha_id}.json")
+        if gate is not None:
+            verdict = str(gate.get("verdict", ""))
+            source = f"audits/end-gate_{alpha_id}.json"
     if not verdict:
         pnl = _read_json(campaign_dir / "audits" / f"pnl_verdict_{alpha_id}.json")
         if pnl is not None:
@@ -153,7 +164,10 @@ def build_health_card(alpha_id: str, campaign_dir: str | Path) -> dict[str, Any]
 
     dims: dict[str, dict[str, Any]] = {
         "base_gate": {
-            "status": "PASS" if row.get("gate_status") == "PASS" else "UNKNOWN",
+            "status": "PASS" if row.get("gate_status") == "PASS" else (
+                "PASS" if str((_read_json(audits / f"screen_{alpha_id}.json") or {}).get("verdict", "")).upper() == "PASS"
+                else "UNKNOWN"
+            ),
             "evidence": row.get("failure_reason", "no index row"),
         },
         "end_gate": _end_gate_dimension(row, alpha_id, camp),

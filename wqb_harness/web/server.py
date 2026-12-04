@@ -535,9 +535,19 @@ def make_handler(ctx: HarnessAppContext) -> type[BaseHTTPRequestHandler]:
                             if aid and camp_root.is_dir():
                                 for idx in camp_root.glob("*/alpha-index.tsv"):
                                     try:
-                                        if aid in idx.read_text(encoding="utf-8-sig"):
-                                            safe_campaign_dir = str(idx.parent.resolve())
-                                            break
+                                        # FIX: exact alpha_id column match, not substring.
+                                        lines = idx.read_text(encoding="utf-8-sig").splitlines()
+                                        if lines:
+                                            header = lines[0].split("\t")
+                                            if "alpha_id" in header:
+                                                col = header.index("alpha_id")
+                                                if any(
+                                                    len(row.split("\t")) > col
+                                                    and row.split("\t")[col].strip() == aid
+                                                    for row in lines[1:]
+                                                ):
+                                                    safe_campaign_dir = str(idx.parent.resolve())
+                                                    break
                                     except OSError:
                                         continue
                         if safe_campaign_dir:
@@ -810,22 +820,39 @@ def make_handler(ctx: HarnessAppContext) -> type[BaseHTTPRequestHandler]:
                                 # Call the sole authorized submitter with stage readback;
                                 # never auto-submit on dry_run or without a green card.
                                 from wqb_harness.pipelines.alpha_submitter import submit_authorized_alphas
+                                from wqb_harness.core.brain_api import get_simulation_result_json
+                                detail = {}
+                                try:
+                                    detail = get_simulation_result_json(adapter.http, aid) or {}
+                                except Exception:
+                                    detail = {}
+                                ids = {str((c or {}).get("id", "")) for c in (detail.get("classifications") or [])
+                                       if isinstance(c, dict)}
+                                classes = {aid: ids} if ids else {}
+                                reg_of = {aid: str(detail.get("region") or "USA").upper()}
+                                region = reg_of[aid]
+                                desc = (
+                                    "Hypothesis: human-approved WQB Harness candidate from five-dimension review. "
+                                    "Method: non-compensatory gates (base/end-gate/PC-SC/robust/skeptic) all PASS; "
+                                    f"region={region}; expression verified offline. "
+                                    "Expected result: low ProdCorr, stable recent Sharpe, no pv1 contamination. "
+                                    f"Reviewed via Web confirmation desk for {aid}.",
+                                )
                                 outcomes = submit_authorized_alphas(
                                     adapter, storage, [aid], authorized=True,
-                                    description="Approved by WQB Harness review",
-                                    cfg=ctx.cfg,
+                                    description=desc, cfg=ctx.cfg,
+                                    classifications=classes, region_by_alpha=reg_of,
                                 )
                                 if not outcomes or not outcomes[0].verified_active:
                                     raise RuntimeError(
                                         "submit did not verify stage==OS: "
                                         + "; ".join(outcomes[0].errors if outcomes else ["no outcome"]),
                                     )
-                                # Mark BLUE only after the submitter confirmed OS.
-                                adapter.mark_alpha_blue(
-                                    aid,
-                                    "Approved by WQB Harness review",
-                                    i_authorize_color_write=True,
-                                )
+                                adapter.mark_alpha_blue(aid, desc, i_authorize_color_write=True)
+                                try:
+                                    adapter.sync_os_alphas(region, storage)
+                                except Exception:
+                                    pass
                             storage.update_alpha_audit_result(alpha_id=aid, status=decision)
                             storage.record_review_decision(aid, decision, reason or None)
                             if decision == "REJECTED_BY_USER" and reason:

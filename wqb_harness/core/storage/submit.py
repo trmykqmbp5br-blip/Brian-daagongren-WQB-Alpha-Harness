@@ -126,8 +126,13 @@ class SubmitLedgerMixin:
             clauses.append("region = ?")
             params.append(str(region).upper())
         if quota_date:
-            clauses.append("quota_date = ?")
-            params.append(str(quota_date))
+            qd = str(quota_date)
+            if len(qd) == 7:  # YYYY-MM -> month prefix (ledger stores YYYY-MM-DD)
+                clauses.append("quota_date LIKE ?")
+                params.append(qd + "%")
+            else:
+                clauses.append("quota_date = ?")
+                params.append(qd)
         where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
         params.append(int(limit))
         with self._connect() as conn:

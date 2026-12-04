@@ -87,7 +87,16 @@ def _load_token(token: str | dict[str, Any]) -> dict[str, Any] | None:
             parsed = json.loads(str(token))
             data = parsed if isinstance(parsed, dict) else None
         except (TypeError, ValueError):
-            data = None
+            # FIX: wqb precheck prints a bare 32-hex nonce; restore that path.
+            raw = str(token)
+            if raw and all(c in "0123456789abcdef" for c in raw):
+                p = _TOKENS / (raw + ".json")
+                if p.is_file():
+                    try:
+                        return json.loads(p.read_text(encoding="utf-8"))
+                    except (OSError, ValueError):
+                        return None
+            return None
     if data is None:
         return None
     nonce = str(data.get("nonce", ""))

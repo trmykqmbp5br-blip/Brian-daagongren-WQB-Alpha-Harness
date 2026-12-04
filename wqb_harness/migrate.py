@@ -100,8 +100,20 @@ def migrate_settings(
                 "source": "settings",
             }
             universe = fallback_universe
+    # FIX: official snapshot may also restrict neutralization for (region, delay).
+    allowed_neut = [str(n).upper() for n in (official.get("neutralization") or [])]
+    neut_source = "settings"
+    if allowed_neut:
+        neut_source = "snapshot"
+        if neutralization not in allowed_neut:
+            gap["neutralization"] = {
+                "requested": neutralization, "allowed": allowed_neut,
+                "fallback": allowed_neut[0], "source": "snapshot",
+            }
+            neutralization = allowed_neut[0]
     return {
         "region": region,
+        "neutralization_source": neut_source,
         "universe": universe,
         "universe_source": universe_source,
         "delay": delay,
@@ -121,7 +133,9 @@ def migrate_expression(
     """Extract fields via AST and report semantic gaps (no silent field rewriting)."""
     _ops, fields = extract_identifiers(expr)
     available = available_fields or set()
-    missing = sorted(f for f in fields if available and f not in available)
+    # FIX: available_fields=set() means "zero fields available", NOT "no filter".
+    # An explicit empty set must report every field as a gap.
+    missing = sorted(f for f in fields if available_fields is not None and f not in available)
     return {
         "expression": expr,
         "target_region": target_region.strip().upper(),

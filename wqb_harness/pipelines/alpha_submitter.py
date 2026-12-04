@@ -326,6 +326,7 @@ def submit_authorized_alphas(
     description: str | None = None,
     cfg: dict[str, Any] | None = None,
     classifications: dict[str, set[str]] | None = None,
+    region_by_alpha: dict[str, str] | None = None,
 ) -> list[SubmitOutcome]:
     """Submit alphas ONLY when explicitly authorized (`authorized=True`), then verify ACTIVE."""
     if not authorized and not dry_run:
@@ -365,7 +366,8 @@ def submit_authorized_alphas(
             _month = (QuotaGuard(storage, full_cfg).today() or "")[:7]
         except Exception:
             _month = ""
-        if pure_ppa_cap_blocked(_classes, full_cfg, storage=storage, month=_month):
+        if pure_ppa_cap_blocked(_classes, full_cfg, storage=storage, month=_month,
+                                region_by_alpha=region_by_alpha):
             return [SubmitOutcome(alpha_id=str(a), errors=["pure PPA >=10: blocked"]) for a in alpha_ids]
         alpha_ids = order_ppa_submissions(alpha_ids, _classes)
 

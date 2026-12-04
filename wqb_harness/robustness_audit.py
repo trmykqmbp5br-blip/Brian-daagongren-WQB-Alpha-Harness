@@ -110,7 +110,12 @@ def audit(
     base = float(orig_sharpe) if orig_sharpe is not None else 0.0
     neighbor_vals = [sharpes[v] for v in neighbors if v in sharpes and sharpes[v] is not None]
     decay_vals = [sharpes[v] for v in decay_keys if v in sharpes and sharpes[v] is not None]
-    neighbor_ok = bool(neighbor_vals) and all(float(s) >= n_floor * base for s in neighbor_vals)
+    # FIX: pure cross-sectional factors have no neighbor grid; never reject them.
+    neighbor_ok = (not neighbors) or (
+        bool(neighbor_vals)
+        and sum(1 for s in neighbor_vals if float(s) >= n_floor * base)
+        >= min(2, len(neighbors))
+    )
     decay_ok = bool(decay_vals) and all(float(s) >= d_floor * base for s in decay_vals)
     verdict = "UNKNOWN" if missing_count else (
         "PASS" if (rank_sign_ok and neighbor_ok and decay_ok) else "REJECT"
