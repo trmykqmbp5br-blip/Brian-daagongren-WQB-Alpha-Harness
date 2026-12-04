@@ -151,11 +151,15 @@ def run_sim(
     atomic_write_text(raw_path, json.dumps(payload, ensure_ascii=False, indent=2))
 
     # Post-sim: persist fingerprints so later stages never re-burn quota.
-    for item in report.items:
-        record_fingerprint(
-            item.md5, item.repaired_expression or item.expression,
-            fingerprint_db=fingerprint_db,
-        )
+    # FIX: only a REAL simulation may pollute the global fingerprint store.
+    # DryRun is a free offline rehearsal - persisting it would make the very next
+    # `sim --live` on the same draft fail as "duplicate MD5/skeleton".
+    if live:
+        for item in report.items:
+            record_fingerprint(
+                item.md5, item.repaired_expression or item.expression,
+                fingerprint_db=fingerprint_db, settings=settings,
+            )
 
     return {
         "ok": True,

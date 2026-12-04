@@ -125,12 +125,19 @@ def test_skeleton_layer_persists_and_blocks_window_tweak(tmp_path):
     from wqb_harness.ast_sandbox import precheck_batch, record_fingerprint, skeleton_hash
     fp = _fp(tmp_path, "skel")
     expr = "ts_rank(close, 20)"
-    record_fingerprint("md5-fake", expr, fingerprint_db=fp)
-    assert skeleton_hash(expr) == skeleton_hash("ts_rank(close, 21)")
+    # Skeleton scope: the same shape in another region must NOT collide.
+    from wqb_harness.core.models import SimSettings
+    usa = SimSettings(region="USA", universe="TOP3000", delay=1,
+                      neutralization="INDUSTRY", decay=0, truncation=0.08, max_trade="OFF")
+    deu = usa.model_copy(update={"region": "DEU"})
+    assert skeleton_hash(expr, usa) != skeleton_hash(expr, deu)
+    # Persist with the same scope precheck will compute.
+    record_fingerprint("md5-fake", expr, fingerprint_db=fp, settings=usa)
     report = precheck_batch(
         {"expressions": ["ts_rank(close, 21)"]},
         channel="PPA", cfg={}, fingerprint_db=fp, mode="explore",
     )
+    # Previously-simulated (unscoped) skeletons still block in explore mode.
     assert any("skeleton" in e.lower() for e in report.items[0].errors)
 
 

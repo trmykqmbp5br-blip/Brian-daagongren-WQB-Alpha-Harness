@@ -32,9 +32,21 @@ CLASS_REGULAR = "REGULAR:REGULAR"
 
 
 def classify_alpha(item: dict) -> str:
-    """Classify a platform alpha by exact classifications[].id (never tag text)."""
+    """Classify a platform alpha by exact classifications[].id (never tag text).
+
+    FIX: local `os_alphas_pnl.alpha_type` rows carry no classifications array;
+    map that column so the DB-backed path yields real ATOM/PPA counts.
+    """
     ids = {str((c or {}).get("id", "")) for c in (item.get("classifications") or [])
            if isinstance(c, dict)}
+    if not ids:
+        atype = str(item.get("alpha_type") or "").upper()
+        if atype in {"POWER_POOL", "POWER_POOL_ELIGIBLE", "PPA"}:
+            return "PPA"
+        if atype in {"ATOM", "SINGLE_DATA_SET"}:
+            return "ATOM"
+        if atype:
+            return "REGULAR"
     if CLASS_PPA in ids and CLASS_ATOM in ids:
         return "ATOM_PPA"
     if CLASS_PPA in ids:
@@ -60,9 +72,13 @@ def os_gap_snapshot(alphas: list[dict], *, cfg: dict | None = None) -> dict:
     n = len(alphas)
     s_a = (counts["ATOM_PPA"] + counts["ATOM"]) / float(n)
     # FIX(ced11a4-audit): pyramid bucket = (region, delay, category); S_P = P/P_max.
+    def _fld(a: dict, key: str):
+        # FIX: platform OS JSON nests region/delay under `settings`.
+        return a.get(key) if a.get(key) is not None else (a.get("settings") or {}).get(key)
+
     buckets = Counter(
-        (str(a.get("region") or "UNK").upper(),
-         str(a.get("delay") if a.get("delay") is not None else 1),
+        (str(_fld(a, "region") or "UNK").upper(),
+         str(_fld(a, "delay") if _fld(a, "delay") is not None else 1),
          str(a.get("pyramid_category") or a.get("category") or a.get("dataset_id") or "general"))
         for a in alphas
     )
@@ -75,7 +91,7 @@ def os_gap_snapshot(alphas: list[dict], *, cfg: dict | None = None) -> dict:
     pure_ppa: dict[str, int] = {}
     for a in alphas:
         if classify_alpha(a) == "PPA":
-            reg = str(a.get("region") or "UNK").upper()
+            reg = str(_fld(a, "region") or "UNK").upper()
             pure_ppa[reg] = pure_ppa.get(reg, 0) + 1
     threshold = float(esc.get("atom_recovery_s_a_max", 0.50))
     return {"N": n, "S_A": round(s_a, 4), "S_P": round(s_p, 4), "S_H": round(s_h, 4),
@@ -183,6 +199,22 @@ def plan_slots(
         "regular": max(0, regular_cap - used_regular),
         "super": max(0, super_cap - used_super),
     }
+    # FIX: wire the OS portfolio snapshot so ATOM_RECOVERY_PRIORITY is reachable.
+    os_gap: dict[str, Any] = {}
+    os_rows: list[dict[str, Any]] = []
+    try:
+        with storage._connect() as conn:
+            cur = conn.execute(
+                "SELECT alpha_id, region, alpha_type FROM os_alphas_pnl"
+                + (" WHERE region = ?" if region else ""),
+                ((str(region).upper(),) if region else ()),
+            )
+            os_rows = [dict(r) for r in cur.fetchall()]
+    except Exception:
+        os_rows = []
+    if os_rows:
+        os_gap = os_gap_snapshot(list(os_rows), cfg=cfg)
+        gaps["atom_recovery_priority"] = bool(os_gap.get("atom_recovery_priority"))
     return {
         "ok": True,
         "stopped": False,
@@ -193,6 +225,7 @@ def plan_slots(
         "caps": {"regular": regular_cap, "super": super_cap},
         "used": {"regular": used_regular, "super": used_super},
         "gaps": gaps,
+        "os_gap": os_gap,
         "goal": build_goal(gaps, region=region),
         "launched": False,
     }

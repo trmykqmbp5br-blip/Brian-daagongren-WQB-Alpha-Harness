@@ -175,16 +175,30 @@ def _ppa_limits(cfg) -> tuple[int, int]:
     return (int(eg.get("ppa_max_distinct_ops", 8)), int(eg.get("ppa_max_fields", 3)))
 
 
-def skeleton_hash(expression: str) -> str:
-    """De-parameterized skeleton hash: numeric windows -> <W> placeholder."""
+def skeleton_hash(expression: str, settings: Any | None = None) -> str:
+    """De-parameterized skeleton hash, scoped by region/delay/universe.
+
+    FIX: a skeleton already explored in USA/D1 must not block DEU/D1 or ASI/D1.
+    The scope tuple is part of the digest so each market keeps its own history.
+    """
     import hashlib
-    return hashlib.sha256(expression_structural_skeleton(expression).encode("utf-8")).hexdigest()
+    payload = expression_structural_skeleton(expression)
+    if settings is not None:
+        scope = "|".join(str(getattr(settings, k, "") or "") for k in
+                         ("region", "delay", "universe"))
+        payload = f"{scope}::{payload}"
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
 def record_fingerprint(
-    md5: str, expression: str, *, fingerprint_db: str | Path | None = None
+    md5: str, expression: str, *, fingerprint_db: str | Path | None = None,
+    settings: Any | None = None,
 ) -> None:
-    """Persist BOTH fingerprint layers after a simulation is submitted."""
+    """Persist BOTH fingerprint layers after a REAL simulation is submitted.
+
+    ``settings`` scopes the skeleton hash by region/delay/universe exactly like
+    ``precheck_batch`` does, so a USA skeleton never blocks a DEU exploration.
+    """
     db_path = Path(fingerprint_db or DEFAULT_FINGERPRINT_DB)
     conn = _init_fingerprint_store(db_path)
     try:
@@ -193,7 +207,7 @@ def record_fingerprint(
             (md5, expression),
         )
         try:
-            sk = skeleton_hash(expression)
+            sk = skeleton_hash(expression, settings)
             conn.execute(
                 "INSERT OR IGNORE INTO skeletons(skeleton_hash, expression, exact_md5) "
                 "VALUES (?, ?, ?)", (sk, expression, md5),
@@ -307,7 +321,11 @@ def precheck_batch(
     conn = _init_fingerprint_store(db_path)
     settings = _fingerprint_settings(cfg, draft)
     seen: set[str] = {row[0] for row in conn.execute("SELECT md5 FROM fingerprints")}
-    seen_skeletons: set[str] = {row[0] for row in conn.execute("SELECT skeleton_hash FROM skeletons")}
+    # Skeleton HISTORY (prior batches) is immutable during this run; in-batch
+    # duplicates are arbitrated by _same_skeleton_window_flood, not 1-strike kills.
+    history_skeletons: set[str] = {
+        row[0] for row in conn.execute("SELECT skeleton_hash FROM skeletons")
+    }
     # Dual-read candidate MD5s against the historical wqb_state.db (if provided).
     history_hits: set[str] = set()
     if history_storage is not None:
@@ -356,18 +374,23 @@ def precheck_batch(
                 errors.append("Duplicate MD5 fingerprint (already simulated or earlier in batch)")
             seen.add(md5)
             try:
-                sk = skeleton_hash(repaired)
-                if str(mode) == "explore" and sk in seen_skeletons:
-                    errors.append("Duplicate de-parameterized skeleton (window-only finetune)")
-                if str(mode) == "explore":
-                    seen_skeletons.add(sk)
+                sk = skeleton_hash(repaired, settings)
+                # FIX: only a skeleton simulated in a PREVIOUS batch blocks here.
+                # Intra-batch duplicates are arbitrated by _same_skeleton_window_flood
+                # (<= max_same per field+skeleton), so the documented "<=2 window
+                # variants per batch" allowance is no longer welded to a 1-strike kill.
+                if str(mode) == "explore" and sk in history_skeletons:
+                    errors.append("Skeleton already simulated in an earlier batch (same region/delay/universe)")
             except Exception:
                 sk = ""
 
-            for prev in expressions[:idx]:
-                if prev != expr and is_pure_parameter_finetune(prev, expr):
-                    errors.append("Pure parameter finetune of an earlier batch item")
-                    break
+            # FIX: in explore mode the window-flood guard (<=2 per skeleton) owns
+            # intra-batch arbitration; a hard 1-strike kill here contradicted it.
+            if str(mode) != "explore":
+                for prev in expressions[:idx]:
+                    if prev != expr and is_pure_parameter_finetune(prev, expr):
+                        errors.append("Pure parameter finetune of an earlier batch item")
+                        break
 
             ok = not errors
             items.append(PrecheckItem(

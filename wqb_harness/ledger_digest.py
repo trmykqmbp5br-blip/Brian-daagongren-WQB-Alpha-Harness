@@ -86,11 +86,24 @@ def save_current(campaign_dir: str | Path, *, extra: dict[str, Any] | None = Non
     """Write CURRENT.json (<=20KB) with a SHA256 of its canonical body."""
     camp = Path(campaign_dir)
     summary = refresh_index(campaign_dir)
+    # FIX: never wipe escape counters written earlier in the same close-out
+    # (wqb state update-counters writes atom_2y_stuck_batches / cooldown_rotation
+    # into CURRENT.json["extra"]; a later `digest --save-current` used to zero it).
+    prev_extra: dict[str, Any] = {}
+    prev_path = camp / "CURRENT.json"
+    if prev_path.is_file():
+        try:
+            prev_doc = json.loads(prev_path.read_text(encoding="utf-8-sig"))
+            if isinstance(prev_doc.get("extra"), dict):
+                prev_extra = prev_doc["extra"]
+        except (OSError, ValueError):
+            prev_extra = {}
+    merged_extra = {**prev_extra, **(extra or {})}
     doc = {
         "campaign": camp.name,
         "alpha_index": summary,
         "do_not_reload": ["batches/", "pnl_store/"],
-        "extra": extra or {},
+        "extra": merged_extra,
     }
     body = json.dumps(doc, ensure_ascii=False, sort_keys=True, indent=2)
     if len(body.encode("utf-8")) > CURRENT_LIMIT_BYTES:

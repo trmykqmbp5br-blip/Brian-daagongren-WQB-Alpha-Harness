@@ -209,6 +209,46 @@ class HarnessAppContext:
     def kb(self) -> KBStore:
         return KBStore(kb_dir=self.kb_dir, config=self.cfg)
 
+    def invalidate_sibling_selfcorr(
+        self, *, camp: Any, alpha_id: str, region: str,
+    ) -> list[str]:
+        """FIX: drop stale selfcorr sidecars for other pending candidates.
+
+        A freshly submitted OS changes the correlation baseline, so any
+        audits/selfcorr_<other>.json computed before that submit is no longer
+        valid evidence. The next gate run recomputes and rewrites the sidecar.
+        Returns the alpha_ids whose sidecar was invalidated.
+        """
+        import json as _json
+        from pathlib import Path as _Path
+        audits = _Path(camp) / "audits"
+        if not audits.is_dir():
+            return []
+        done: list[str] = []
+        for side in sorted(audits.glob("selfcorr_*.json")):
+            other = side.stem[len("selfcorr_"):]
+            if other == str(alpha_id):
+                continue
+            try:
+                side.unlink()
+                done.append(other)
+            except OSError:
+                # Fall back to a marker so a read-only/unlinkable file cannot
+                # keep serving a stale PASS.
+                try:
+                    side.write_text(_json.dumps({
+                        "max_corr": None,
+                        "stale": True,
+                        "invalidated_by": alpha_id,
+                    }), encoding="utf-8")
+                    done.append(other)
+                except OSError:
+                    logger.warning("[review] could not invalidate %s", side)
+        if done:
+            logger.info("[review] invalidated stale selfcorr for %s after %s OS",
+                        ",".join(done), alpha_id)
+        return done
+
     def _available_datasets(self, region: str = "USA", delay: int = 1, universe: str = "TOP3000") -> list[dict[str, str]]:
         """Dataset categories (broad groups) from /data-sets when connected, else local cache/config."""
         rows: list[dict[str, Any]] = []
@@ -853,10 +893,21 @@ def make_handler(ctx: HarnessAppContext) -> type[BaseHTTPRequestHandler]:
                                         + "; ".join(outcomes[0].errors if outcomes else ["no outcome"]),
                                     )
                                 adapter.mark_alpha_blue(aid, desc, i_authorize_color_write=True)
+                                sync_ok = False
                                 try:
                                     adapter.sync_os_alphas(region, storage)
-                                except Exception:
-                                    pass
+                                    sync_ok = True
+                                except Exception as exc:
+                                    # Never swallow silently: stale local_corr is a real risk.
+                                    logger.warning("[review] OS sync failed for %s: %s", aid, exc)
+                                # FIX: after a new OS lands, every other pending candidate
+                                # keeps a stale selfcorr sidecar. Invalidate them so the
+                                # next approval (or the same multi-select batch) cannot
+                                # re-use a pre-submission green light.
+                                if sync_ok:
+                                    ctx.invalidate_sibling_selfcorr(
+                                        camp=cand, alpha_id=aid, region=region,
+                                    )
                             storage.update_alpha_audit_result(alpha_id=aid, status=decision)
                             storage.record_review_decision(aid, decision, reason or None)
                             if decision == "REJECTED_BY_USER" and reason:
