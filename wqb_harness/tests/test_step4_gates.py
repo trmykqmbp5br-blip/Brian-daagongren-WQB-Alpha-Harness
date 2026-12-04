@@ -8,6 +8,7 @@ from wqb_harness.robustness_audit import (
     build_decay_batch,
     build_neighbor_grid,
     build_triple_batch,
+    decay_variant_key,
 )
 
 S = SimSettings(region="USA")
@@ -93,3 +94,34 @@ def test_audit_persists_evidence(tmp_path):
     assert result["missing_count"] > 0
     payload = json.loads((camp / "audits" / "robust_A1.json").read_text(encoding="utf-8"))
     assert payload["evidence_rows"] and payload["missing_count"] == result["missing_count"]
+
+
+def test_decay_batch_keys_are_unique(tmp_path):
+    """Regression: the 4 decay cliff points get distinct Sharpe/evidence keys."""
+    expr = "rank(close)"
+    batch = build_decay_batch(expr)
+    keys = [d["key"] for d in batch]
+    assert len(set(keys)) == 4
+    for d in (0, 3, 9, 20):
+        assert decay_variant_key(expr, d) in keys
+    # Audit records each decay point independently in evidence_rows.
+    camp = tmp_path / "camp"
+    camp.mkdir()
+    result = audit("A2", expr, campaign_dir=camp, orig_sharpe=1.5)
+    decay_rows = [
+        r for r in json.loads((camp / "audits" / "robust_A2.json").read_text(encoding="utf-8"))["evidence_rows"]
+        if "[decay=" in r["variant"]
+    ]
+    assert len(decay_rows) == 4
+    assert len({r["variant"] for r in decay_rows}) == 4
+
+
+def test_missing_data_never_passes():
+    """Regression: screen/end_gate return UNKNOWN (not PASS) when evidence is missing."""
+    # screen: missing pnl+checks, no rejection -> UNKNOWN
+    incomplete = SimResult(alpha_id="M", expression="rank(close)", settings=S)
+    sres = screen([incomplete])
+    assert sres["verdict"] == "UNKNOWN" and sres["missing_count"] >= 1
+    # end_gate: missing yearly_stats -> UNKNOWN
+    eres = end_gate(incomplete)
+    assert eres["verdict"] == "UNKNOWN" and eres["missing_count"] >= 1

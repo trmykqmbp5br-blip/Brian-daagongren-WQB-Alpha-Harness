@@ -55,8 +55,10 @@ def screen(
             rejected.append({"alpha_id": sim.alpha_id, "reasons": [flat_reason, dead_reason] + failed_names})
         else:
             kept.append(str(sim.alpha_id))
+    # Fail closed: rejections dominate; otherwise any missing data -> UNKNOWN.
+    verdict = "REJECT" if rejected else ("UNKNOWN" if missing else "PASS")
     return {
-        "verdict": "PASS" if not rejected else "REJECT",
+        "verdict": verdict,
         "kept": kept,
         "rejected": rejected,
         "evidence_rows": evidence,
@@ -106,8 +108,8 @@ def end_gate(
     missing = 0
     if sim.yearly_stats is None:
         missing += 1
-    # Recent 2Y decay -> high risk -> close before PC.
-    verdict = "CLOSE" if diag.get("recent_2y_decay") else "PASS"
+    # Fail closed: CLOSE dominates; missing yearly stats -> UNKNOWN, never PASS.
+    verdict = "CLOSE" if diag.get("recent_2y_decay") else ("UNKNOWN" if missing else "PASS")
     return {
         "verdict": verdict,
         "recent_2y_decay": bool(diag.get("recent_2y_decay")),

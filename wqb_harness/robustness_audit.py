@@ -40,9 +40,21 @@ def build_neighbor_grid(expr: str, *, per_window: int = 1) -> list[str]:
     return sorted(set(variants))
 
 
+def decay_variant_key(expr: str, decay: int) -> str:
+    """Unique Sharpe key for one decay cliff point (avoids expression-key collision)."""
+    return f"{expr.strip()} [decay={decay}]"
+
+
 def build_decay_batch(expr: str, *, grid: tuple[int, ...] = DECAY_GRID) -> list[dict[str, Any]]:
-    """Decay settings sweep (the cliff test); expression unchanged."""
-    return [{"expression": expr, "settings": {"decay": d}} for d in grid]
+    """Decay settings sweep (the cliff test); each point gets a unique key."""
+    return [
+        {
+            "key": decay_variant_key(expr, d),
+            "expression": expr,
+            "settings": {"decay": d},
+        }
+        for d in grid
+    ]
 
 
 def build_triple_batch(expr: str) -> list[str]:
@@ -71,7 +83,8 @@ def audit(
     neighbors = build_neighbor_grid(expr)
     decay_batch = build_decay_batch(expr)
     triple = build_triple_batch(expr)
-    all_variants = neighbors + [item["expression"] for item in decay_batch] + triple
+    decay_keys = [item["key"] for item in decay_batch]
+    all_variants = neighbors + decay_keys + triple
 
     sharpes = dict(variant_sharpes or {})
     missing_count = sum(1 for v in all_variants if v not in sharpes)
@@ -115,6 +128,6 @@ def audit(
 
 
 __all__ = [
-    "build_neighbor_grid", "build_decay_batch", "build_triple_batch", "audit",
-    "DECAY_GRID",
+    "build_neighbor_grid", "build_decay_batch", "decay_variant_key",
+    "build_triple_batch", "audit", "DECAY_GRID",
 ]
