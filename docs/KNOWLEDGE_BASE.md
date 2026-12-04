@@ -17,9 +17,13 @@ KB 可以完全脱离挖矿流程单独运行；挖矿流程停了，KB 照常�
 
 唯一接入点（工作流只在这里调用）:
 
-- kb_store.retrieve_for_symptom()
-  - pipelines/symptom_optimizer.py   —— 症状手术取处方
-  - pipelines/auto_evolve_payout.py  —— 自动演进取处方
+- kb_store.retrieve_for_symptom()            （进程内调用）
+  - pipelines/symptom_optimizer.py           —— 症状手术取处方
+  - pipelines/auto_evolve_payout.py          —— 自动演进取处方
+- Agent 直接读取（CLI 控制平面）
+  - wqb kb search "<query>" --top 7 --explore 3   —— wqb-research 检索摘要表
+  - wqb kb get <item_id> --lines 1:80             —— 定点读正文
+  - wqb kb get canonical/<file>.md --lines 1:80   —— 读 Layer 1 定版知识
 
 ## 二、数据分层
 
@@ -38,7 +42,7 @@ KB 可以完全脱离挖矿流程单独运行；挖矿流程停了，KB 照常�
 先安装外部工具，再执行同步：
 
 - uv pip install git+https://github.com/untuitivist/wqb_cli.git
-- uv run wqb kb sync          # 不带 --source-dir 即走此通道
+- uv run wqb kb sync-weekly --force   # 走网络通道：拉取 → 导入 → 清洗
 
 - 依赖外部 wqb_cli（非本项目），从 baseline 起就是既有依赖。
 - 安装：uv pip install git+https://github.com/untuitivist/wqb_cli.git（当前 0.6.3）。

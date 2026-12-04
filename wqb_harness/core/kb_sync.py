@@ -189,7 +189,7 @@ class KBSyncManager:
         except TypeError:
             # A test-supplied runner may not accept timeout=.
             proc_sync = self._runner(
-                [cli_path, "sqlitecom", "sync", "--sqlite", str(self.external_sqlite_path)],
+                _base + ["sqlitecom", "sync", "--sqlite", str(self.external_sqlite_path)],
                 capture_output=True, text=True, encoding="utf-8", check=False,
             )
         except Exception as exc:
@@ -206,7 +206,7 @@ class KBSyncManager:
             )
         except TypeError:
             proc_hc = self._runner(
-                [cli_path, "help-center", "articles"], capture_output=True, text=True,
+                _base + ["help-center", "articles"], capture_output=True, text=True,
                 encoding="utf-8", check=False,
             )
         except Exception as exc:

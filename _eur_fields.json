@@ -1,0 +1,857 @@
+{
+ "analyst69": [
+  [
+   "anl69_ltg_dif_best_cur_fiscal_year_period",
+   1.0,
+   1,
+   "Current Fiscal Year Period Date"
+  ],
+  [
+   "anl69_ltg_dif_expected_report_time",
+   1.0,
+   1,
+   "Expected Earnings Report Time"
+  ],
+  [
+   "anl69_roe_best_crncy_iso",
+   1.0,
+   1,
+   "Currency (ISO)"
+  ],
+  [
+   "anl69_roe_best_eeps_nxt_yr",
+   1.0,
+   1,
+   "Est Earnings per share Next Year"
+  ],
+  [
+   "anl69_sales_best_cur_fiscal_qtr_period",
+   0.97,
+   1,
+   "Current Fiscal Quarter Period D"
+  ],
+  [
+   "anl69_roe_best_cur_fiscal_semi_year_period",
+   0.907,
+   1,
+   "Current Fiscal Semi-Year Period"
+  ],
+  [
+   "anl69_sales_best_cur_fiscal_semi_year_period",
+   0.907,
+   1,
+   "Current Fiscal Semi-Year Period"
+  ],
+  [
+   "anl69_ltg_dif_best_crncy_iso",
+   1.0,
+   2,
+   "Currency (ISO)"
+  ],
+  [
+   "anl69_pe_all_delay_1_best_eeps_cur_yr",
+   1.0,
+   2,
+   "Est Earnings per share Curr Year"
+  ],
+  [
+   "anl69_pe_all_delay_1_best_eeps_nxt_yr",
+   1.0,
+   2,
+   "Est Earnings per share Next Year"
+  ],
+  [
+   "anl69_roe_expected_report_dt",
+   1.0,
+   2,
+   "Expected Earnings Report Date"
+  ],
+  [
+   "anl69_roe_best_cur_fiscal_qtr_period",
+   0.97,
+   2,
+   "Current Fiscal Quarter Period Date"
+  ],
+  [
+   "anl69_pe_all_delay_1_expected_report_time",
+   1.0,
+   3,
+   "Expected Earnings Report Time"
+  ],
+  [
+   "anl69_ltg_dif_best_eeps_cur_yr",
+   1.0,
+   4,
+   "Est Earnings per share Curr Year"
+  ],
+  [
+   "anl69_pe_all_delay_1_best_cur_fiscal_qtr_period",
+   0.97,
+   8,
+   "Current Fiscal Quarter Period D"
+  ],
+  [
+   "anl69_ltg_dif_expected_report_dt",
+   1.0,
+   16,
+   "Expected Earnings Report Date"
+  ],
+  [
+   "anl69_roe_best_eeps_cur_yr",
+   1.0,
+   16,
+   "Est Earnings per share Curr Year"
+  ],
+  [
+   "anl69_ltg_dif_best_eeps_nxt_yr",
+   1.0,
+   0,
+   "Est Earnings per share Next Year"
+  ],
+  [
+   "anl69_pe_all_delay_1_best_crncy_iso",
+   1.0,
+   0,
+   "Currency (ISO)"
+  ],
+  [
+   "anl69_pe_all_delay_1_best_cur_fiscal_year_period",
+   1.0,
+   0,
+   "Current Fiscal Year Period Date"
+  ],
+  [
+   "anl69_pe_all_delay_1_expected_report_dt",
+   1.0,
+   0,
+   "Expected Earnings Report Date"
+  ],
+  [
+   "anl69_roe_best_cur_fiscal_year_period",
+   1.0,
+   0,
+   "Current Fiscal Year Period Date"
+  ],
+  [
+   "anl69_roe_expected_report_time",
+   1.0,
+   0,
+   "Expected Earnings Report Time"
+  ],
+  [
+   "anl69_sales_best_crncy_iso",
+   1.0,
+   0,
+   "Currency (ISO)"
+  ],
+  [
+   "anl69_sales_best_cur_fiscal_year_period",
+   1.0,
+   0,
+   "Current Fiscal Year Period Date"
+  ],
+  [
+   "anl69_sales_best_eeps_cur_yr",
+   1.0,
+   0,
+   "Est Earnings per share Curr Year"
+  ],
+  [
+   "anl69_sales_best_eeps_nxt_yr",
+   1.0,
+   0,
+   "Est Earnings per share Next Year"
+  ],
+  [
+   "anl69_sales_expected_report_dt",
+   1.0,
+   0,
+   "Expected Earnings Report Date"
+  ],
+  [
+   "anl69_sales_expected_report_time",
+   1.0,
+   0,
+   "Expected Earnings Report Time"
+  ],
+  [
+   "anl69_ltg_dif_best_cur_fiscal_qtr_period",
+   0.97,
+   0,
+   "Current Fiscal Quarter Period Date"
+  ],
+  [
+   "anl69_ltg_dif_best_cur_fiscal_semi_year_period",
+   0.907,
+   0,
+   "Current Fiscal Semi-Year Period"
+  ],
+  [
+   "anl69_pe_all_delay_1_best_cur_fiscal_semi_year_period",
+   0.907,
+   0,
+   "Current Fiscal Semi-Year Period"
+  ]
+ ],
+ "fundamental17": [
+  [
+   "fnd17_2v320_usdtorepexrate",
+   0.808,
+   1,
+   "Reporting Currency to USD exchange rate"
+  ],
+  [
+   "fnd17_1_reptoprcexrate",
+   0.751,
+   1,
+   "Reporting Currency to base/pricing currency exchan"
+  ],
+  [
+   "fnd17_1_usdtorepexrate",
+   0.751,
+   1,
+   "Exchange rate from reporting currency to USD"
+  ],
+  [
+   "fnd17_20_reptoprcexrate",
+   0.751,
+   1,
+   "Exchange rate from reporting currency to base curr"
+  ],
+  [
+   "fnd17_5_usdtorepexrate",
+   0.751,
+   1,
+   "Reporting currency to USD exchange rate"
+  ],
+  [
+   "fnd17_7_reptoprcexrate",
+   0.751,
+   1,
+   "Exchange rate from the company’s reporting currenc"
+  ],
+  [
+   "fnd17_7_usdtorepexrate",
+   0.751,
+   1,
+   "Exchange rate from the reporting currency to USD"
+  ],
+  [
+   "fnd17_8_reptoprcexrate",
+   0.751,
+   1,
+   "Reporting Currency to base currency exchange rate"
+  ],
+  [
+   "fnd17_8_usdtorepexrate",
+   0.751,
+   1,
+   "Reporting currency to USD exchange rate"
+  ],
+  [
+   "fnd17_dvolshsout",
+   0.751,
+   1,
+   "Daily trading volume as a percentage of shares out"
+  ],
+  [
+   "fnd17_float",
+   0.751,
+   1,
+   "Public float (shares available for trading)"
+  ],
+  [
+   "fnd17_nprice",
+   0.751,
+   1,
+   "Closing price or last bid"
+  ],
+  [
+   "fnd17_pr1dayprc",
+   0.751,
+   1,
+   "Percent change in the stock price for the most rec"
+  ],
+  [
+   "fnd17_pr5dayprc",
+   0.751,
+   1,
+   "Percent change in the stock price over the last 5 "
+  ],
+  [
+   "fnd17_chpctpricemtd",
+   0.751,
+   1,
+   "Month-to-date price percent change"
+  ],
+  [
+   "fnd17_netdebt_a",
+   0.751,
+   1,
+   "Net debt (total debt minus cash and equivalents) f"
+  ],
+  [
+   "annual_total_assets_value",
+   0.751,
+   1,
+   "Total assets for the most recent fiscal year"
+  ],
+  [
+   "fnd17_ata",
+   0.751,
+   1,
+   "Total assets - most recent fiscal year"
+  ],
+  [
+   "fnd17_hsca",
+   0.75,
+   1,
+   "Cash and cash equivalents at fiscal year-end"
+  ],
+  [
+   "fnd17_10_reptoprcexrate",
+   0.751,
+   2,
+   "Reporting Currency to base currency exchange rate"
+  ],
+  [
+   "fnd17_mktcap",
+   0.751,
+   2,
+   "Market capitalization"
+  ],
+  [
+   "fnd17_annperiods",
+   0.751,
+   2,
+   "Number of historical periods - Annual"
+  ],
+  [
+   "fnd17_shsoutabs",
+   0.751,
+   2,
+   "Shares outstanding on the balance sheet, most rece"
+  ],
+  [
+   "fnd17_2v320_reptoprcexrate",
+   0.808,
+   0,
+   "Reporting Currency to base currency exchange rate"
+  ],
+  [
+   "current_enterprise_value",
+   0.751,
+   0,
+   "Current enterprise value (market capitalization pl"
+  ],
+  [
+   "daily_volume_to_shares_outstanding",
+   0.751,
+   0,
+   "Daily trading volume as a percentage of shares out"
+  ],
+  [
+   "fnd17_10_usdtorepexrate",
+   0.751,
+   0,
+   "Reporting Currency to USD exchange rate"
+  ],
+  [
+   "fnd17_20_usdtorepexrate",
+   0.751,
+   0,
+   "Reporting currency to USD exchange rate"
+  ],
+  [
+   "fnd17_2_reptoprcexrate",
+   0.751,
+   0,
+   "Reporting Currency to base currency exchange rate"
+  ],
+  [
+   "fnd17_2_usdtorepexrate",
+   0.751,
+   0,
+   "Reporting Currency to USD exchange rate"
+  ],
+  [
+   "fnd17_3_reptoprcexrate",
+   0.751,
+   0,
+   "Exchange rate from the company’s reporting currenc"
+  ],
+  [
+   "fnd17_3_usdtorepexrate",
+   0.751,
+   0,
+   "Exchange rate from USD to reporting currency"
+  ],
+  [
+   "fnd17_4_reptoprcexrate",
+   0.751,
+   0,
+   "Exchange rate from reporting currency to base curr"
+  ],
+  [
+   "fnd17_4_usdtorepexrate",
+   0.751,
+   0,
+   "Reporting currency to USD exchange rate"
+  ],
+  [
+   "fnd17_5_reptoprcexrate",
+   0.751,
+   0,
+   "Reporting Currency to base currency exchange rate"
+  ],
+  [
+   "fnd17_6_reptoprcexrate",
+   0.751,
+   0,
+   "Exchange rate from reporting currency to base/pric"
+  ],
+  [
+   "fnd17_6_usdtorepexrate",
+   0.751,
+   0,
+   "Exchange rate from reporting currency to USD"
+  ],
+  [
+   "fnd17_9_reptoprcexrate",
+   0.751,
+   0,
+   "Reporting Currency to base currency exchange rate"
+  ],
+  [
+   "fnd17_9_usdtorepexrate",
+   0.751,
+   0,
+   "Reporting Currency to USD exchange rate"
+  ],
+  [
+   "fnd17_ev_cur",
+   0.751,
+   0,
+   "Current Enterprise Value (market capitalization pl"
+  ],
+  [
+   "fnd17_shsout",
+   0.751,
+   0,
+   "Shares outstanding, current"
+  ],
+  [
+   "fnd17_vol10davg",
+   0.751,
+   0,
+   "Volume - avg. trading volume for the last ten days"
+  ],
+  [
+   "fnd17_vol1dprc",
+   0.751,
+   0,
+   "Volume - 1 Day % Change"
+  ],
+  [
+   "market_capitalization_value_5",
+   0.751,
+   0,
+   "Current market capitalization"
+  ],
+  [
+   "pricing_currency_code_4",
+   0.751,
+   0,
+   "Base currency"
+  ],
+  [
+   "pricing_currency_code_emi1",
+   0.751,
+   0,
+   "Code for the security’s price currency (base curre"
+  ],
+  [
+   "pricing_currency_code_ras1",
+   0.751,
+   0,
+   "Base currency"
+  ],
+  [
+   "pricing_currency_code_ras10",
+   0.751,
+   0,
+   "base currency"
+  ],
+  [
+   "pricing_currency_code_ras2",
+   0.751,
+   0,
+   "Base currency"
+  ],
+  [
+   "pricing_currency_code_ras20",
+   0.751,
+   0,
+   "Base currency"
+  ],
+  [
+   "pricing_currency_code_ras3",
+   0.751,
+   0,
+   "Base currency used for pricing in this dataset"
+  ],
+  [
+   "pricing_currency_code_ras4",
+   0.751,
+   0,
+   "Base currency used for price or market values"
+  ],
+  [
+   "pricing_currency_code_ras5",
+   0.751,
+   0,
+   "Base currency"
+  ],
+  [
+   "pricing_currency_code_ras6",
+   0.751,
+   0,
+   "base currency"
+  ],
+  [
+   "pricing_currency_code_ras8",
+   0.751,
+   0,
+   "base currency"
+  ],
+  [
+   "pricing_currency_code_ras9",
+   0.751,
+   0,
+   "Base (price) currency"
+  ],
+  [
+   "pricing_currency_code_rasv2ff",
+   0.751,
+   0,
+   "Base/pricing currency code"
+  ],
+  [
+   "public_float_shares",
+   0.751,
+   0,
+   "Free float shares, in millions"
+  ],
+  [
+   "rep_to_pricing_fx_rate_emi1",
+   0.751,
+   0,
+   "Exchange rate from reporting currency to base/pric"
+  ],
+  [
+   "reporting_currency_code_11",
+   0.751,
+   0,
+   "Reporting currency"
+  ],
+  [
+   "reporting_currency_code_ras1",
+   0.751,
+   0,
+   "Company’s reporting currency code"
+  ],
+  [
+   "reporting_currency_code_ras10",
+   0.751,
+   0,
+   "Reporting currency"
+  ],
+  [
+   "reporting_currency_code_ras2",
+   0.751,
+   0,
+   "Reporting currency"
+  ],
+  [
+   "reporting_currency_code_ras20",
+   0.751,
+   0,
+   "Reporting currency of the company's financial stat"
+  ],
+  [
+   "reporting_currency_code_ras3",
+   0.751,
+   0,
+   "Reporting currency code"
+  ],
+  [
+   "reporting_currency_code_ras4",
+   0.751,
+   0,
+   "Company’s financial reporting currency"
+  ],
+  [
+   "reporting_currency_code_ras5",
+   0.751,
+   0,
+   "Reporting currency"
+  ],
+  [
+   "reporting_currency_code_ras6",
+   0.751,
+   0,
+   "Reporting currency of the company"
+  ],
+  [
+   "reporting_currency_code_ras8",
+   0.751,
+   0,
+   "Reporting currency"
+  ],
+  [
+   "reporting_currency_code_ras9",
+   0.751,
+   0,
+   "Reporting currency of the company’s financials"
+  ],
+  [
+   "reporting_currency_code_rasv2ff",
+   0.751,
+   0,
+   "Company’s reporting currency code"
+  ],
+  [
+   "reporting_to_pricing_fx_rate",
+   0.751,
+   0,
+   "Exchange rate converting the company’s reporting c"
+  ],
+  [
+   "reporting_to_pricing_fx_rate_2",
+   0.751,
+   0,
+   "Exchange rate from reporting currency to the base "
+  ],
+  [
+   "shares_outstanding_current",
+   0.751,
+   0,
+   "Shares outstanding – current, in millions"
+  ],
+  [
+   "shares_outstanding_emi1",
+   0.751,
+   0,
+   "Current total shares outstanding"
+  ],
+  [
+   "ten_day_avg_volume",
+   0.751,
+   0,
+   "Average trading volume over the last 10 days"
+  ],
+  [
+   "usd_to_reporting_currency_fx",
+   0.751,
+   0,
+   "Exchange rate to convert USD into the company’s re"
+  ],
+  [
+   "usd_to_reporting_fx_rate",
+   0.751,
+   0,
+   "USD to Reporting Currency exchange rate"
+  ],
+  [
+   "usd_to_reporting_fx_rate_emi1",
+   0.751,
+   0,
+   "Exchange rate used to convert USD to reporting cur"
+  ],
+  [
+   "fnd17_chpctpricewtd",
+   0.751,
+   0,
+   "Week-to-date price percent change"
+  ],
+  [
+   "fnd17_gihn",
+   0.751,
+   0,
+   "12-month high price"
+  ],
+  [
+   "fnd17_nlow",
+   0.751,
+   0,
+   "12-month low price"
+  ],
+  [
+   "twelve_month_high_price",
+   0.751,
+   0,
+   "12 month high price"
+  ],
+  [
+   "fnd17_tcpkw40rp",
+   0.751,
+   0,
+   "Four-week price percent change"
+  ],
+  [
+   "annual_common_equity_value",
+   0.751,
+   0,
+   "Common equity (book value) for the most recent fis"
+  ],
+  [
+   "annual_total_liabilities_value",
+   0.751,
+   0,
+   "Total liabilities for the most recent fiscal year"
+  ],
+  [
+   "annual_total_shareholder_equity",
+   0.751,
+   0,
+   "Total shareholders’ equity for the most recent fis"
+  ],
+  [
+   "annual_total_shareholders_equity",
+   0.751,
+   0,
+   "Shareholders' equity - most recent fiscal year"
+  ],
+  [
+   "fnd17_atotce",
+   0.751,
+   0,
+   "Common equity (book value) - most recent fiscal ye"
+  ],
+  [
+   "fnd17_lta",
+   0.751,
+   0,
+   "Total liabilities - most recent fiscal year"
+  ],
+  [
+   "annual_book_value_per_share",
+   0.751,
+   0,
+   "Book value (common equity) per share for the most "
+  ],
+  [
+   "fnd17_atanbvps",
+   0.751,
+   0,
+   "Tangible book value per share for the most recent "
+  ],
+  [
+   "fnd17_spvba",
+   0.751,
+   0,
+   "Book value of common equity per share for the most"
+  ],
+  [
+   "fnd17_atotd2ast",
+   0.751,
+   0,
+   "Total debt to total assets for the most recent fis"
+  ],
+  [
+   "cash_per_share",
+   0.75,
+   0,
+   "Cash per share for the most recent fiscal year"
+  ],
+  [
+   "fnd17_chpctpriceqtd",
+   0.75,
+   0,
+   "Quarter-to-date price percent change"
+  ],
+  [
+   "fnd17_sphsca",
+   0.75,
+   0,
+   "Cash per share - most recent fiscal year"
+  ]
+ ],
+ "model110": [],
+ "pv13": [
+  [
+   "pv13_ustomergraphrank_hub_rank",
+   0.781,
+   2,
+   "the HITS hub score of customers"
+  ],
+  [
+   "pv13_ustomergraphrank_page_rank",
+   0.781,
+   4,
+   "the PageRank of customers"
+  ],
+  [
+   "pv13_ustomergraphrank_auth_rank",
+   0.781,
+   7,
+   "the HITS authority score of customers"
+  ],
+  [
+   "pv13_reveremap",
+   1.0,
+   0,
+   "Mapping data"
+  ],
+  [
+   "pv13_reverebasedatamap_2",
+   0.994,
+   0,
+   "Mapping data"
+  ],
+  [
+   "pv13_revere_country",
+   0.961,
+   0,
+   "Country code"
+  ],
+  [
+   "pv13_revere_key_sector_total",
+   0.939,
+   0,
+   "Number of key focus sectors for the company"
+  ],
+  [
+   "pv13_revere_term_sector_total",
+   0.939,
+   0,
+   "Number of terminal sectors for the company"
+  ],
+  [
+   "pv13_revere_city",
+   0.925,
+   0,
+   "City code"
+  ],
+  [
+   "pv13_revere_zipcode",
+   0.919,
+   0,
+   "Zip code"
+  ],
+  [
+   "pv13_revere_index_value",
+   0.864,
+   0,
+   "Value of specified index for the date"
+  ],
+  [
+   "pv13_revere_index_cap",
+   0.864,
+   0,
+   "Company market capitalization"
+  ]
+ ],
+ "model109": [],
+ "fundamental6": []
+}

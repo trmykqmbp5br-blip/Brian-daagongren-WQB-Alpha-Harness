@@ -18,7 +18,7 @@ description: Cross-region / cross-universe alpha migration (settings + semantic 
 
 ## 核心命令
 ```bash
-uv run wqb migrate --alpha-id <ID> --targets EUR,ASI,USA --dry-run
+uv run wqb migrate --alpha-id <ID> --expr "<expr>" --settings settings.json --targets EUR,ASI,USA --dry-run
 ```
 
 ## 退出条件

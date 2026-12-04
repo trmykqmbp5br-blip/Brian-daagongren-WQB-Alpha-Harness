@@ -23,6 +23,7 @@ SUBCOMMANDS: tuple[tuple[str, str], ...] = (
     ("state", "State governance / constitution guard"),
     ("migrate", "Cross-region / cross-universe alpha migration"),
     ("daemon", "Outer-loop 3+1 slot scheduler"),
+    ("brief", "Zero-friction briefing: constitution / campaign / slots / KB"),
     ("review", "Five-dimension confirmation health card (read-only)"),
 )
 
@@ -140,6 +141,12 @@ def build_parser() -> argparse.ArgumentParser:
                              help="Gap 5: JSON list of OS alpha records for classifications gap sensing")
             sub.add_argument("--resume-after-abnormal", default=None,
                              help="Gap 5: JSON {returncode,timed_out,context_compressed} resume planner")
+            continue
+        if name == "brief":
+            sub = subs.add_parser(name, help=help_text)
+            sub.add_argument("--campaign", default=None)
+            sub.add_argument("--region", default="USA")
+            sub.add_argument("--json", action="store_true")
             continue
         if name == "review":
             sub = subs.add_parser(name, help="Five-dimension confirmation health card")
@@ -555,6 +562,20 @@ def main(argv: list[str] | None = None) -> int:
             print(f"resume-planner resume={rp['resume']} reason={rp['reason']}")
         if plan.get("goal"):
             print(plan["goal"])
+        return 0
+
+    if args.command == "brief":
+        import json as _json
+
+        from wqb_harness.brief import build_brief, render_brief
+
+        _b = build_brief(campaign_dir=getattr(args, "campaign", None),
+                         region=getattr(args, "region", "USA"))
+        if getattr(args, "json", False):
+            print(_json.dumps(_b, ensure_ascii=False))
+        else:
+            for _line in render_brief(_b, region=getattr(args, "region", "USA")):
+                print(_line)
         return 0
 
     if args.command == "review":

@@ -13,4 +13,4 @@
 
 ## 3. 其它
 - 中性化白名单见 `regions.GLB.allowed_neutralizations`。
-- GLB 主题（Theme）与 Pyramid 乘数叠加计算，选赛道前先看 `radar` 输出。
+- GLB 主题（Theme）与 Pyramid 乘数叠加计算；赛道优先级见 routing_and_genius.md。

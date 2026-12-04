@@ -5,7 +5,7 @@
 - 禁止 `+0.001` 之类的常数偏移“救 NaN”。
 - 禁止裸 `VECTOR` 字段，必须先 `vec_*`（`vec_avg` / `vec_sum` / `vec_stddev` …）。
 - `group_backfill` 单表达式 **<= 2**（再多会让单批跑到 20~30 分钟）。
-- 单表达式算子总出现次数 <= 20、不同算子 <= 12。
+- 单表达式算子总出现次数 <= 24、不同算子 <= 16（与 settings.yaml -> expression_gate 一致）。
 
 ## 2. 换手与 Fitness
 - 降换手**优先用 `settings.decay`**（平滑仓位、不稀释当日信息、不占算子），

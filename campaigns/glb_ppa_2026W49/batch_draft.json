@@ -1,0 +1,40 @@
+{
+ "campaign": "glb_ppa_2026W49",
+ "channel": "PPA",
+ "settings": {
+  "region": "GLB",
+  "universe": "TOPDIV3000",
+  "delay": 1,
+  "neutralization": "CROWDING",
+  "decay": 6,
+  "truncation": 0.08,
+  "max_trade": "OFF",
+  "simulation_mode": "QUICK"
+ },
+ "batch": [
+  {
+   "source": "template",
+   "dataset_id": "analyst69",
+   "rule": "T1_slow_diffusion",
+   "expression": "rank(ts_delta(ts_backfill(anl69_roe_best_eeps_cur_yr, 22), 22))"
+  },
+  {
+   "source": "template",
+   "dataset_id": "model38",
+   "rule": "S1_rank_product",
+   "expression": "group_rank(ts_zscore(ts_backfill(mdl38_rel_val_ev_ebitda, 66), 66), country)"
+  },
+  {
+   "source": "original",
+   "dataset_id": "analyst69",
+   "rule": "T2_same_lens_diff",
+   "expression": "quantile(group_zscore(ts_backfill(anl69_sales_best_eeps_nxt_yr, 252) - ts_backfill(anl69_sales_best_eeps_cur_yr, 252), country), driver='cauchy')"
+  },
+  {
+   "source": "template",
+   "dataset_id": "model110",
+   "rule": "S8_slowfast",
+   "expression": "ts_decay_linear(group_neutralize(ts_zscore(ts_backfill(mdl110_score, 60), 60), country), 6)"
+  }
+ ]
+}

@@ -1,0 +1,79 @@
+{
+ "analyst15": [],
+ "analyst10": [],
+ "fundamental6": [
+  [
+   "fnd6_adesinda_curcd",
+   1.0,
+   "ISO Currency Code - Company Annual Market"
+  ],
+  [
+   "fnd6_idesindq_curcd",
+   1.0,
+   "ISO Currency Code - Company Annual Market"
+  ],
+  [
+   "fnd6_piy",
+   0.661,
+   "Pretax Income"
+  ],
+  [
+   "fnd6_iby",
+   0.66,
+   "Income Before Extraordinary Items"
+  ],
+  [
+   "fnd6_newq_seqq",
+   0.659,
+   "Stockholders' Equity - Total - Quarterly"
+  ],
+  [
+   "fnd6_revty",
+   0.659,
+   "Revenue - Total"
+  ],
+  [
+   "fnd6_newq_lseq",
+   0.656,
+   "Liabilities and Stockholders' Equity - Total"
+  ],
+  [
+   "fnd6_cptnewq_atq",
+   0.656,
+   "Assets - Total"
+  ],
+  [
+   "fnd6_newq_cheq",
+   0.653,
+   "Cash and Short-Term Investments"
+  ],
+  [
+   "fnd6_newa2_seq",
+   0.652,
+   "Stockholders' Equity - Parent"
+  ],
+  [
+   "fnd6_pisa",
+   0.652,
+   "Pretax Income"
+  ],
+  [
+   "fnd6_revtsa",
+   0.651,
+   "Revenue - Total"
+  ],
+  [
+   "fnd6_ibsa",
+   0.649,
+   "Income Before Extraordinary Items"
+  ],
+  [
+   "fnd6_newq_aoq",
+   0.645,
+   "Assets - Other - Total"
+  ]
+ ],
+ "model109": [],
+ "pv13": [],
+ "model38": []
+}

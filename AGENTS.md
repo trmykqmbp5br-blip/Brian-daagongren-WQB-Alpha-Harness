@@ -1,5 +1,15 @@
 # WQB Alpha Harness — 全局宪法（AGENTS.md）
 
+## 0. 操作员零废话开工协议（最高优先级）
+
+- **先分类任务**：仅当用户明确要求**改代码 / 修 Bug / 补测试**时，才准读 `wqb_harness/` 与 `tests/` 下的 `.py`。
+- **挖矿类指令**（“接着上次的跑”“挖 ASI 的 analyst”“跑某区某数据集”“继续上一役”）：
+  **第 1 个工具调用必须是 `uv run wqb brief`**，用它的输出接续，不要先翻源码。
+- **严禁**在挖矿任务中扫描或阅读：`wqb_harness/pipelines/`、`wqb_harness/core/`、
+  `wqb_harness/tests/`、`docs/archive/`、`AUDIT_FIX_REVIEW_LINKS.md`。
+- 需要某个命令的参数时，只准用 `uv run wqb <cmd> --help`，不要读实现代码。
+- 目标是 30 秒内进入执行：`brief` → 按 §1.2 加载对应 SKILL → 直接推进。
+
 > 唯一入口：`uv run wqb <subcommand>`（见 `wqb_harness/cli.py`）。宪法管底线、CLI 做统一出口；
 > 所有数值阈值以 `wqb_harness/config/settings.yaml` 为唯一权威源；细则按需读 `wqb_harness/kb/rules/`。
 > 本文件 ≤ 18,432 字节（防静默截断）；9 个 `.agents/skills/<name>/SKILL.md` 各 ≤ 100 行。
@@ -24,7 +34,7 @@
 | 选数据集 / 字段核实 / 经济假说 | `wqb-research` | KB 摘要表（Top-7 + 3 探索）+ 字段五要素 | 假说 Spec（≤30 行）+ 证伪规则 |
 | 起草 8 式批（模板≥5 + 原创≥3） | `wqb-generator` | 假说 Spec + `knowledge/templates/verified_skeletons.md` | 8 条表达式过 lint/dedup |
 | 表达式落盘前 | `wqb-precheck` | `batch_draft.json` + `--channel` | exit 0（否则修结构，不微调） |
-| 症状诊断 / 单变量手术 | `wqb-repair` | `diagnose` 输出 + `prescription_id` | `validate-opt` 通过（单轴改动） |
+| 症状诊断 / 单变量手术 | `wqb-repair` | `wqb gate screen/end-gate --campaign` 输出 + `prescription_id` | 单轴 diff 复核 + `wqb precheck --mode repair` 通过 |
 | PC 前 / PC 后稳健审计 | `wqb-robustness` | `end-gate` + `robust` 证据 | 八项审计带 `evidence_rows` |
 | 出口把关 / 穷尽声明 | `wqb-skeptic-gate` | ≤8KB 只读任务包（独立子代理） | `PROCEED` JSON 落盘且哈希自洽 |
 | 跨区/跨宇宙复制 | `wqb-migrate` | 已验证 alpha-id + targets | 合法迁移矩阵或语义缺口 |
@@ -65,7 +75,7 @@
 - `group_backfill` 单式 ≤ 2；算子总出现 ≤ 24、不同算子 ≤ 16（以
   `wqb_harness/config/settings.yaml -> expression_gate` 为准；早/中阶优化梯度仍按
   `anti_overfit_and_dedup.max_operator_count_early|optimize`）。
-- 单批形态骨架 ≥ 2 种（探索批 `--require-diversity`）；修复/邻域批 `--allow-homogenous` 豁免。
+- 探索批不同骨架 ≥4 种、同字段同骨架仅换窗口 ≤2 条（`--mode explore`）；修复批用 `--mode repair`。
 - MD5 指纹查重指向 `.state/global_sim_fingerprints.sqlite`；仅改窗口/阈值（如 5→6）按伪变异整批打回。
 
 ### 3.2 换手 / Fitness / PC
@@ -120,13 +130,13 @@
 - 3 小时共享 Session：`auth.create_session()` 带锁读写 `.state/.brain_session.json`（cookies +
   `expires_at` 3h）；遇 401 加锁刷新，遇 CAPTCHA 立即停机抛错。
 - ProdCorr 单并发：锁文件 `.state/pc_rate_limit.lock`，300s 自旋；须先过 `pre_pc_end_gate` 且
-  `localSC < 0.60`，未返回/为空一律未通过。
+  `localSC <= 0.50`，未返回/为空一律未通过。
 
 ### 4.5 知识检索底座
 - 坚持零 PyTorch：直接用 `wqb_harness/core/kb_store.py` 的 SQLite FTS5
   （索引路径见 `wqb_harness/config/settings.yaml -> knowledge_base.fts_index_path`）。
 - 检索策略对齐 AEGIS：`wqb kb search "<query>" --top 7 --explore 3`（30 篇候选池 → Top-7 核心 +
-  3 篇随机探索），默认只打印单行摘要表，正文按帖号 `wqb kb read <item_id>` 定点读。
+  3 篇随机探索），默认只打印单行摘要表，正文按帖号 `wqb kb get <item_id> --lines 1:80` 定点读。
 
 ## 5. 地区附加线
 
@@ -137,7 +147,7 @@
   Theme 与 Pyramid 乘数叠加，选道先看 `radar`。
 
 ### 5.2 DEU / ATOM / ASI 备忘
-- DEU `model` 域结论读 `knowledge/canonical/DEU_model.md`；已证死读
+- 区域/赛道结论读 `knowledge/canonical/` 下对应文档；已证死读
   `.agents/skills/wqb-repair/references/dead-paths.md`；有效骨架读 `knowledge/templates/verified_skeletons.md`。
 - ATOM 单数据集免 IS-LADDER、天然高 Margin 低换手；`inst_pnl`/`convert` 会隐式破坏资格。
 - ASI/MEA 迁移目标必须 `maxTrade=ON`；慢信号 `maxTrade=OFF` 豁免不适用 ASI。

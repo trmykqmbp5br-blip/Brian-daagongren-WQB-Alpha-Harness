@@ -1,0 +1,201 @@
+{
+ "fundamental6": [],
+ "analyst69": [
+  [
+   "anl69_cpss_best_crncy_iso",
+   1.0,
+   "Currency (ISO)"
+  ],
+  [
+   "anl69_cpss_best_cur_fiscal_year_period",
+   1.0,
+   "Current Fiscal Year Period Date"
+  ],
+  [
+   "anl69_cpss_best_eeps_cur_yr",
+   1.0,
+   "Est Earnings Per Share Curr Year"
+  ],
+  [
+   "anl69_cpss_best_eeps_nxt_yr",
+   1.0,
+   "Est Earnings Per Share Next Year"
+  ],
+  [
+   "anl69_cpss_expected_report_dt",
+   1.0,
+   "Expected Earnings Report Date"
+  ],
+  [
+   "anl69_cpss_expected_report_time",
+   1.0,
+   "Expected Earnings Report Time"
+  ],
+  [
+   "anl69_dpss_best_crncy_iso",
+   1.0,
+   "Currency (ISO)"
+  ],
+  [
+   "anl69_dpss_best_cur_fiscal_year_period",
+   1.0,
+   "Current Fiscal Year Period Date"
+  ],
+  [
+   "anl69_dpss_best_eeps_cur_yr",
+   1.0,
+   "Est Earnings per Share Curr Year"
+  ],
+  [
+   "anl69_dpss_best_eeps_nxt_yr",
+   1.0,
+   "Est Earnings Per Share Next Year"
+  ]
+ ],
+ "model110": [
+  [
+   "mdl110_alternative",
+   0.853,
+   "Composite alpha signal generated from non-traditional s"
+  ],
+  [
+   "mdl110_analyst_sentiment",
+   0.853,
+   "Aggregate sentiment score derived from analyst ratings,"
+  ],
+  [
+   "mdl110_growth",
+   0.853,
+   "Composite growth factor derived from forward-looking es"
+  ],
+  [
+   "mdl110_price_momentum_reversal",
+   0.853,
+   "A score indicating the influence of recent price moment"
+  ],
+  [
+   "mdl110_quality",
+   0.853,
+   "Composite score measuring company profitability, accoun"
+  ],
+  [
+   "mdl110_score",
+   0.853,
+   "The overall alpha signal produced by a weighted combina"
+  ],
+  [
+   "mdl110_tree",
+   0.853,
+   "A composite score generated from nonlinear tree-based m"
+  ],
+  [
+   "mdl110_value",
+   0.853,
+   "Composite valuation factor blending multiple price-base"
+  ]
+ ],
+ "pv13": [
+  [
+   "pv13_reveremap",
+   1.0,
+   "Mapping data"
+  ],
+  [
+   "pv13_reverebasedatamap_2",
+   0.997,
+   "Mapping data"
+  ],
+  [
+   "pv13_ustomer_graphrank_page_rank",
+   0.886,
+   "the PageRank score of customers"
+  ],
+  [
+   "pv13_new_1l_scibr",
+   0.797,
+   "grouping fields"
+  ],
+  [
+   "pv13_new_2l_scibr",
+   0.797,
+   "grouping fields"
+  ],
+  [
+   "pv13_new_3l_scibr",
+   0.797,
+   "grouping fields"
+  ],
+  [
+   "pv13_new_4l_scibr",
+   0.797,
+   "grouping fields"
+  ],
+  [
+   "pv13_new_5l_scibr",
+   0.797,
+   "grouping fields"
+  ],
+  [
+   "pv13_new_6l_scibr",
+   0.797,
+   "grouping fields"
+  ],
+  [
+   "pv13_ustomer_graphrank_auth_rank",
+   0.796,
+   "the HITS authority score of customers"
+  ]
+ ],
+ "fundamental17": [
+  [
+   "fnd17_1alldelay1_reptoprcexrate",
+   0.902,
+   "Reporting Currency to base currency exchange rate"
+  ],
+  [
+   "fnd17_1alldelay1_usdtorepexrate",
+   0.902,
+   "Reporting Currency to USD exchange rate"
+  ],
+  [
+   "fnd17_2alldelay1_reptoprcexrate",
+   0.902,
+   "Reporting Currency to base currency exchange rate"
+  ],
+  [
+   "fnd17_2alldelay1_usdtorepexrate",
+   0.902,
+   "Reporting Currency to USD exchange rate"
+  ],
+  [
+   "fnd17_3alldelay1_reptoprcexrate",
+   0.902,
+   "Reporting Currency to base currency exchange rate"
+  ],
+  [
+   "fnd17_3alldelay1_usdtorepexrate",
+   0.902,
+   "Reporting Currency to USD exchange rate"
+  ],
+  [
+   "fnd17_4alldelay1_reptoprcexrate",
+   0.902,
+   "Reporting Currency to base currency exchange rate"
+  ],
+  [
+   "fnd17_4alldelay1_usdtorepexrate",
+   0.902,
+   "Reporting Currency to USD exchange rate"
+  ],
+  [
+   "fnd17_5alldelay1_reptoprcexrate",
+   0.902,
+   "Reporting Currency to base currency exchange rate"
+  ],
+  [
+   "fnd17_5alldelay1_usdtorepexrate",
+   0.902,
+   "Reporting Currency to USD exchange rate"
+  ]
+ ]
+}
