@@ -231,31 +231,58 @@ def create_session_cached(
     """
     path = Path(cache_path or default_session_cache_path())
     mutex = path.with_suffix(path.suffix + ".lock")
-    now = time.time()
     factory = session_factory or BrainSession
 
-    with _session_lock(mutex):
-        cookies = _load_cached_cookies(path, now)
-        if cookies is not None:
-            session = factory()
-            requests.cookies.cookiejar_from_dict(cookies, session.cookies)
-            return session
+    def _session_from_cookies(cookies: dict[str, Any]) -> requests.Session:
+        s = factory()
+        requests.cookies.cookiejar_from_dict(cookies, s.cookies)
+        return s
 
-    # Cache miss/expired: log in without holding the lock (network I/O), then
-    # re-acquire it to write cookies atomically.
-    session = create_session(
-        cfg,
-        on_biometric=on_biometric,
-        biometric_timeout_s=biometric_timeout_s,
-        sleep_fn=sleep_fn,
-        session_factory=factory,
-    )
+    # First check outside the lock (fast path).
+    cookies = _load_cached_cookies(path, time.time())
+    if cookies is not None:
+        return _session_from_cookies(cookies)
+
+    # Cache miss/expired: serialize login. The login itself runs INSIDE the lock
+    # with a second cache read, so concurrent processes that waited for the lock
+    # reuse the cookie just written by the winner instead of re-authenticating
+    # (which would risk 429 / biometric challenges).
     with _session_lock(mutex):
+        cookies = _load_cached_cookies(path, time.time())
+        if cookies is not None:
+            return _session_from_cookies(cookies)
+        session = create_session(
+            cfg,
+            on_biometric=on_biometric,
+            biometric_timeout_s=biometric_timeout_s,
+            sleep_fn=sleep_fn,
+            session_factory=factory,
+        )
         _write_cached_cookies(path, session.cookies.get_dict(), time.time())
-    return session
+        return session
+
+
+def invalidate_session_cache(cache_path: Path | None = None) -> bool:
+    """Drop the shared session cache (call on a 401 from a cached session).
+
+    Returns True if a cache file was removed. The lock is held during removal so
+    a concurrent reader cannot observe a half-deleted cache.
+    """
+    path = Path(cache_path or default_session_cache_path())
+    mutex = path.with_suffix(path.suffix + ".lock")
+    removed = False
+    with _session_lock(mutex):
+        if path.exists():
+            try:
+                path.unlink()
+                removed = True
+            except OSError:
+                logger.warning("Could not remove session cache at %s", path)
+    return removed
 
 
 __all__ = [
     "load_credentials", "create_session", "create_session_cached", "BrainSession",
     "DEFAULT_API", "default_session_cache_path", "SESSION_TTL_SECONDS",
+    "invalidate_session_cache",
 ]

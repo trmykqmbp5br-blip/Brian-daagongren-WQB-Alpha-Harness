@@ -1,0 +1,104 @@
+"""Step 3: ledger digest - refresh single-line index from raw batch JSON.
+
+Reads campaign batch result JSONs (facts on disk) and writes:
+  * alpha-index.tsv   - one compact line per alpha (incl. rank_score auxiliary column)
+  * batch_log.md      - <=3 lines per batch
+  * CURRENT.json      - <=20KB snapshot with SHA256 (via atomic_write_text)
+
+No big JSON / PnL is loaded into the conversation; digest is pure file-to-file.
+"""
+import hashlib
+import json
+from pathlib import Path
+from typing import Any
+
+from wqb_harness.core.task_exchange import atomic_write_text
+
+CURRENT_LIMIT_BYTES = 20 * 1024
+INDEX_COLUMNS = (
+    "alpha_id", "expression", "region", "universe", "delay",
+    "sharpe", "fitness", "turnover", "margin_bps", "rank_score",
+    "gate_status", "failure_reason",
+)
+
+
+def _rank_score(record: dict[str, Any]) -> str:
+    """Auxiliary sort column only - never an admission gate (portfolio_score downgrade)."""
+    sharpe = record.get("sharpe")
+    fitness = record.get("fitness")
+    if sharpe is None or fitness is None:
+        return ""
+    try:
+        return f"{float(sharpe) * float(fitness):.4f}"
+    except (TypeError, ValueError):
+        return ""
+
+
+def refresh_index(campaign_dir: str | Path) -> dict[str, Any]:
+    """Rebuild alpha-index.tsv from all batch_*_results.json; return a compact summary."""
+    camp = Path(campaign_dir)
+    batches_dir = camp / "batches"
+    rows: list[dict[str, Any]] = []
+    batch_files = sorted(batches_dir.glob("batch_*_results.json")) if batches_dir.is_dir() else []
+    for bf in batch_files:
+        try:
+            payload = json.loads(bf.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            continue
+        for rec in payload.get("results", []):
+            rows.append(rec)
+
+    index_path = camp / "alpha-index.tsv"
+    lines = ["\t".join(INDEX_COLUMNS)]
+    for rec in rows:
+        base = ["" if rec.get(c) is None else str(rec.get(c)) for c in INDEX_COLUMNS if c != "rank_score"]
+        # insert rank_score between margin_bps and gate_status
+        base.insert(9, _rank_score(rec))
+        lines.append("\t".join(base))
+    atomic_write_text(index_path, "\n".join(lines) + "\n")
+
+    # batch_log.md: <=3 lines per batch.
+    log_lines = []
+    for bf in batch_files:
+        log_lines.append(f"- {bf.stem}: {len(json.loads(bf.read_text(encoding='utf-8-sig')).get('results', []))} alphas")
+    atomic_write_text(camp / "batch_log.md", "\n".join(log_lines[:3 * len(batch_files)]) + ("\n" if log_lines else ""))
+
+    return {
+        "batches": len(batch_files),
+        "rows": len(rows),
+        "index_file": str(index_path.relative_to(camp)),
+    }
+
+
+def save_current(campaign_dir: str | Path, *, extra: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Write CURRENT.json (<=20KB) with a SHA256 of its canonical body."""
+    camp = Path(campaign_dir)
+    summary = refresh_index(campaign_dir)
+    doc = {
+        "campaign": camp.name,
+        "alpha_index": summary,
+        "do_not_reload": ["batches/", "pnl_store/"],
+        "extra": extra or {},
+    }
+    body = json.dumps(doc, ensure_ascii=False, sort_keys=True, indent=2)
+    if len(body.encode("utf-8")) > CURRENT_LIMIT_BYTES:
+        raise ValueError(f"CURRENT.json body exceeds {CURRENT_LIMIT_BYTES} bytes")
+    digest = hashlib.sha256(body.encode("utf-8")).hexdigest()
+    doc["sha256"] = digest
+    atomic_write_text(camp / "CURRENT.json", json.dumps(doc, ensure_ascii=False, sort_keys=True, indent=2))
+    return {"sha256": digest, "bytes": len(body.encode("utf-8"))}
+
+
+def verify_current(campaign_dir: str | Path) -> bool:
+    """Re-read CURRENT.json and verify its body SHA256 (fail-closed)."""
+    camp = Path(campaign_dir)
+    path = camp / "CURRENT.json"
+    if not path.is_file():
+        return False
+    doc = json.loads(path.read_text(encoding="utf-8-sig"))
+    expected = doc.pop("sha256", "")
+    body = json.dumps(doc, ensure_ascii=False, sort_keys=True, indent=2)
+    return hashlib.sha256(body.encode("utf-8")).hexdigest() == expected
+
+
+__all__ = ["refresh_index", "save_current", "verify_current", "INDEX_COLUMNS", "CURRENT_LIMIT_BYTES"]

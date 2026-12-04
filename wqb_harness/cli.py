@@ -42,6 +42,18 @@ def build_parser() -> argparse.ArgumentParser:
             sub.add_argument("--fingerprint-db", default=None, help="Fingerprint SQLite path")
             sub.add_argument("--json", action="store_true", help="Emit full JSON report")
             continue
+        if name == "sim":
+            sub = subs.add_parser(name, help=help_text)
+            sub.add_argument("--campaign", required=True, help="Campaign directory")
+            sub.add_argument("--draft", required=True, help="Batch draft JSON")
+            sub.add_argument("--channel", default="RA", choices=("RA", "ATOM", "PPA"))
+            sub.add_argument("--fingerprint-db", default=None)
+            continue
+        if name == "digest":
+            sub = subs.add_parser(name, help=help_text)
+            sub.add_argument("--campaign", required=True, help="Campaign directory")
+            sub.add_argument("--save-current", action="store_true", help="Also write CURRENT.json")
+            continue
         sub = subs.add_parser(name, help=help_text)
         # Skeleton: each subcommand accepts pass-through args so later steps can
         # extend without breaking the entry point.
@@ -88,6 +100,41 @@ def main(argv: list[str] | None = None) -> int:
                 f"passed={report.passed} rejected={report.rejected} ok={report.ok}"
             )
         return 0 if report.ok else 1
+
+    if args.command == "sim":
+        from wqb_harness.sim_runner import run_sim
+
+        result = run_sim(
+            args.campaign, args.draft,
+            channel=args.channel, fingerprint_db=args.fingerprint_db,
+        )
+        if not result.get("ok"):
+            print(
+                f"sim FAILED stage={result.get('stage')} "
+                f"errors={result.get('errors')}",
+                file=sys.stderr,
+            )
+            return 1
+        print(
+            f"sim batch={result['batch']} simulated={result['simulated']} "
+            f"results={result['results_file']} channel={result['channel']} "
+            f"mode={result['mode']}"
+        )
+        return 0
+
+    if args.command == "digest":
+        from wqb_harness.ledger_digest import refresh_index, save_current
+
+        summary = refresh_index(args.campaign)
+        extra = ""
+        if args.save_current:
+            cur = save_current(args.campaign)
+            extra = f" current_sha256={cur['sha256'][:8]}"
+        print(
+            f"digest batches={summary['batches']} rows={summary['rows']} "
+            f"index={summary['index_file']}{extra}"
+        )
+        return 0
 
     # Skeleton subcommands are registered but not yet implemented.
     # Fail closed: an unimplemented or illegal invocation must never look like success.

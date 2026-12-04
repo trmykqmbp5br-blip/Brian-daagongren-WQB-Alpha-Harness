@@ -131,12 +131,29 @@ def _init_fingerprint_store(db_path: Path) -> sqlite3.Connection:
     return conn
 
 
+def record_fingerprint(
+    md5: str, expression: str, *, fingerprint_db: str | Path | None = None
+) -> None:
+    """Persist a fingerprint after a simulation is submitted (Step 3 hook)."""
+    db_path = Path(fingerprint_db or DEFAULT_FINGERPRINT_DB)
+    conn = _init_fingerprint_store(db_path)
+    try:
+        conn.execute(
+            "INSERT OR IGNORE INTO fingerprints(md5, expression) VALUES (?, ?)",
+            (md5, expression),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def precheck_batch(
     draft: dict[str, Any],
     *,
     channel: str = "RA",
     cfg: dict[str, Any] | None = None,
     fingerprint_db: str | Path | None = None,
+    history_storage: Any | None = None,
 ) -> PrecheckReport:
     """Precheck every expression in a draft batch. Pure and offline.
 
@@ -154,6 +171,28 @@ def precheck_batch(
     conn = _init_fingerprint_store(db_path)
     settings = _fingerprint_settings(cfg)
     seen: set[str] = {row[0] for row in conn.execute("SELECT md5 FROM fingerprints")}
+    # Dual-read candidate MD5s against the historical wqb_state.db (if provided).
+    history_hits: set[str] = set()
+    if history_storage is not None:
+        try:
+            raw_md5s = {
+                compute_alpha_md5(str(e), settings) for e in expressions
+            }
+            repaired_md5s = {
+                compute_alpha_md5(
+                    (gate.repaired_expression or str(e)), settings
+                )
+                for e in expressions
+                for gate in [check_expression(
+                    str(e), cfg=cfg, region=settings.region, delay=settings.delay,
+                    enforce_lesson61="off",
+                )]
+            }
+            history_hits = set(
+                history_storage.get_existing_md5_set(raw_md5s | repaired_md5s)
+            )
+        except Exception:  # pragma: no cover - defensive: history DB is optional
+            history_hits = set()
 
     items: list[PrecheckItem] = []
     try:
@@ -170,7 +209,7 @@ def precheck_batch(
             errors.extend(_check_channel(repaired, channel, delay=settings.delay))
 
             md5 = compute_alpha_md5(repaired, settings)
-            if md5 in seen:
+            if md5 in seen or md5 in history_hits:
                 errors.append("Duplicate MD5 fingerprint (already simulated or earlier in batch)")
             seen.add(md5)
 
@@ -207,13 +246,17 @@ def precheck_from_file(
     channel: str = "RA",
     cfg: dict[str, Any] | None = None,
     fingerprint_db: str | Path | None = None,
+    history_storage: Any | None = None,
 ) -> PrecheckReport:
     """Load a draft JSON file and precheck it."""
     draft = json.loads(Path(path).read_text(encoding="utf-8-sig"))
-    return precheck_batch(draft, channel=channel, cfg=cfg, fingerprint_db=fingerprint_db)
+    return precheck_batch(
+        draft, channel=channel, cfg=cfg,
+        fingerprint_db=fingerprint_db, history_storage=history_storage,
+    )
 
 
 __all__ = [
     "PrecheckItem", "PrecheckReport", "precheck_batch", "precheck_from_file",
-    "DEFAULT_FINGERPRINT_DB", "VALID_CHANNELS",
+    "record_fingerprint", "DEFAULT_FINGERPRINT_DB", "VALID_CHANNELS",
 ]
