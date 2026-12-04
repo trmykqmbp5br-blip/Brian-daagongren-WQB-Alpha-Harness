@@ -84,6 +84,15 @@ def build_parser() -> argparse.ArgumentParser:
             sp2 = k.add_parser("read", help="Read one KB markdown by id/path")
             sp2.add_argument("item_id")
             continue
+        if name == "migrate":
+            sub = subs.add_parser(name, help=help_text)
+            sub.add_argument("--alpha-id", required=True)
+            sub.add_argument("--expr", required=True)
+            sub.add_argument("--settings", required=True, help="JSON file of source settings")
+            sub.add_argument("--targets", required=True, help="Comma-separated regions")
+            sub.add_argument("--available-fields", default=None, help="JSON list of available field ids")
+            sub.add_argument("--dry-run", action="store_true")
+            continue
         sub = subs.add_parser(name, help=help_text)
         # Skeleton: each subcommand accepts pass-through args so later steps can
         # extend without breaking the entry point.
@@ -241,6 +250,32 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         print("kb: unknown subcommand", file=sys.stderr)
         return 2
+
+    if args.command == "migrate":
+        import json as _json
+
+        from wqb_harness.migrate import migration_matrix
+
+        settings = _json.loads(Path(args.settings).read_text(encoding="utf-8-sig"))
+        available = (
+            set(_json.loads(Path(args.available_fields).read_text(encoding="utf-8-sig")))
+            if args.available_fields else None
+        )
+        targets = [t.strip() for t in args.targets.split(",") if t.strip()]
+        matrix = migration_matrix(
+            args.alpha_id, expression=args.expr, source_settings=settings,
+            targets=targets, available_fields=available,
+        )
+        # Compact one-line-per-target summary; full matrix stays in the returned object.
+        for row in matrix["rows"]:
+            s = row["settings"]
+            gaps = len(row["expression"]["semantic_gaps"]) + len(s["gaps"])
+            print(
+                f"{row['target_region']}\tmaxTrade={s['max_trade']}\t"
+                f"neut={s['neutralization']}\tready={row['ready']}\tgaps={gaps}"
+            )
+        print(f"migrate alpha={args.alpha_id} mode=DRY_RUN submitted=False targets={len(targets)}")
+        return 0
 
     # Skeleton subcommands are registered but not yet implemented.
     # Fail closed: an unimplemented or illegal invocation must never look like success.

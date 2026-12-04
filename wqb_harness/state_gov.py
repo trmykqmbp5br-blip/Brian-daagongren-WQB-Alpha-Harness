@@ -5,6 +5,7 @@ All stdout is compact; diagnostics go to stderr. UTF-8 is forced by the entry po
 """
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -63,6 +64,10 @@ def register(subparsers: object) -> None:
     state = subparsers.add_parser("state", help="State governance / constitution guard")  # type: ignore[attr-defined]
     ss = state.add_subparsers(dest="state_cmd")
     ss.add_parser("check-constitution", help="Check AGENTS.md <=18KB and 9 SKILL.md <=100 lines")
+    pk = ss.add_parser("pack-skeptic", help="Build a <=8KB read-only skeptic task pack")
+    pk.add_argument("--alpha-id", required=True)
+    pk.add_argument("--input", required=True, help="JSON file: evidence bundle")
+    pk.add_argument("--campaign", default=None)
 
 
 def dispatch(args: object) -> int:
@@ -70,5 +75,28 @@ def dispatch(args: object) -> int:
     cmd = getattr(args, "state_cmd", None)
     if cmd == "check-constitution":
         return check_constitution()
+    if cmd == "pack-skeptic":
+        from wqb_harness.skeptic_gate import pack_skeptic
+
+        bundle = json.loads(Path(args.input).read_text(encoding="utf-8-sig"))
+        try:
+            pack = pack_skeptic(
+                args.alpha_id,
+                checks=bundle.get("checks"),
+                pnl_verdict=bundle.get("pnl_verdict"),
+                robust_audit=bundle.get("robust_audit"),
+                self_corr=bundle.get("self_corr"),
+                prod_corr=bundle.get("prod_corr"),
+                margin_bps=bundle.get("margin_bps"),
+                campaign_dir=args.campaign,
+            )
+        except ValueError as exc:
+            print(f"state pack-skeptic FAILED: {exc}", file=sys.stderr)
+            return 1
+        print(
+            f"pack-skeptic alpha={args.alpha_id} bytes_ok=True "
+            f"sha256={pack['pack_sha256'][:12]}"
+        )
+        return 0
     print(f"state: unknown or missing subcommand {cmd!r}", file=sys.stderr)
     return 2
