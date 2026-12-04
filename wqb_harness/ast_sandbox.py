@@ -154,8 +154,14 @@ def precheck_batch(
     cfg: dict[str, Any] | None = None,
     fingerprint_db: str | Path | None = None,
     history_storage: Any | None = None,
+    persist: bool = False,
 ) -> PrecheckReport:
     """Precheck every expression in a draft batch. Pure and offline.
+
+    ``persist=False`` (default) makes the fingerprint store READ-ONLY: in-batch
+    dedup uses the in-memory ``seen`` set only, so a ``wqb precheck`` followed by
+    ``wqb sim`` on the same draft does not kill itself. Only ``sim_runner``
+    persists, via ``record_fingerprint()`` AFTER a real simulation.
 
     Draft shape::
         {"expressions": ["expr1", ...]}  or  {"batch": [{"expression": "..."}, ...]}
@@ -224,12 +230,13 @@ def precheck_batch(
                 repaired_expression=repaired if repaired != expr else "",
                 errors=errors, warnings=warnings, md5=md5,
             ))
-            if ok:
+            if ok and persist:
                 conn.execute(
                     "INSERT OR IGNORE INTO fingerprints(md5, expression) VALUES (?, ?)",
                     (md5, repaired),
                 )
-        conn.commit()
+        if persist:
+            conn.commit()
     finally:
         conn.close()
 

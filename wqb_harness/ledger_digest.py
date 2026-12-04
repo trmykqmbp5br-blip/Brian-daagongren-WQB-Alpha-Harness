@@ -22,6 +22,17 @@ INDEX_COLUMNS = (
 )
 
 
+def _cell(record: dict[str, Any], col: str) -> str:
+    """Read a column with a nested-settings fallback; sanitize TSV-breaking chars."""
+    val = record.get(col)
+    if val is None:
+        settings = record.get("settings")
+        if isinstance(settings, dict):
+            val = settings.get(col)
+    text = "" if val is None else str(val)
+    return text.replace("\t", " ").replace("\r", " ").replace("\n", " ")
+
+
 def _rank_score(record: dict[str, Any]) -> str:
     """Auxiliary sort column only - never an admission gate (portfolio_score downgrade)."""
     sharpe = record.get("sharpe")
@@ -51,7 +62,7 @@ def refresh_index(campaign_dir: str | Path) -> dict[str, Any]:
     index_path = camp / "alpha-index.tsv"
     lines = ["\t".join(INDEX_COLUMNS)]
     for rec in rows:
-        base = ["" if rec.get(c) is None else str(rec.get(c)) for c in INDEX_COLUMNS if c != "rank_score"]
+        base = [_cell(rec, c) for c in INDEX_COLUMNS if c != "rank_score"]
         # insert rank_score between margin_bps and gate_status
         base.insert(9, _rank_score(rec))
         lines.append("\t".join(base))

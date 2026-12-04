@@ -1,6 +1,7 @@
 """Step 3 acceptance: dry-run end-to-end + hardening tests."""
 import json
 
+from wqb_harness.ast_sandbox import precheck_from_file
 from wqb_harness.core.auth import (
     _load_cached_cookies,
     create_session_cached,
@@ -69,3 +70,36 @@ def test_session_cache_double_check_and_invalidate(tmp_path, monkeypatch):
     assert s2.cookies.get("sid") == "abc"
     assert invalidate_session_cache(cache) is True
     assert _load_cached_cookies(cache, 1e9) is None
+
+
+def test_precheck_then_sim_does_not_self_kill(tmp_path):
+    """Regression: precheck passes, then sim on the same draft must still pass."""
+    camp = tmp_path / "campaign"
+    draft = _draft(tmp_path / "draft.json", ["ts_rank(close, 20)", "ts_rank(volume, 20)"])
+    fp = str(tmp_path / "fp.sqlite")
+
+    first = precheck_from_file(draft, channel="PPA", fingerprint_db=fp)
+    assert first.ok is True
+    second = run_sim(camp, draft, channel="PPA", fingerprint_db=fp)
+    assert second["ok"] is True, second  # must NOT be an MD5 self-kill
+
+
+def test_index_has_region_and_sanitizes_tsv(tmp_path):
+    """Regression: region/universe/delay come from nested settings; no TSV breaks."""
+    camp = tmp_path / "campaign"
+    draft = _draft(tmp_path / "draft.json", ["ts_rank(close, 20)", "ts_rank(volume, 20)"])
+    fp = str(tmp_path / "fp.sqlite")
+
+    result = run_sim(camp, draft, channel="PPA", fingerprint_db=fp)
+    assert result["ok"] is True
+    refresh_index(camp)
+    lines = (camp / "alpha-index.tsv").read_text(encoding="utf-8").splitlines()
+    header = lines[0].split("\t")
+    assert "region" in header and "universe" in header and "delay" in header
+    row = dict(zip(header, lines[1].split("\t")))
+    # Default sim region from settings.yaml; explicit regions flow through too.
+    assert row["region"] == "USA"
+    assert row["universe"] == "TOP3000"
+    assert row["delay"] == "1"
+    # No row may contain a raw tab/newline beyond the column separators.
+    assert all(len(line.split("\t")) == len(header) for line in lines)
