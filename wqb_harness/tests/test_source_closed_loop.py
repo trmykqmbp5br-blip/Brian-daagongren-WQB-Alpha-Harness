@@ -1,0 +1,300 @@
+# Regression tests for the 6 source-level closed-loop fixes.
+from __future__ import annotations
+
+import hashlib
+import json
+
+import pytest
+
+from wqb_harness import state_gov
+from wqb_harness.confirmation_desk import build_health_card
+from wqb_harness.core.operator_contracts import (
+    _extract_number,
+    load_contracts,
+    validate_operator_contracts,
+)
+from wqb_harness.skeptic_gate import (
+    pack_skeptic,
+    save_verdict,
+    validate_exhaustion_claim,
+    validate_verdict,
+)
+
+
+def _signed_pack(camp, alpha="A1", **extra):
+    audits = camp / "audits"
+    audits.mkdir(parents=True, exist_ok=True)
+    bundle = {
+        "checks": [{"name": "LOW_SHARPE", "result": "PASS"}],
+        "pnl_verdict": {"yearly_stats": [{"year": 2024, "pnl": 1.0}]},
+        "self_corr": 0.30, "prod_corr": 0.42, "margin_bps": 20.0,
+        **extra,
+    }
+    return pack_skeptic(alpha, campaign_dir=camp, **bundle)
+
+
+def _save_signed(camp, pack, alpha="A1"):
+    raw = {"pack_sha256": pack["pack_sha256"], "verdict": "PROCEED",
+           "risks": ["r1", "r2"]}
+    v = validate_verdict(raw, pack=pack)
+    v["pack_sha256"] = pack["pack_sha256"]
+    save_verdict(alpha, v, campaign_dir=camp)
+
+
+# --- Task 1: confirmation desk false positives -----------------------------
+
+def test_index_row_matches_by_header_not_first_cell(tmp_path):
+    """alpha_id is NOT the first column; header-based lookup must still find it."""
+    camp = tmp_path / "camp"
+    (camp / "audits").mkdir(parents=True)
+    (camp / "alpha-index.tsv").write_text(
+        "gate_status\tprod_corr\tlocal_sc\tend_gate\talpha_id\n"
+        "PASS\t0.42\t0.30\tPASS\tTARGET\n",
+        encoding="utf-8",
+    )
+    (camp / "audits" / "robust_TARGET.json").write_text(
+        json.dumps({"verdict": "PASS", "missing_count": 0}), encoding="utf-8"
+    )
+    pack = _signed_pack(camp, alpha="TARGET")
+    _save_signed(camp, pack, "TARGET")
+    card = build_health_card("TARGET", camp)
+    assert card["dimensions"]["base_gate"]["status"] == "PASS"
+    assert card["dimensions"]["pc_sc"]["status"] == "PASS"
+    assert card["submit_enabled"] is True
+
+
+def test_pc_sc_rejects_over_limit_and_bad_format(tmp_path):
+    camp = tmp_path / "camp"
+    (camp / "audits").mkdir(parents=True)
+    pack = _signed_pack(camp)
+    _save_signed(camp, pack)
+    # 0.75 >= pc_hard_max 0.70 -> REJECT
+    (camp / "alpha-index.tsv").write_text(
+        "alpha_id\tgate_status\tprod_corr\tlocal_sc\tend_gate\n"
+        "A1\tPASS\t0.75\t0.30\tPASS\n", encoding="utf-8",
+    )
+    card = build_health_card("A1", camp)
+    assert card["dimensions"]["pc_sc"]["status"] == "REJECT"
+    assert card["submit_enabled"] is False
+    # PENDING / non-numeric and missing local_sc also fail closed
+    for text in ("PENDING", "abc", ""):
+        (camp / "alpha-index.tsv").write_text(
+            f"alpha_id\tgate_status\tprod_corr\tlocal_sc\tend_gate\n"
+            f"A1\tPASS\t{text}\t0.30\tPASS\n", encoding="utf-8",
+        )
+        assert build_health_card("A1", camp)["dimensions"]["pc_sc"]["status"] == "REJECT"
+
+
+def test_end_gate_uses_real_verdict_not_robust(tmp_path):
+    camp = tmp_path / "camp"
+    audits = camp / "audits"
+    audits.mkdir(parents=True)
+    pack = _signed_pack(camp)
+    _save_signed(camp, pack)
+    # robust PASS but end_gate CLOSE -> end_gate dimension must be UNKNOWN
+    (camp / "alpha-index.tsv").write_text(
+        "alpha_id\tgate_status\tprod_corr\tlocal_sc\tend_gate\n"
+        "A1\tPASS\t0.42\t0.30\tCLOSE\n", encoding="utf-8",
+    )
+    (audits / "robust_A1.json").write_text(
+        json.dumps({"verdict": "PASS", "missing_count": 0}), encoding="utf-8"
+    )
+    card = build_health_card("A1", camp)
+    assert card["dimensions"]["end_gate"]["status"] == "UNKNOWN"
+    assert card["dimensions"]["robust"]["status"] == "PASS"
+    # Sidecar pnl_verdict file is used when index column absent
+    (camp / "alpha-index.tsv").write_text(
+        "alpha_id\tgate_status\tprod_corr\tlocal_sc\n"
+        "A1\tPASS\t0.42\t0.30\n", encoding="utf-8",
+    )
+    (audits / "pnl_verdict_A1.json").write_text(
+        json.dumps({"verdict": "PASS"}), encoding="utf-8"
+    )
+    assert build_health_card("A1", camp)["dimensions"]["end_gate"]["status"] == "PASS"
+
+
+def test_skeptic_rejects_unsigned_and_tampered_verdict(tmp_path):
+    camp = tmp_path / "camp"
+    audits = camp / "audits"
+    audits.mkdir(parents=True)
+    pack = _signed_pack(camp)
+    # Raw subagent output written directly -> UNKNOWN/REJECT, never PASS
+    (audits / "skeptic_verdict_A1.json").write_text(
+        json.dumps({"verdict": "PASS", "pack_sha256": pack["pack_sha256"]}), encoding="utf-8"
+    )
+    assert build_health_card("A1", camp)["dimensions"]["skeptic"]["status"] == "REJECT"
+    # Signed + hash match -> PASS
+    _save_signed(camp, pack)
+    assert build_health_card("A1", camp)["dimensions"]["skeptic"]["status"] == "PASS"
+    # Tamper pack hash -> REJECT
+    verdict = json.loads((audits / "skeptic_verdict_A1.json").read_text(encoding="utf-8"))
+    verdict["pack_sha256"] = "0" * 64
+    (audits / "skeptic_verdict_A1.json").write_text(json.dumps(verdict), encoding="utf-8")
+    assert build_health_card("A1", camp)["dimensions"]["skeptic"]["status"] == "REJECT"
+
+
+# --- Task 2: state_gov strict validation -----------------------------------
+
+def test_check_constitution_fails_on_missing_skill(tmp_path, monkeypatch):
+    import wqb_harness.state_gov as sg
+    monkeypatch.setattr(sg, "REPO_ROOT", tmp_path)
+    (tmp_path / "AGENTS.md").write_text("x" * 100, encoding="utf-8")
+    for name in sg.EXPECTED_SKILLS[:-1]:
+        p = tmp_path / ".agents" / "skills" / name / "SKILL.md"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("---\nname: x\n---\n", encoding="utf-8")
+    assert sg.check_constitution() == 1  # last skill missing
+
+
+def test_check_constitution_fails_on_wild_agents(tmp_path, monkeypatch):
+    import wqb_harness.state_gov as sg
+    monkeypatch.setattr(sg, "REPO_ROOT", tmp_path)
+    (tmp_path / "AGENTS.md").write_text("x" * 100, encoding="utf-8")
+    for name in sg.EXPECTED_SKILLS:
+        p = tmp_path / ".agents" / "skills" / name / "SKILL.md"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("---\nname: x\n---\n", encoding="utf-8")
+    assert sg.check_constitution() == 0
+    (tmp_path / "wild" / "AGENTS.md").parent.mkdir(parents=True)
+    (tmp_path / "wild" / "AGENTS.md").write_text("other", encoding="utf-8")
+    assert sg.check_constitution() == 1
+
+
+def test_verify_skeptic_and_save_verify_current(tmp_path):
+    camp = tmp_path / "camp"
+    camp.mkdir()
+    pack = _signed_pack(camp)
+    raw = tmp_path / "raw.json"
+    raw.write_text(json.dumps({"pack_sha256": pack["pack_sha256"],
+                               "verdict": "PROCEED", "risks": ["r1", "r2"]}),
+                   encoding="utf-8")
+    res = state_gov.verify_skeptic("A1", raw, camp)
+    assert res["verdict"] == "PASS" and res["saved"]
+    signed = json.loads((camp / "audits" / "skeptic_verdict_A1.json").read_text(encoding="utf-8"))
+    assert signed["signed_by"] == "VALIDATE_VERDICT"
+    assert signed["pack_sha256"] == pack["pack_sha256"]
+
+    doc = {"campaign": "camp", "alpha_index": {"rows": 1},
+           "do_not_reload": ["batches/"], "extra": {}}
+    inp = tmp_path / "input.json"
+    inp.write_text(json.dumps(doc), encoding="utf-8")
+    saved = state_gov.save_current_from_input(camp, inp)
+    v = state_gov.verify_current(camp)
+    assert v["ok"] is True and v["sha256"] == saved["sha256"]
+    # Tamper -> fail closed
+    cur = json.loads((camp / "CURRENT.json").read_text(encoding="utf-8"))
+    cur["extra"] = {"tampered": True}
+    (camp / "CURRENT.json").write_text(json.dumps(cur), encoding="utf-8")
+    assert state_gov.verify_current(camp)["ok"] is False
+
+
+def test_verify_current_checks_evidence_hashes(tmp_path):
+    camp = tmp_path / "camp"
+    camp.mkdir()
+    ev = camp / "alpha-index.tsv"
+    ev.write_text("alpha_id\nA1\n", encoding="utf-8")
+    doc = {"campaign": "camp", "alpha_index": {"rows": 1},
+           "do_not_reload": ["batches/"],
+           "evidence_sha256": {"alpha-index.tsv": hashlib.sha256(ev.read_bytes()).hexdigest()}}
+    inp = tmp_path / "input.json"
+    inp.write_text(json.dumps(doc), encoding="utf-8")
+    state_gov.save_current_from_input(camp, inp)
+    assert state_gov.verify_current(camp)["ok"] is True
+    ev.write_text("alpha_id\nA2\n", encoding="utf-8")
+    assert state_gov.verify_current(camp)["ok"] is False
+
+
+# --- Task 3: ghost constitution removed ------------------------------------
+
+def test_no_ghost_constitutions_in_repo():
+    from wqb_harness.core.config import PACKAGE_ROOT
+    assert not (PACKAGE_ROOT / "AGENTS.md").exists()
+    assert not (PACKAGE_ROOT / "SKILL.md").exists()
+    assert state_gov._find_wild_constitutions() == []
+
+
+# --- Task 4: exhaustion mode ------------------------------------------------
+
+def _exhaustion_pack(positive=("datasetA", "forumB"), negative=("modelC", "fieldD")):
+    return {
+        "alpha_id": "E1",
+        "exhaustion_evidence": {
+            "dataset": ["ds1"], "forum": ["forum-post"], "operator": ["rank"],
+            "template": ["S1"], "field": ["f1"],
+            "positive_terms": list(positive), "negative_terms": list(negative),
+        },
+    }
+
+
+def test_exhaustion_mode_passes_and_rejects():
+    pack = _exhaustion_pack()
+    raw = {"pack_sha256": "x", "verdict": "PROCEED", "risks": ["r1", "r2"]}
+    # validate_exhaustion_claim is independent of pack hash
+    assert validate_exhaustion_claim(raw, pack)["verdict"] == "PASS"
+    # Missing dimension -> REJECT
+    bad = _exhaustion_pack()
+    bad["exhaustion_evidence"]["forum"] = []
+    assert validate_exhaustion_claim(raw, bad)["verdict"] == "REJECT"
+    # Overlap >=20% -> REJECT
+    overlap = _exhaustion_pack(positive=("a", "b"), negative=("a", "c"))
+    assert validate_exhaustion_claim(raw, overlap)["verdict"] == "REJECT"
+    # Full verdict with exhaustion mode
+    full = {**pack, "checks": [], "evidence_completeness": {"complete": True},
+            "pack_sha256": "h"}
+    verdict = {"pack_sha256": "h", "verdict": "PROCEED", "risks": ["r1", "r2"]}
+    assert validate_verdict(verdict, pack=full, mode="exhaustion")["verdict"] == "PASS"
+    assert validate_verdict(verdict, pack=full, mode="bogus")["verdict"] == "REJECT"
+
+
+def test_exhaustion_evidence_persists_in_pack():
+    pack = pack_skeptic("E2", exhaustion_evidence=_exhaustion_pack()["exhaustion_evidence"])
+    assert "exhaustion_evidence" in pack
+    assert pack["mode"] == "exhaustion"
+
+
+# --- Task 6: operator_contracts AST holes ----------------------------------
+
+def test_extract_number_handles_signed_and_bool():
+    import ast
+    assert _extract_number(ast.parse("-5", mode="eval").body) == -5.0
+    assert _extract_number(ast.parse("+3", mode="eval").body) == 3.0
+    assert _extract_number(ast.parse("4", mode="eval").body) == 4.0
+    assert _extract_number(ast.parse("True", mode="eval").body) is None
+
+
+def test_operator_contracts_ast_holes():
+    from wqb_harness.core.ast_corrector import _parse_fastexpr
+
+    contracts = {
+        "min_total_args": {"ts_delta": 2, "winsorize": 2},
+        "range_keywords": {"ts_delta": {"d": [1, 2520]}, "winsorize": {"std": [0.0001, 100]}},
+        "enum_keywords": {"quantile": {"driver": ["gaussian", "cauchy", "uniform"]}},
+        "positional_names": {"ts_delta": ["x", "d"], "winsorize": ["x", "std"]},
+        "max_total_args": 2,
+    }
+    # 1) semicolon multi-statement with missing arg must be caught (mode=exec)
+    errs = validate_operator_contracts("x = 1; ts_delta(close)", contracts=contracts)
+    assert any("requires at least" in e for e in errs)
+    # 2) negative window / negative std caught via _extract_number UnaryOp
+    errs = validate_operator_contracts("ts_delta(close, -5)", contracts=contracts)
+    assert any("outside" in e for e in errs)
+    errs = validate_operator_contracts("winsorize(close, std=-1)", contracts=contracts)
+    assert any("outside" in e for e in errs)
+    # 3) unquoted illegal enum driver caught
+    errs = validate_operator_contracts("quantile(close, driver=bogus)", contracts=contracts)
+    assert any("driver" in e for e in errs)
+    # 4) std=True -> must be numeric error, not silently allowed
+    errs = validate_operator_contracts("winsorize(close, std=True)", contracts=contracts)
+    assert any("must be numeric" in e for e in errs)
+    # max_total_args
+    errs = validate_operator_contracts("scale_down(x, 1, 2, 3)", contracts={**contracts, "max_total_args": 2})
+    assert any("max_total_args" in e for e in errs)
+
+
+def test_load_contracts_warns_on_bad_yaml(tmp_path, caplog):
+    import logging
+    bad = tmp_path / "bad.yaml"
+    bad.write_text("min_total_args: [unclosed", encoding="utf-8")
+    with caplog.at_level(logging.WARNING):
+        assert load_contracts(bad) == {}
+    assert any("failed to load operator contracts" in r.message for r in caplog.records)

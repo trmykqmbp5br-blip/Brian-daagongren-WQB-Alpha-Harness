@@ -36,20 +36,31 @@ def test_confirmation_desk_disabled_without_skeptic_pass(tmp_path):
 
 
 def test_confirmation_desk_enabled_only_when_all_pass(tmp_path):
+    """All five dimensions PASS only with genuine signed evidence."""
+    from wqb_harness.skeptic_gate import pack_skeptic, save_verdict, validate_verdict
+
     camp = tmp_path / "camp"
     audits = camp / "audits"
     audits.mkdir(parents=True)
     (camp / "alpha-index.tsv").write_text(
-        "alpha_id\tgate_status\tfailure_reason\tprod_corr\n"
-        "A1\tPASS\t\t0.42\n",
+        "alpha_id\tgate_status\tfailure_reason\tprod_corr\tlocal_sc\tend_gate\n"
+        "A1\tPASS\t\t0.42\t0.30\tPASS\n",
         encoding="utf-8",
     )
     (audits / "robust_A1.json").write_text(
         json.dumps({"verdict": "PASS", "missing_count": 0}), encoding="utf-8"
     )
-    (audits / "skeptic_verdict_A1.json").write_text(
-        json.dumps({"verdict": "PASS", "reasons": []}), encoding="utf-8"
-    )
+    bundle = {
+        "checks": [{"name": "LOW_SHARPE", "result": "PASS"}],
+        "pnl_verdict": {"yearly_stats": [{"year": 2024, "pnl": 1.0}]},
+        "self_corr": 0.30, "prod_corr": 0.42, "margin_bps": 20.0,
+    }
+    pack = pack_skeptic("A1", campaign_dir=camp, **bundle)
+    raw = {"pack_sha256": pack["pack_sha256"], "verdict": "PROCEED",
+           "risks": ["r1", "r2"]}
+    signed = validate_verdict(raw, pack=pack)
+    signed["pack_sha256"] = pack["pack_sha256"]
+    save_verdict("A1", signed, campaign_dir=camp)
     card = build_health_card("A1", camp)
-    assert card["submit_enabled"] is True
+    assert card["submit_enabled"] is True, card["dimensions"]
     assert all(d["status"] in {"PASS", "PROCEED"} for d in card["dimensions"].values())

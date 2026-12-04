@@ -4,6 +4,10 @@
 # signature parser therefore treats lookback as optional. These contracts close
 # that gap plus keyword-value (enum/range) checks that signature arity cannot do.
 
+# Global ceiling on total args (positional + keyword) per operator call.
+# Guards against argument-stuffing such as scale_down: 1 flooding.
+max_total_args: 24
+
 # op -> minimum total arguments (positional + keyword) that must be present.
 min_total_args:
   ts_backfill: 2        # x + lookback(window); registry wrongly marks lookback optional

@@ -12,23 +12,17 @@ from wqb_harness.core.wqb_adapter import WQBAdapter
 from wqb_harness.pipelines.harness_cli import main as harness_main
 
 
-def test_root_handbooks_exist_within_size_limit_and_point_to_agents() -> None:
-    """AGENTS.md is the single source of truth; the other files only point at it.
+def test_no_ghost_constitutions_under_package() -> None:
+    """Only the repo-root AGENTS.md may exist; wqb_harness pointers were removed.
 
-    CLAUDE.md was a Claude-Code-only pointer with no reference from any code path, and
-    it duplicated a statement the runbook already makes, so it was removed rather than
-    left to drift.
+    A nearby AGENTS.md/SKILL.md makes CLI Agent hosts load a local constitution
+    and shadow the repo-root one, so they were retired (archived in docs/archive).
     """
-    agents = PACKAGE_ROOT / "AGENTS.md"
-    skill = PACKAGE_ROOT / "SKILL.md"
-
-    assert agents.is_file()
-    assert skill.is_file()
-    assert agents.stat().st_size <= 3072
-    assert "AGENTS.md" in skill.read_text(encoding="utf-8")
-    assert not (PACKAGE_ROOT / "CLAUDE.md").exists(), (
-        "CLAUDE.md was retired; keep AGENTS.md as the only entry point"
-    )
+    assert not (PACKAGE_ROOT / "AGENTS.md").exists()
+    assert not (PACKAGE_ROOT / "SKILL.md").exists()
+    assert not (PACKAGE_ROOT / "CLAUDE.md").exists()
+    root_agents = PACKAGE_ROOT.parent / "AGENTS.md"
+    assert root_agents.is_file(), "repo-root constitution must remain"
 
 
 def test_prepare_and_ingest_seeds_hygiene_vec_expansion_and_90d_ban(tmp_path: Path) -> None:

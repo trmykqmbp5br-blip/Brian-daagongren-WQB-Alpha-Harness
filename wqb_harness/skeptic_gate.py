@@ -17,6 +17,9 @@ from wqb_harness.core.task_exchange import atomic_write_text
 
 PACK_LIMIT_BYTES = 8 * 1024
 PASS_VERDICTS = {"PROCEED"}
+VALID_MODES = ("readiness", "exhaustion")
+EXHAUSTION_DIMENSIONS = ("dataset", "forum", "operator", "template", "field")
+MAX_EVIDENCE_OVERLAP = 0.20
 
 
 def _digest(obj: dict[str, Any]) -> str:
@@ -34,6 +37,7 @@ def pack_skeptic(
     prod_corr: float | None = None,
     margin_bps: float | None = None,
     campaign_dir: str | Path | None = None,
+    exhaustion_evidence: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build a <=8KB task pack with a provenance SHA256. No producer辩护词."""
     evidence = evaluate_evidence_completeness(
@@ -49,6 +53,8 @@ def pack_skeptic(
         "prod_corr": prod_corr,
         "margin_bps": margin_bps,
         "evidence_completeness": evidence,
+        "exhaustion_evidence": exhaustion_evidence or {},
+        "mode": "exhaustion" if exhaustion_evidence else "readiness",
         "instruction": (
             "Independent review. DO NOT read producer reasoning. "
             "Provide >=2 adversarial risks; PENDING is never a pass. "
@@ -70,16 +76,73 @@ def pack_skeptic(
     return pack
 
 
+def _overlap_ratio(terms_a: Any, terms_b: Any) -> float:
+    """Jaccard-style overlap of positive/negative evidence term sets."""
+    def _norm(seq: Any) -> set[str]:
+        if not isinstance(seq, (list, tuple, set)):
+            return set()
+        return {str(t).strip().lower() for t in seq if str(t).strip()}
+
+    a, b = _norm(terms_a), _norm(terms_b)
+    if not a or not b:
+        return 0.0
+    return len(a & b) / len(a | b)
+
+
+def validate_exhaustion_claim(
+    verdict: dict[str, Any], pack: dict[str, Any],
+) -> dict[str, Any]:
+    """Exhaustion mode: five exploration dimensions non-empty + low term overlap.
+
+    An Agent must prove it explored dataset / forum / operator / template / field
+    evidence before claiming "nothing works, switch library". Positive and
+    negative evidence term sets must overlap <20% (otherwise the claim is just
+    restating the same terms -- premature surrender).
+    """
+    reasons: list[str] = []
+    evidence = pack.get("exhaustion_evidence") or {}
+    if not isinstance(evidence, dict):
+        evidence = {}
+    for dim in EXHAUSTION_DIMENSIONS:
+        val = evidence.get(dim)
+        if val is None or val == "" or val == [] or val == {}:
+            reasons.append(f"exhaustion dimension '{dim}' is empty")
+
+    overlap = _overlap_ratio(
+        evidence.get("positive_terms"), evidence.get("negative_terms")
+    )
+    if overlap >= MAX_EVIDENCE_OVERLAP:
+        reasons.append(
+            f"evidence term overlap {overlap:.1%} >= {MAX_EVIDENCE_OVERLAP:.0%} "
+            "(premature surrender)"
+        )
+    return {
+        "verdict": "PASS" if not reasons else "REJECT",
+        "mode": "exhaustion",
+        "reasons": reasons,
+        "overlap": overlap,
+        "dimensions_checked": list(EXHAUSTION_DIMENSIONS),
+    }
+
+
 def validate_verdict(
     verdict: dict[str, Any],
     *,
     pack: dict[str, Any],
+    mode: str = "readiness",
 ) -> dict[str, Any]:
     """Fail-closed validation of a subagent verdict against the original pack.
 
     Any PENDING/missing evidence in the pack, a mismatched pack hash, <2 risks,
     or a verdict other than PROCEED -> REJECT (never a silent PASS).
+    In ``exhaustion`` mode the five exploration dimensions and term-overlap rules
+    are additionally enforced.
     """
+    mode = str(mode or "readiness").strip().lower()
+    if mode not in VALID_MODES:
+        return {"verdict": "REJECT", "alpha_id": pack.get("alpha_id"),
+                "reasons": [f"invalid mode {mode!r}; expected {VALID_MODES}"],
+                "evidence_rows": [], "missing_count": 1}
     reasons: list[str] = []
     expected_hash = pack.get("pack_sha256", "")
     if verdict.get("pack_sha256") != expected_hash:
@@ -103,12 +166,22 @@ def validate_verdict(
     if decided not in PASS_VERDICTS:
         reasons.append(f"verdict is {decided or 'MISSING'}, not PROCEED")
 
+    exhaustion_result: dict[str, Any] | None = None
+    if mode == "exhaustion":
+        exhaustion_result = validate_exhaustion_claim(verdict, pack)
+        reasons.extend(exhaustion_result["reasons"])
+
     ok = not reasons
     return {
         "verdict": "PASS" if ok else "REJECT",
         "alpha_id": pack.get("alpha_id"),
+        "mode": mode,
         "reasons": reasons,
-        "evidence_rows": [{"decided": decided, "risk_count": len(risks) if isinstance(risks, list) else 0}],
+        "evidence_rows": [
+            {"decided": decided, "risk_count": len(risks) if isinstance(risks, list) else 0},
+            *([{"exhaustion_overlap": exhaustion_result["overlap"]}]
+              if exhaustion_result else []),
+        ],
         "missing_count": len(reasons),
     }
 
@@ -116,15 +189,26 @@ def validate_verdict(
 def save_verdict(
     alpha_id: str, verdict: dict[str, Any], *, campaign_dir: str | Path
 ) -> Path:
-    """Persist the adjudicated verdict (audit trail), hash-checked by the caller."""
+    """Persist a validate_verdict-signed verdict, hash-checked by the caller.
+
+    The ``signed_by`` marker is what the confirmation desk checks: a raw
+    subagent output written straight to disk can never masquerade as an
+    adjudicated verdict. The pack hash is carried through verbatim.
+    """
+    if str(verdict.get("verdict", "")).upper() not in {"PASS", "REJECT"}:
+        raise ValueError("save_verdict requires a verdict from validate_verdict")
+    signed = dict(verdict)
+    signed["signed_by"] = "VALIDATE_VERDICT"
+    signed["alpha_id"] = alpha_id
     audits = Path(campaign_dir) / "audits"
     audits.mkdir(parents=True, exist_ok=True)
     path = audits / f"skeptic_verdict_{alpha_id}.json"
-    atomic_write_text(path, json.dumps(verdict, ensure_ascii=False, indent=2))
+    atomic_write_text(path, json.dumps(signed, ensure_ascii=False, indent=2))
     return path
 
 
 __all__ = [
-    "pack_skeptic", "validate_verdict", "save_verdict",
-    "PACK_LIMIT_BYTES", "PASS_VERDICTS",
+    "pack_skeptic", "validate_verdict", "validate_exhaustion_claim",
+    "save_verdict", "PACK_LIMIT_BYTES", "PASS_VERDICTS",
+    "VALID_MODES", "EXHAUSTION_DIMENSIONS", "MAX_EVIDENCE_OVERLAP",
 ]

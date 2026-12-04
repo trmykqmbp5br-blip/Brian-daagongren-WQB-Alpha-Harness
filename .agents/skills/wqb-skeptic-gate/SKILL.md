@@ -18,9 +18,10 @@ description: Independent adversarial verdict at the submission exit. Activate wh
 1. 用 `subagent` 派发独立审计员：任务包仅为 pack 文件路径 + hash；
    **不继承主会话上下文，禁读产出者辩护词**。
 2. 子代理输出 `PROCEED/TEST_FIRST/HOLD` + **≥2 条对立方风险** + `pack_sha256`。
-3. 主会话调用 `validate_verdict(verdict, pack=pack)` 校验：hash 不符 / PENDING /
-   缺证据 / 风险<2 / 非 PROCEED → 一律 REJECT。
-4. 裁决落盘 `audits/skeptic_verdict_<ID>.json`（附只读哈希，主会话无权改写）。
+3. 主会话执行 `uv run wqb state verify-skeptic --alpha-id <ID> --verdict-file <raw.json> --campaign <dir> [--mode readiness|exhaustion]`：
+   内部 `validate_verdict(verdict, pack=pack, mode=...)` 校验 hash / PENDING / 缺证据 / 风险<2 / 非 PROCEED；
+   `exhaustion` 模式另验五维探索证据非空 + 正反举证词重叠 <20%。
+4. 仅 PASS 时由 `save_verdict` 落盘 `audits/skeptic_verdict_<ID>.json`（附 `pack_sha256` + `signed_by=VALIDATE_VERDICT`，主会话无权手写）。
 5. 最多 2 轮；2 轮仍非 PROCEED → 维持 REJECT，不得无限重试。
 
 ## REJECT

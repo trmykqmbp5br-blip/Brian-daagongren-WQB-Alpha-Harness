@@ -1,15 +1,19 @@
-"""Step 7: manual confirmation desk - five-dimension health card (read-only).
+"""Manual confirmation desk - five-dimension health card (read-only).
 
-Aggregates per-alpha evidence from the campaign ledger files; NEVER calls the
-platform. The submit button is enabled ONLY when every hard dimension passes,
-including skeptic_verdict == PASS. Missing evidence disables the button
-(fail-closed) and is reported explicitly.
+Aggregates per-alpha evidence from campaign ledger files; NEVER calls the
+platform. The submit button is enabled ONLY when all five hard dimensions pass:
+PC/SC numbers must stay within the settings.yaml thresholds and the skeptic
+verdict must be a validate_verdict-signed PASS bound to the original pack.
+Missing evidence disables the button (fail-closed) and is reported explicitly.
 """
 from __future__ import annotations
 
 import json
 from pathlib import Path
 from typing import Any
+
+from wqb_harness.core.config import load_settings
+from wqb_harness.core.corr_policy import pc_hard_max, self_corr_hard_max
 
 DIMENSIONS = ("base_gate", "end_gate", "pc_sc", "robust", "skeptic")
 
@@ -18,53 +22,148 @@ def _read_json(path: Path) -> dict[str, Any] | None:
     if not path.is_file():
         return None
     try:
-        return json.loads(path.read_text(encoding="utf-8-sig"))
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return None
+    return data if isinstance(data, dict) else None
 
 
-def build_health_card(
-    alpha_id: str, campaign_dir: str | Path,
+def _index_row(index: Path, alpha_id: str) -> dict[str, str]:
+    """Match by the alpha_id HEADER column, never by hardcoded cells[0]."""
+    if not index.is_file():
+        return {}
+    try:
+        lines = index.read_text(encoding="utf-8-sig").splitlines()
+    except OSError:
+        return {}
+    if not lines:
+        return {}
+    header = lines[0].split("\t")
+    for line in lines[1:]:
+        row = dict(zip(header, line.split("\t")))
+        if row.get("alpha_id") == alpha_id:
+            return row
+    return {}
+
+
+def _as_number(value: Any) -> float | None:
+    """Parse a finite numeric scalar; bool / PENDING / FAIL are never numeric."""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, str):
+        text = value.strip().upper()
+        if text in {"", "PENDING", "FAIL", "UNKNOWN", "N/A", "NA", "NONE", "NAN"}:
+            return None
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return None
+    return num if num == num and abs(num) != float("inf") else None
+
+
+def _pc_sc_dimension(
+    row: dict[str, str], alpha_id: str, campaign_dir: Path,
 ) -> dict[str, Any]:
+    """Numeric PC/SC comparison against settings.yaml, fail-closed."""
+    cfg = load_settings()
+    pc_limit = pc_hard_max(cfg)
+    sc_limit = self_corr_hard_max(cfg)
+
+    pc_raw = row.get("prod_corr")
+    pc = _as_number(pc_raw)
+    # local_self_corr may live in the index row or in a sidecar JSON file.
+    sc_raw = row.get("local_sc") or row.get("self_corr")
+    if sc_raw is None:
+        side = _read_json(campaign_dir / "audits" / f"selfcorr_{alpha_id}.json")
+        if side is not None:
+            sc_raw = side.get("max_corr", side.get("self_corr"))
+    sc = _as_number(sc_raw)
+
+    reasons: list[str] = []
+    if pc is None:
+        reasons.append(f"prod_corr missing/invalid: {pc_raw!r}")
+    elif pc >= pc_limit:
+        reasons.append(f"prod_corr={pc:.4f} >= limit {pc_limit:.2f}")
+    if sc is None:
+        reasons.append(f"local_sc missing/invalid: {sc_raw!r}")
+    elif sc >= sc_limit:
+        reasons.append(f"local_sc={sc:.4f} >= limit {sc_limit:.2f}")
+    return {
+        "status": "PASS" if not reasons else "REJECT",
+        "evidence": {
+            "prod_corr": pc_raw,
+            "local_sc": sc_raw,
+            "pc_limit": pc_limit,
+            "sc_limit": sc_limit,
+            "reasons": reasons,
+        },
+    }
+
+
+def _end_gate_dimension(
+    row: dict[str, str], alpha_id: str, campaign_dir: Path,
+) -> dict[str, Any]:
+    """Read the REAL end-gate verdict, never copy robust.verdict."""
+    verdict = row.get("end_gate", "")
+    source = "alpha-index.tsv:end_gate"
+    if not verdict:
+        pnl = _read_json(campaign_dir / "audits" / f"pnl_verdict_{alpha_id}.json")
+        if pnl is not None:
+            verdict = str(pnl.get("end_gate", pnl.get("verdict", "")))
+            source = f"audits/pnl_verdict_{alpha_id}.json"
+    status = "PASS" if str(verdict).strip().upper() in {"PASS", "OPEN"} else "UNKNOWN"
+    return {"status": status, "evidence": {"verdict": verdict or "missing", "source": source}}
+
+
+def _skeptic_dimension(alpha_id: str, campaign_dir: Path) -> dict[str, Any]:
+    """Only a validate_verdict-signed PASS with matching pack hash counts."""
+    audits = campaign_dir / "audits"
+    verdict = _read_json(audits / f"skeptic_verdict_{alpha_id}.json")
+    pack = _read_json(audits / f"skeptic_pack_{alpha_id}.json")
+    if verdict is None or pack is None:
+        return {
+            "status": "UNKNOWN",
+            "evidence": {"reasons": ["skeptic verdict or pack missing"]},
+        }
+    v_hash = verdict.get("pack_sha256")
+    p_hash = pack.get("pack_sha256")
+    if not v_hash or v_hash != p_hash:
+        return {
+            "status": "REJECT",
+            "evidence": {"reasons": ["pack_sha256 mismatch (unsigned/tampered verdict)"]},
+        }
+    if str(verdict.get("signed_by", "")).upper() != "VALIDATE_VERDICT":
+        return {
+            "status": "REJECT",
+            "evidence": {"reasons": ["verdict not signed by validate_verdict"]},
+        }
+    status = "PASS" if str(verdict.get("verdict", "")).upper() == "PASS" else "REJECT"
+    return {
+        "status": status,
+        "evidence": {"pack_sha256": p_hash, "verdict": verdict.get("verdict")},
+    }
+
+
+def build_health_card(alpha_id: str, campaign_dir: str | Path) -> dict[str, Any]:
     """Build a five-dimension evidence card from files on disk (no platform calls)."""
     camp = Path(campaign_dir)
     audits = camp / "audits"
-
+    row = _index_row(camp / "alpha-index.tsv", alpha_id)
     robust = _read_json(audits / f"robust_{alpha_id}.json")
-    skeptic = _read_json(audits / f"skeptic_verdict_{alpha_id}.json")
 
-    # Base gate / end gate / PC-SC: derive from alpha-index.tsv row when present.
-    index = camp / "alpha-index.tsv"
-    row: dict[str, str] = {}
-    if index.is_file():
-        lines = index.read_text(encoding="utf-8-sig").splitlines()
-        if lines:
-            header = lines[0].split("\t")
-            for line in lines[1:]:
-                cells = line.split("\t")
-                if cells and cells[0] == alpha_id:
-                    row = dict(zip(header, cells))
-                    break
-
-    dims: dict[str, dict[str, Any]] = {}
-    dims["base_gate"] = {
-        "status": "PASS" if row.get("gate_status") == "PASS" else "UNKNOWN",
-        "evidence": row.get("failure_reason", "no index row"),
+    dims: dict[str, dict[str, Any]] = {
+        "base_gate": {
+            "status": "PASS" if row.get("gate_status") == "PASS" else "UNKNOWN",
+            "evidence": row.get("failure_reason", "no index row"),
+        },
+        "end_gate": _end_gate_dimension(row, alpha_id, camp),
+        "pc_sc": _pc_sc_dimension(row, alpha_id, camp),
+        "robust": {
+            "status": (robust or {}).get("verdict", "UNKNOWN"),
+            "evidence": f"missing_count={(robust or {}).get('missing_count', 'n/a')}",
+        },
+        "skeptic": _skeptic_dimension(alpha_id, camp),
     }
-    dims["end_gate"] = {
-        "status": "PASS" if (robust or {}).get("verdict") == "PASS" else "UNKNOWN",
-        "evidence": "robust audit verdict" if robust else "no robust audit",
-    }
-    dims["pc_sc"] = {
-        "status": "PASS" if (row.get("prod_corr") not in (None, "", "UNKNOWN")) else "UNKNOWN",
-        "evidence": row.get("prod_corr", "no PC/SC evidence"),
-    }
-    dims["robust"] = {
-        "status": (robust or {}).get("verdict", "UNKNOWN"),
-        "evidence": f"missing_count={(robust or {}).get('missing_count', 'n/a')}",
-    }
-    skeptic_verdict = (skeptic or {}).get("verdict", "UNKNOWN")
-    dims["skeptic"] = {"status": skeptic_verdict, "evidence": (skeptic or {}).get("reasons", [])}
 
     submit_enabled = all(dims[d]["status"] in {"PASS", "PROCEED"} for d in DIMENSIONS)
     return {
