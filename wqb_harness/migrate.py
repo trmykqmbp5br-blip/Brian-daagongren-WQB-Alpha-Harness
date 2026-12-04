@@ -7,13 +7,46 @@ This module BUILDS a dry-run matrix; it never submits and never calls the platfo
 """
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from typing import Any
 
 from wqb_harness.core.ast_corrector import extract_identifiers
-from wqb_harness.core.config import load_settings
+from wqb_harness.core.config import PACKAGE_ROOT, load_settings
 
 # Regions where the platform forces maxTrade=ON (manual §5.2 / config regions).
 MAX_TRADE_ON_REGIONS = {"ASI", "MEA"}
+_OFFICIAL_SNAPSHOT = PACKAGE_ROOT / "data" / "sim_options_snapshot.json"
+
+
+def _load_official_region_options(
+    snapshot_path: str | Path | None = None,
+) -> dict[tuple[str, int], dict[str, list[str]]]:
+    """Index the official API snapshot by (Region, Delay) -> universes/neutralizations.
+
+    Reads only the local snapshot rows; never calls the platform. Returns an empty
+    mapping if the snapshot is missing/malformed so callers fall back to settings.
+    """
+    path = Path(snapshot_path or _OFFICIAL_SNAPSHOT)
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return {}
+    out: dict[tuple[str, int], dict[str, list[str]]] = {}
+    for row in (data.get("rows") or []):
+        if not isinstance(row, dict):
+            continue
+        region = str(row.get("Region") or "").strip().upper()
+        if not region:
+            continue
+        key = (region, int(row.get("Delay", 1)))
+        out[key] = {
+            "universe": [str(u).upper() for u in (row.get("Universe") or [])],
+            "neutralization": [str(n).upper() for n in (row.get("Neutralization") or [])],
+        }
+    return out
 
 
 def _region_cfg(cfg: dict[str, Any], region: str) -> dict[str, Any]:
@@ -41,11 +74,37 @@ def migrate_settings(
     max_trade = "ON" if region in MAX_TRADE_ON_REGIONS else str(
         rcfg.get("max_trade") or source.get("max_trade") or "OFF"
     ).upper()
+    # Official snapshot first: validate/fallback universe by (region, delay).
+    snapshot = _load_official_region_options()
+    delay = int(source.get("delay", 1))
+    official = snapshot.get((region, delay)) or snapshot.get((region, 1)) or {}
     universe = str(source.get("universe") or "TOP3000").upper()
+    allowed_universes = [str(u).upper() for u in (official.get("universe") or [])]
+    universe_source = "snapshot"
+    if allowed_universes:
+        if universe not in allowed_universes:
+            gap["universe"] = {
+                "requested": universe, "allowed": allowed_universes,
+                "fallback": allowed_universes[0],
+            }
+            universe = allowed_universes[0]
+    else:
+        # No snapshot row (e.g. MEA): fall back to settings.yaml region config.
+        universe_source = "settings-fallback"
+        fallback_universe = str(rcfg.get("universe") or "").upper()
+        if fallback_universe and universe != fallback_universe:
+            gap["universe"] = {
+                "requested": universe,
+                "allowed": [fallback_universe],
+                "fallback": fallback_universe,
+                "source": "settings",
+            }
+            universe = fallback_universe
     return {
         "region": region,
         "universe": universe,
-        "delay": int(source.get("delay", 1)),
+        "universe_source": universe_source,
+        "delay": delay,
         "neutralization": neutralization,
         "decay": int(source.get("decay", 0)),
         "truncation": float(source.get("truncation", 0.08)),
@@ -107,5 +166,5 @@ def migration_matrix(
 
 __all__ = [
     "migrate_settings", "migrate_expression", "migration_matrix",
-    "MAX_TRADE_ON_REGIONS",
+    "_load_official_region_options", "MAX_TRADE_ON_REGIONS",
 ]

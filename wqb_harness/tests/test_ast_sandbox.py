@@ -28,7 +28,8 @@ def test_decay_alias_self_heal(tmp_path):
     t = time.time()
     res = check_expression("ts_decay_exponential(close, d=10)", cfg={})
     assert time.time() - t < 1.0
-    assert res.repaired_expression == "ts_decay_exp_window(close, 10)"
+    # Registry lacks ts_decay_exp_window -> dynamic fallback to ts_decay_linear.
+    assert res.repaired_expression == "ts_decay_linear(close, 10)"
 
 
 def test_bare_vector_wrapped(tmp_path):

@@ -459,7 +459,17 @@ def repair_expression(expr: str) -> tuple[str, list[str]]:
     repaired_tree = transformer.visit(tree)
     ast.fix_missing_locations(repaired_tree)
     repaired_str = _unparse_fastexpr_node(repaired_tree, restore_c_logic=used_c_logic)
-    return repaired_str, transformer.repairs
+    repairs = list(transformer.repairs)
+    # Dynamic decay-alias fallback: the registry may lack ts_decay_exp_window.
+    # Never edit operators_registry.json; rewrite to ts_decay_linear instead.
+    if "ts_decay_exp_window" in repaired_str:
+        from wqb_harness.core.config import DEFAULT_DATA_DIR
+
+        whitelist = load_operator_whitelist(DEFAULT_DATA_DIR / "operators_registry.json")
+        if whitelist and "ts_decay_exp_window" not in whitelist and "ts_decay_linear" in whitelist:
+            repaired_str = repaired_str.replace("ts_decay_exp_window", "ts_decay_linear")
+            repairs.append("alias:ts_decay_exp_window->ts_decay_linear(registry fallback)")
+    return repaired_str, repairs
 
 
 def load_operator_whitelist(registry_path: str | Path) -> set[str]:

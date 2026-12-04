@@ -16,8 +16,11 @@ from wqb_harness.core.ast_corrector import (
 def test_alias_and_ts_window_keyword_repair() -> None:
     expr = "ts_decay_exponential(ts_delta(a - b, d=5), d=10)"
     repaired, repairs = repair_expression(expr)
-    assert repaired == "ts_decay_exp_window(ts_delta(a - b, 5), 10)"
+    # ts_decay_exp_window is absent from the current registry, so the dynamic
+    # fallback rewrites to ts_decay_linear and records both repairs.
+    assert repaired == "ts_decay_linear(ts_delta(a - b, 5), 10)"
     assert any("ts_decay_exponential->ts_decay_exp_window" in r for r in repairs)
+    assert any("ts_decay_linear" in r for r in repairs)
 
     repaired2, _ = repair_expression("ts_moving_average(std(close, window=20), lookback=5)")
     assert repaired2 == "ts_mean(ts_std_dev(close, 20), 5)"
