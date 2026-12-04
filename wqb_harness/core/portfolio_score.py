@@ -1,6 +1,13 @@
 """T05: single portfolio-value metric (portfolio_score) based on Delta Sharpe.
 
 Baseline OS book is computed once; each candidate is scored in O(T).
+
+Step 0 downgrade (semantic only, no API/behavior change): this module is NO LONGER
+an admission gate.  It is kept intact and is now used solely as an auxiliary
+sort column ``rank_score`` in ``alpha-index.tsv``.  Hard admission belongs to
+the non-compensatory gates in ``core/gates.py`` and to the manual confirmation
+desk; never treat a positive ``score`` here as a pass.  See the refactor manual
+§0.1 ("portfolio_score 降级").
 """
 from __future__ import annotations
 

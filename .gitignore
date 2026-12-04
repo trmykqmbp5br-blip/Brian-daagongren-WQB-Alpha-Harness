@@ -64,3 +64,9 @@ wqb_harness/data/_map_*.py
 wqb_harness/waves/
 wqb_harness/specs/
 reference/quantflow/
+
+# Step 0: control-plane state + raw campaign batches are local-only, never commit.
+# (.state/ holds sessions/locks/fingerprints; campaigns/*/batches/ holds raw sim JSON.)
+.state/
+campaigns/*/batches/
+pnl_store/
