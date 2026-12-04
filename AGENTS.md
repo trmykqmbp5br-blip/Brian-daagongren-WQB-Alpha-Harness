@@ -34,14 +34,14 @@
 
 ## 2. 阶段与不可跳闸门
 
-### 2.1 单役主链（Station 1→4）
-```
-prepare-hypothesis/prepare-seeds → ingest-*        # Station 1：假说 + 证伪 + KB 引文
-prepare-evolve/prepare-optimize  → ingest-*        # Station 2：规则 B 配对 + 3+1/6+2 手术
-prepare-audit                   → ingest-audit     # Station 3：双面辩论 + 去冗余消融 → PENDING_REVIEW
-prepare-distill                 → ingest-distill   # Station 4：DeltaGate 突破 → Playbook
-```
-统一用 `solve-task --task <path> --ingest` 执行 `auto_llm` / `agy`。状态机由 Python 独占驱动。
+### 2.1 工序技能链（9 个正交 Skill）
+单役按工序依次加载 `.agents/skills/<name>/SKILL.md`（详见 §1.2 技能路由表）：
+`wqb-orchestrator`（开工）→ `wqb-research`（选数据集）→ `wqb-generator`（起草 8 式）→
+`wqb-precheck`（预检）→ **`wqb sim`**（回测）→ `wqb-repair`（症状手术）/ `wqb-robustness`（稳健闸）→
+`wqb-skeptic-gate`（出口裁决）→ `wqb-migrate`（跨区放大）/ `wqb-session-close`（收尾固化）。
+
+> Step 5 起旧的 `prepare-hypothesis` / `prepare-evolve` / `solve-task` Station 1→4 过渡链路已废弃，
+> 禁止再按旧入口调用；一切经 `wqb` CLI + 9 个 Skill 控制平面。
 
 ### 2.2 状态主干（单 trunk，不可回退）
 `QUICK_CANDIDATE`（run-wave QUICK / QUICK_AMPLIFY）→ `PROMISING`（promote-quick + FULL 0-FAIL + dsr +

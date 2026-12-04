@@ -73,6 +73,17 @@ def build_parser() -> argparse.ArgumentParser:
             sub.add_argument("--original-sharpe", type=float, required=True)
             sub.add_argument("--variant-sharpes", default=None, help="JSON file of variant->sharpe")
             continue
+        if name == "kb":
+            sub = subs.add_parser(name, help=help_text)
+            k = sub.add_subparsers(dest="kb_cmd")
+            sp = k.add_parser("search", help="FTS5 summary table (Top-7 + 3 explore)")
+            sp.add_argument("query")
+            sp.add_argument("--top", type=int, default=7)
+            sp.add_argument("--explore", type=int, default=3)
+            sp.add_argument("--region", default="")
+            sp2 = k.add_parser("read", help="Read one KB markdown by id/path")
+            sp2.add_argument("item_id")
+            continue
         sub = subs.add_parser(name, help=help_text)
         # Skeleton: each subcommand accepts pass-through args so later steps can
         # extend without breaking the entry point.
@@ -205,6 +216,31 @@ def main(argv: list[str] | None = None) -> int:
             f"audit={result['audit_file']}"
         )
         return 0 if result["verdict"] == "PASS" else 1
+
+    if args.command == "kb":
+        from wqb_harness.core.kb_store import KBStore
+
+        kb = KBStore()
+        if args.kb_cmd == "search":
+            entries, total = kb.search_layer2(
+                args.query, top_core=args.top, random_explore=args.explore
+            )
+            # Compact single-line-per-hit summary table (no bodies in stdout).
+            for e in entries:
+                eid = getattr(e, "prescription_id", "") or getattr(e, "item_id", "")
+                summary = (getattr(e, "title", "") or getattr(e, "text", "") or "")[:60]
+                print(f"{eid}\t{str(summary).replace(chr(9), ' ').replace(chr(10), ' ')}")
+            print(f"kb search hits={len(entries)} total_indexed={total}")
+            return 0
+        if args.kb_cmd == "read":
+            try:
+                print(kb.read_markdown_doc(args.item_id))
+            except ValueError as exc:
+                print(f"kb read FAILED: {exc}", file=sys.stderr)
+                return 1
+            return 0
+        print("kb: unknown subcommand", file=sys.stderr)
+        return 2
 
     # Skeleton subcommands are registered but not yet implemented.
     # Fail closed: an unimplemented or illegal invocation must never look like success.
