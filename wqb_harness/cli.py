@@ -23,6 +23,7 @@ SUBCOMMANDS: tuple[tuple[str, str], ...] = (
     ("state", "State governance / constitution guard"),
     ("migrate", "Cross-region / cross-universe alpha migration"),
     ("daemon", "Outer-loop 3+1 slot scheduler"),
+    ("review", "Five-dimension confirmation health card (read-only)"),
 )
 
 
@@ -92,6 +93,17 @@ def build_parser() -> argparse.ArgumentParser:
             sub.add_argument("--targets", required=True, help="Comma-separated regions")
             sub.add_argument("--available-fields", default=None, help="JSON list of available field ids")
             sub.add_argument("--dry-run", action="store_true")
+            continue
+        if name == "daemon":
+            sub = subs.add_parser(name, help=help_text)
+            sub.add_argument("--region", default="USA")
+            sub.add_argument("--dry-run", action="store_true")
+            sub.add_argument("--stop-file", default=None)
+            continue
+        if name == "review":
+            sub = subs.add_parser(name, help="Five-dimension confirmation health card")
+            sub.add_argument("--alpha-id", required=True)
+            sub.add_argument("--campaign", required=True)
             continue
         sub = subs.add_parser(name, help=help_text)
         # Skeleton: each subcommand accepts pass-through args so later steps can
@@ -275,6 +287,33 @@ def main(argv: list[str] | None = None) -> int:
                 f"neut={s['neutralization']}\tready={row['ready']}\tgaps={gaps}"
             )
         print(f"migrate alpha={args.alpha_id} mode=DRY_RUN submitted=False targets={len(targets)}")
+        return 0
+
+    if args.command == "daemon":
+        from wqb_harness.daemon_scheduler import plan_slots
+
+        plan = plan_slots(
+            region=args.region,
+            stop_file=args.stop_file,
+        )
+        if plan.get("stopped"):
+            print(f"daemon STOPPED: {plan['reason']}", file=sys.stderr)
+            return 1
+        print(
+            f"daemon region={plan['region']} mode={plan['mode']} "
+            f"inventory={plan['inventory']} caps={plan['caps']} "
+            f"launched={plan['launched']}"
+        )
+        if plan.get("goal"):
+            print(plan["goal"])
+        return 0
+
+    if args.command == "review":
+        from wqb_harness.confirmation_desk import build_health_card, summarize_card
+
+        card = build_health_card(args.alpha_id, args.campaign)
+        print(summarize_card(card))
+        # Fail closed: a non-enabled submit button is a normal read-only result.
         return 0
 
     # Skeleton subcommands are registered but not yet implemented.
