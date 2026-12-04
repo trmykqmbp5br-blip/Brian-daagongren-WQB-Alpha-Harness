@@ -123,3 +123,35 @@ def test_invalidate_works_even_when_called_after_sync_failure(tmp_path):
     done = ctx.invalidate_sibling_selfcorr(camp=camp, alpha_id="A1", region="USA")
     assert done == ["A2"]
     assert not (audits / "selfcorr_A2.json").exists()
+
+
+def test_markdown_frontmatter_import_preserves_identity(tmp_path):
+    """Real forum exports carry YAML frontmatter; the old importer used the
+    literal first line ("---") as the title, collapsing every post onto the same
+    name and discarding item_id/votes/tags."""
+    cfg, store = _sandbox(tmp_path)
+    post = tmp_path / "forum_10263359151383_sample.md"
+    fm = ("---\n"
+          'title: "[BRAIN TIPS] densify and group operators"\n'
+          "type: forum_insight\n"
+          "item_id: 10263359151383\n"
+          "votes: 7\n"
+          "tags: [forum, python_alpha_and_tracks]\n"
+          "---\n\n"
+          "# Body heading\n\n"
+          "The densify(x) operator re-indexes grouping fields.\n")
+    post.write_text(fm, encoding="utf-8")
+    mgr = KBSyncManager(store, config=cfg)
+    assert mgr.import_markdown_file(post) == 1
+    with store._connect_fts() as conn:
+        row = conn.execute(
+            "SELECT item_id, title, vote_count, source_type FROM community_items"
+        ).fetchone()
+    assert row["item_id"] == "10263359151383"   # real platform id, not an md5
+    assert row["title"].startswith("[BRAIN TIPS] densify")
+    assert row["vote_count"] == 7
+    assert row["source_type"] == "forum"
+    # The frontmatter block must NOT leak into the searchable body.
+    with store._connect_fts() as conn:
+        body = conn.execute("SELECT qa_summary FROM community_items").fetchone()[0]
+    assert not body.startswith("---")

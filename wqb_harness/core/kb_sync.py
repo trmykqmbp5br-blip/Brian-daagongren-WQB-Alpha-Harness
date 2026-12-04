@@ -345,10 +345,59 @@ class KBSyncManager:
             imported += 1
         return imported
 
+    _FM_RE = None
+
+    @staticmethod
+    def _split_frontmatter(content: str) -> tuple[dict[str, Any], str]:
+        """Parse a leading YAML-ish frontmatter block (key: value, one per line).
+
+        Google-Docs / forum exports carry title, item_id, votes and tags there.
+        Without this the importer used the literal first line ("---") as the
+        title, so every export collapsed onto the same name and real ids were lost.
+        """
+        if not content.startswith("---"):
+            return {}, content
+        lines = content.splitlines()
+        end = None
+        for i in range(1, len(lines)):
+            if lines[i].strip() == "---":
+                end = i
+                break
+        if end is None:
+            return {}, content
+        meta: dict[str, Any] = {}
+        for raw in lines[1:end]:
+            if ":" not in raw:
+                continue
+            key, _, val = raw.partition(":")
+            meta[key.strip().lower()] = val.strip().strip('"').strip("'")
+        return meta, "\n".join(lines[end + 1:]).strip()
+
     def import_markdown_file(self, path: Path) -> int:
         content = path.read_text(encoding="utf-8").strip()
         if not content:
             return 0
+        meta, body = self._split_frontmatter(content)
+        if meta:
+            # Frontmatter export: keep the REAL item_id / votes / tags so the
+            # Layer 2 row stays traceable back to the platform post.
+            raw_id = str(meta.get("item_id") or "").strip()
+            item_id = raw_id or hashlib.md5(
+                f"md:{path.name}".encode("utf-8")).hexdigest()[:12]
+            title = (meta.get("title") or path.stem).strip()
+            try:
+                votes = int(float(meta.get("votes") or 0))
+            except (TypeError, ValueError):
+                votes = 0
+            tags = str(meta.get("tags") or "").strip("[]")
+            self.kb_store.upsert_community_item(
+                item_id=item_id, source_type="forum", title=title,
+                symptom_tags=tags, keywords=tags,
+                qa_summary=truncate_at_structure_boundary(
+                    body, self.markdown_import_max_chars),
+                vote_count=votes, post_date="", is_cleaned=0,
+            )
+            return 1
         first_line = content.splitlines()[0].lstrip("#").strip() or path.stem
         item_id = hashlib.md5(f"md:{path.name}:{first_line}".encode("utf-8")).hexdigest()[:12]
         self.kb_store.upsert_community_item(
