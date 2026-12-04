@@ -264,6 +264,47 @@ def test_exhaustion_evidence_persists_in_pack():
     assert pack["mode"] == "exhaustion"
 
 
+def test_exhaustion_evidence_requires_nonempty_term_sets():
+    pack = _exhaustion_pack(positive=(), negative=())
+    raw = {"verdict": "PROCEED", "risks": ["r1", "r2"]}
+    result = validate_exhaustion_claim(raw, pack)
+    assert result["verdict"] == "REJECT"
+    assert any("positive_terms" in r for r in result["reasons"])
+    assert any("negative_terms" in r for r in result["reasons"])
+
+
+def test_cli_pack_and_verify_skeptic_exhaustion(tmp_path):
+    """End-to-end: state pack-skeptic -> verify-skeptic --mode exhaustion."""
+    from wqb_harness.cli import main
+
+    camp = tmp_path / "camp"
+    camp.mkdir()
+    bundle = {
+        "checks": [],  # no readiness checks needed in exhaustion mode
+        "exhaustion_evidence": _exhaustion_pack()["exhaustion_evidence"],
+    }
+    bundle_file = tmp_path / "bundle.json"
+    bundle_file.write_text(json.dumps(bundle), encoding="utf-8")
+    assert main(["state", "pack-skeptic", "--alpha-id", "E3",
+                 "--input", str(bundle_file), "--campaign", str(camp)]) == 0
+    pack = json.loads((camp / "audits" / "skeptic_pack_E3.json").read_text(encoding="utf-8"))
+    assert pack["mode"] == "exhaustion"
+
+    verdict_file = tmp_path / "verdict.json"
+    verdict_file.write_text(json.dumps({
+        "pack_sha256": pack["pack_sha256"],
+        "verdict": "PROCEED",
+        "risks": ["r1", "r2"],
+    }), encoding="utf-8")
+    assert main(["state", "verify-skeptic", "--alpha-id", "E3",
+                 "--verdict-file", str(verdict_file),
+                 "--campaign", str(camp), "--mode", "exhaustion"]) == 0
+    signed = json.loads((camp / "audits" / "skeptic_verdict_E3.json").read_text(encoding="utf-8"))
+    assert signed["signed_by"] == "VALIDATE_VERDICT"
+    assert signed["mode"] == "exhaustion"
+    assert signed["pack_sha256"] == pack["pack_sha256"]
+
+
 # --- Task 6: operator_contracts AST holes ----------------------------------
 
 def test_extract_number_handles_signed_and_bool():

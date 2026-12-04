@@ -108,9 +108,13 @@ def validate_exhaustion_claim(
         if val is None or val == "" or val == [] or val == {}:
             reasons.append(f"exhaustion dimension '{dim}' is empty")
 
-    overlap = _overlap_ratio(
-        evidence.get("positive_terms"), evidence.get("negative_terms")
-    )
+    positive = evidence.get("positive_terms")
+    negative = evidence.get("negative_terms")
+    if not positive:
+        reasons.append("positive_terms is empty")
+    if not negative:
+        reasons.append("negative_terms is empty")
+    overlap = _overlap_ratio(positive, negative)
     if overlap >= MAX_EVIDENCE_OVERLAP:
         reasons.append(
             f"evidence term overlap {overlap:.1%} >= {MAX_EVIDENCE_OVERLAP:.0%} "
@@ -148,15 +152,18 @@ def validate_verdict(
     if verdict.get("pack_sha256") != expected_hash:
         reasons.append("pack_sha256 mismatch (verdict cannot be trusted)")
 
-    evidence = pack.get("evidence_completeness", {}) or {}
-    if not evidence.get("complete", False):
-        reasons.append(f"evidence incomplete: {evidence.get('missing', [])}")
-    pending = [
-        c.get("name", "?") for c in (pack.get("checks") or [])
-        if str(c.get("result", "")).upper() == "PENDING"
-    ]
-    if pending:
-        reasons.append(f"PENDING checks: {', '.join(pending)}")
+    # Single-alpha evidence completeness and PENDING checks apply to readiness
+    # verdicts only: an exhaustion claim is about search breadth, not one alpha.
+    if mode == "readiness":
+        evidence = pack.get("evidence_completeness", {}) or {}
+        if not evidence.get("complete", False):
+            reasons.append(f"evidence incomplete: {evidence.get('missing', [])}")
+        pending = [
+            c.get("name", "?") for c in (pack.get("checks") or [])
+            if str(c.get("result", "")).upper() == "PENDING"
+        ]
+        if pending:
+            reasons.append(f"PENDING checks: {', '.join(pending)}")
 
     risks = verdict.get("risks") or []
     if not isinstance(risks, list) or len(risks) < 2:

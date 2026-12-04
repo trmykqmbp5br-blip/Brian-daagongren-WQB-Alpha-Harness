@@ -76,8 +76,15 @@ def validate_operator_contracts(
     min_args_map: dict[str, int] = {str(k): int(v) for k, v in (c.get("min_total_args") or {}).items()}
     enum_map: dict[str, dict[str, list[str]]] = c.get("enum_keywords") or {}
     range_map: dict[str, dict[str, list[float]]] = c.get("range_keywords") or {}
-    max_total_args = int(c.get("max_total_args", 0) or 0)
-    if not (min_args_map or enum_map or range_map or max_total_args):
+    # dict[op] -> per-operator ceiling; a bare int is a global fallback.
+    raw_max = c.get("max_total_args", 0) or 0
+    if isinstance(raw_max, dict):
+        max_args_map: dict[str, int] = {str(k): int(v) for k, v in raw_max.items()}
+        max_args_global = 0
+    else:
+        max_args_map = {}
+        max_args_global = int(raw_max)
+    if not (min_args_map or enum_map or range_map or max_args_map or max_args_global):
         return []
 
     from wqb_harness.core.ast_corrector import _fastexpr_to_python
@@ -100,12 +107,15 @@ def validate_operator_contracts(
         if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Name):
             continue
         op = node.func.id
+        if op == "__wqb_ternary__":
+            continue  # internal FastExpr helper, not a platform operator
         total_args = len(node.args) + len(node.keywords)
 
-        if max_total_args and total_args > max_total_args:
+        cap = max_args_map.get(op, max_args_global)
+        if cap and total_args > cap:
             errors.append(
                 "operator '" + op + "' has " + str(total_args)
-                + " argument(s), exceeds max_total_args " + str(max_total_args),
+                + " argument(s), exceeds max_total_args " + str(cap),
             )
 
         required = min_args_map.get(op)

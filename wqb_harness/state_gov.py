@@ -131,10 +131,11 @@ def save_current_from_input(
         raise ValueError(f"CURRENT.json exceeds {CURRENT_LIMIT_BYTES} bytes")
     digest = hashlib.sha256(body.encode("utf-8")).hexdigest()
     final = {**body_doc, "sha256": digest}
-    atomic_write_text(
-        camp / "CURRENT.json", json.dumps(final, ensure_ascii=False, sort_keys=True, indent=2)
-    )
-    return {"sha256": digest, "bytes": len(body.encode("utf-8"))}
+    final_body = json.dumps(final, ensure_ascii=False, sort_keys=True, indent=2)
+    if len(final_body.encode("utf-8")) > CURRENT_LIMIT_BYTES:
+        raise ValueError(f"CURRENT.json exceeds {CURRENT_LIMIT_BYTES} bytes")
+    atomic_write_text(camp / "CURRENT.json", final_body)
+    return {"sha256": digest, "bytes": len(final_body.encode("utf-8"))}
 
 
 def verify_current(campaign_dir: str | Path) -> dict[str, Any]:
@@ -215,6 +216,7 @@ def dispatch(args: object) -> int:
                 prod_corr=bundle.get("prod_corr"),
                 margin_bps=bundle.get("margin_bps"),
                 campaign_dir=args.campaign,
+                exhaustion_evidence=bundle.get("exhaustion_evidence"),
             )
         except ValueError as exc:
             print(f"state pack-skeptic FAILED: {exc}", file=sys.stderr)

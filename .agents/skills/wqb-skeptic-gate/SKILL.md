@@ -6,7 +6,8 @@ description: Independent adversarial verdict at the submission exit. Activate wh
 # Skeptic Gate — 独立对抗质询
 
 ## 触发条件
-- 任一 alpha 宣称达标、准备进入人工确认台之前。
+- 任一 alpha 宣称达标、准备进入人工确认台之前（`--mode readiness`）。
+- Agent 宣称穷尽、要求换库/换赛道时（`--mode exhaustion`）：须交五维探索证据 + 正反举证词。
 
 ## 输入契约
 - ≤8KB 任务包：`wqb state pack-skeptic --alpha-id <ID> --input bundle.json --campaign <dir>`
