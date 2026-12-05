@@ -141,12 +141,11 @@ class JobRegistry:
     def terminate_all(self) -> None:
         """Terminate + reap any subprocesses still running (called on server shutdown).
 
-        BUGFIX (Windows): the reader thread holds `proc.stdout` and calls `proc.wait()`.
-        Leaving a finished process un-reaped leaks its pipe/handle; a later
-        `subprocess.run` in the same interpreter then fails with
-        `PermissionError: [WinError 5]`. Measured as a full-suite-only failure of
-        test_doc_cli_contract::test_cli_streams_through_a_pipe. Terminate, WAIT for
-        reaping, and close the pipe so the handle is released deterministically.
+        Terminate, wait for reaping, then close the pipe, so no child or reader
+        thread outlives the server. Note: a PermissionError [WinError 5] was once
+        attributed to unreaped children here; that attribution was wrong - it came
+        from a local security agent blocking CreateProcess. This method is kept
+        because deterministic cleanup is correct on its own terms.
         """
         with self._lock:
             procs = list(self._procs.values())

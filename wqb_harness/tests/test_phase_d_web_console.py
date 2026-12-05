@@ -186,9 +186,11 @@ def test_web_console_serves_ui_overview_kb_editor_and_zero_key_job_flow(tmp_path
     finally:
         server.shutdown()
         server.server_close()
-        # BUGFIX: without this the spawned prepare-seeds child is never reaped and
-        # its pipe handle leaks into the rest of the pytest session, breaking any
-        # later subprocess call with PermissionError [WinError 5] on Windows.
+        # Reap the prepare-seeds child so it never outlives the test. (An earlier
+        # version of this comment blamed a WinError 5 seen in this suite on a
+        # leaked pipe handle; that was a misdiagnosis - the real cause was a local
+        # security agent blocking CreateProcess. The reaping is still correct, just
+        # not the fix for that.)
         ctx.jobs.terminate_all()
 
 
@@ -226,6 +228,5 @@ def test_web_console_auth_guards(tmp_path: Path) -> None:
     finally:
         server.shutdown()
         server.server_close()
-        # BUGFIX: this server also runs a JobRunner; without reaping it can keep
-        # sockets/handles alive into later tests (same WinError 5 class of failure).
+        # This server also runs a JobRunner; reap it so nothing outlives the test.
         ctx.jobs.terminate_all()
