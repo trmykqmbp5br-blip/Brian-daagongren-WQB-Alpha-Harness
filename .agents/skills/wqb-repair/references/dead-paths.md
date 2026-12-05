@@ -40,3 +40,6 @@
 - 禁止 `(ladder_value or 0) < limit`：纯 ATOM 无 `IS_LADDER_SHARPE`，压成 `0` 会静默杀光整批。
 - `WQBAdapter(config=cfg, storage=storage)` 必须关键字传参；`SimResult` 利润率属性为 `margin_bps`。
 - `evaluate_ra_checks(res.checks or [])` 返回 3 元组 `(fail_cnt, failed_checks, diag_warns)`。
+- batch_id=eur_ra_2026W49/b7 | fail_label=EUR_anl69_rankspread_repair_exhausted | fail_basis=8 腿单轴修复族 best Sh 1.02（符号翻转 9q8Ya9lo，2Y -0.55 恶化）/1.01（QPOM2nOg ts_decay_linear15，mgn 89→102bps 唯一有效抬升轴）；quantile-cauchy→gaussian 即崩 1.04→0.68；hump/winsorize/group_rank(country) 全 ≤0.6；全族 2Y 0.03-0.20 结构性近端衰减 | sample_n=8
+- batch_id=deu_2026W49/b6 | fail_label=DEU_fnd6_valuation_momentum_axis_dead | fail_basis=fnd6 估值动量主轴 8/8 QUICK Sh 0.46-0.87（最佳 ZYg6WMlZ 0.87/2Y 0.55/mgn 26.5bps），piy/iby level+126d/252d ts_delta 全形态（add/group_rank/quantile/signed_power/revty 卫星）不成立 | sample_n=8
+- batch_id=theme_2026W49/b3a | fail_label=EUR_TOP2500_pv_probe_platform_stall | fail_basis=2 腿提交、0 腿返回：EUR/TOP2500 QUICK 模拟 3600s 轮询超时复现 2 次（4 个 sim id 残留，DELETE 清理 404/400），平台级故障非信号证死；证伪规则 best<0.80 无法执行判 UNKNOWN | sample_n=2

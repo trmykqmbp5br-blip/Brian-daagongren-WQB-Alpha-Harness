@@ -72,6 +72,12 @@ def build_parser() -> argparse.ArgumentParser:
             # the manual check run under the IDENTICAL facts.
             sub.add_argument("--history-db", default=None,
                              help="wqb_state.db used as the history source (same as sim --db)")
+            # explore/repair/diagnose consult the history store by DEFAULT now (a
+            # duplicate check that can be skipped by forgetting a flag is not a
+            # check). This is the explicit, auditable way to turn it off.
+            sub.add_argument("--no-history", action="store_true",
+                             help="Skip the historical duplicate check (explore/repair/"
+                                  "diagnose consult it by default)")
             sub.add_argument("--sim-mode", default=None, choices=("QUICK", "FULL"),
                              help="Simulation mode this draft will run under")
             sub.add_argument("--force-repair", action="store_true",
@@ -556,8 +562,10 @@ def main(argv: list[str] | None = None) -> int:
         # reproduce known work; explore/repair/diagnose are forced on by `mode`.
         _pc = _build_pc(
             _draft_doc, db=getattr(args, "history_db", None), cfg=_load_cfg(),
-            live=bool(getattr(args, "history_db", None)), mode=_pmode,
+            live=(bool(getattr(args, "history_db", None))
+                  and not getattr(args, "no_history", False)), mode=_pmode,
             sim_mode_override=getattr(args, "sim_mode", None),
+            skip_history=bool(getattr(args, "no_history", False)),
         )
         _sim_mode = getattr(args, "sim_mode", None) or _pc["sim_mode"]
         report = precheck_from_file(

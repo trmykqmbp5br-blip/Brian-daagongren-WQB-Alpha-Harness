@@ -252,12 +252,19 @@ def _budget_mix(campaign_dir) -> dict[str, Any]:
 
 
 def _rotation_check(campaign_dir) -> list[str]:
-    """§3: same-library rotation red line, read from the ledger only.
+    """L2: same-library rotation red line, read from the ledger only.
 
-    Two deterministic triggers, both from Post 42525132903831: three independent
-    representatives all above 0.75 ProdCorr, or >= 48 legs across >= 4 operator
-    families with nothing above NEXT_ROUND_REPAIR. Continuing to polish a library
-    that hit either line is what "雕花" means, so the briefing says it out loud.
+    Two deterministic triggers, both from Post 42525132903831:
+
+      1. three independent representatives all above 0.75 ProdCorr;
+      2. nothing at NEXT_ROUND_REPAIR or better across ENOUGH COVERAGE.
+
+    The second one used to be a bare row count (>= 48), which is a claim about
+    effort rather than about coverage. It now requires >= 20 EVIDENTIAL rows
+    (TECH_FAIL and DROP_HARD excluded - neither measured a direction) AND >= 3
+    operator themes AND >= 2 neutralisation axes. Short of that the briefing emits
+    NOT_READY_FOR_EXHAUSTION and lists what is still untried. This only moves
+    compute; it never writes a permanent death (that is L3, behind a human).
     """
     from wqb_harness.brief import resolve_campaign as _rc
 
@@ -292,14 +299,125 @@ def _rotation_check(campaign_dir) -> list[str]:
     if high_pc >= 3:
         alerts.append(f"prod_corr>0.75 on {high_pc} representatives -> change library")
 
+    # L2 (revision 3) - TWO defects in the old bare row-count trigger:
+    #  1. it counted EVERY row, including TECH_FAIL (the simulator never ran) and
+    #     DROP_HARD (a structural rejection: units / concentration / turnover).
+    #     Those are not evidence about a direction, so a run of timeouts could
+    #     "exhaust" a healthy library;
+    #  2. it asked only "are there 48 rows", never "how much of the space was
+    #     actually covered". 120 legs down ONE operator family is not exhaustion,
+    #     it is one road with a wall at the end.
+    from wqb_harness.core.dead_claim import coverage, evidential_rows, missing_dimensions
+    from wqb_harness.core.dead_claim import MIN_EVIDENCE_ROWS
+
+    evidential = evidential_rows(camp)
+    cov = coverage(camp)
     productive = {"PROMOTE_FULL", "NEXT_ROUND_REPAIR"}
-    if len(rows) >= 48 and not any(
-        str(r.get("next_action") or "") in productive for r in rows
-    ):
-        alerts.append(
-            f"{len(rows)} legs with no repair-or-better candidate -> change library"
-        )
+    nothing_useful = not any(
+        str(r.get("next_action") or "") in productive for r in evidential
+    )
+    if nothing_useful and len(evidential) >= MIN_EVIDENCE_ROWS:
+        gaps = missing_dimensions(cov)
+        if not gaps:
+            alerts.append(
+                "FROZEN_READY {} evidential legs across {} themes / {} neutralization(s) "
+                "with no repair-or-better candidate -> change library".format(
+                    cov["sample_n"], cov["theme_count"], cov["neutralization_count"],
+                )
+            )
+        else:
+            # The operator asked to rotate before the space was covered. Say what is
+            # still untried instead of agreeing - that IS the difference between a
+            # justified rotation and giving up early.
+            alerts.append(
+                "NOT_READY_FOR_EXHAUSTION "
+                + "; ".join(gaps)
+                + " -> keep exploring (only {} evidential legs so far)".format(
+                    cov["sample_n"],
+                )
+            )
     return alerts
+
+
+def _near_gate_repair_active(camp, cfg, batches) -> bool:
+    """L2 exemption: is a legitimate near-gate repair still in progress?
+
+    The stall counter answers "did the last N batches produce anything?", but a
+    repair round is BY DESIGN a batch that mostly fails: it exists because the
+    parent was already at the repair tier and is being pushed over the line. If
+    the parent reached NEXT_ROUND_REPAIR and still has rounds left under
+    precheck_repair_max_rounds, the axis is being worked - freezing it would
+    sabotage the one seed closest to paying for itself.
+    """
+    from wqb_harness.ledger_digest import read_index_rows
+
+    eg = cfg.get("expression_gate") or {}
+    max_rounds = int(eg.get("precheck_repair_max_rounds", 2))
+    rows = read_index_rows(camp)
+    if not rows:
+        return False
+    # Any parent that ever reached the repair tier is a live candidate; count how
+    # many repair BATCHES it has spent and compare against the cap.
+    productive_parents = {
+        str(r.get("alpha_id") or "")
+        for r in rows
+        if str(r.get("next_action") or "") in {"NEXT_ROUND_REPAIR", "PROMOTE_FULL"}
+    }
+    productive_parents.discard("")
+    if not productive_parents:
+        return False
+    repair_batches = {owner: set() for owner in productive_parents}
+    for row in rows:
+        if str(row.get("mode") or "").strip().lower() != "repair":
+            continue
+        owner = str(row.get("parent_alpha_id") or row.get("alpha_id") or "")
+        if owner in repair_batches:
+            repair_batches[owner].add(str(row.get("batch") or "?"))
+    for _parent, spent in repair_batches.items():
+        if len(spent) < max_rounds:
+            return True
+    return False
+
+
+def _freeze_current_axis(camp, batches, streak: int, pivot_n: int) -> str:
+    """Freeze the axis the stalled batches were working; return its label.
+
+    "The current axis" is the most common signature among the rows of the stalled
+    trailing batches. Reading it from the rows (rather than from the last
+    expression an agent remembers) keeps the freeze honest.
+    """
+    from collections import Counter
+
+    from wqb_harness.core.axis import axis_key, axis_label, axis_signature
+    from wqb_harness.core.axis_freeze import freeze_axis
+    from wqb_harness.ledger_digest import read_index_rows
+
+    stalled_keys = {str(b["batch"]) for b in batches[-streak:]}
+    sigs: Counter = Counter()
+    labels: dict[str, str] = {}
+    raw_sigs: dict[str, dict] = {}
+    for row in read_index_rows(camp):
+        if str(row.get("batch") or "") not in stalled_keys:
+            continue
+        expr = str(row.get("expression") or "")
+        if not expr:
+            continue
+        sig = axis_signature(expr, {"neutralization": row.get("neutralization")})
+        key = axis_key(sig)
+        sigs[key] += 1
+        labels.setdefault(key, axis_label(sig))
+        raw_sigs.setdefault(key, sig)
+    if not sigs:
+        return ""
+    key, _count = sigs.most_common(1)[0]
+    out = freeze_axis(
+        camp,
+        raw_sigs[key],
+        reason="{} consecutive batches with no progress (>= {})".format(streak, pivot_n),
+        batch_range="{}..{}".format(batches[-streak]["batch"], batches[-1]["batch"]),
+        stall_batches=streak,
+    )
+    return labels[key] if out.get("ok") else ""
 
 
 def _stall_brake(campaign_dir) -> list[str]:
@@ -346,12 +464,24 @@ def _stall_brake(campaign_dir) -> list[str]:
         if item["productive"]:
             break
         streak += 1
+    # L2: a near-gate repair in progress is NOT a stall. If the trailing batches
+    # spent their legs on a parent that already produced NEXT_ROUND_REPAIR and
+    # still has rounds left, the axis is being worked, not abandoned - counting
+    # those as "no progress" would freeze the one axis that is closest to paying.
+    if _near_gate_repair_active(camp, cfg, batches):
+        return []
+
     alerts: list[str] = []
     if streak >= pivot_n:
+        # Write the freeze while we are here: the briefing is where the counter
+        # fires, so leaving the ledger to some later command would mean the hard
+        # gate in precheck almost never had anything to read.
+        _frozen = _freeze_current_axis(camp, batches, streak, pivot_n)
         alerts.append(
             f"FORCE_PIVOT {streak} batches with no NEXT_ROUND_REPAIR or better "
             f"(>= {pivot_n}); change field family / operator skeleton before "
             "spending another leg"
+            + (f" [axis FROZEN: {_frozen}]" if _frozen else "")
         )
     elif streak >= warn_n:
         alerts.append(

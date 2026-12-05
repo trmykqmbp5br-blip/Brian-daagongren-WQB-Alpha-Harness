@@ -629,9 +629,12 @@ def test_kb_append_rejects_tech_fail_and_hit_count(tmp_path, monkeypatch):
     assert sg.kb_append("dead-paths", {"batch_id": "B1", "fail_label": "TECH_FAIL",
                                        "fail_basis": "timeout", "sample_n": 2}) == 1
     assert dp.read_text(encoding="utf-8") == "header\n"
+    # L3 (revision 3): a well-formed record is still not enough - the permanent-death
+    # gates are evaluated from the LEDGER, so a record with no campaign_dir is now
+    # refused with exit 2 (was 0 before those gates existed).
     assert sg.kb_append("dead-paths", {"batch_id": "B1", "fail_label": "LOW_SHARPE",
-                                       "fail_basis": "sharpe<1", "sample_n": 2}) == 0
-    assert "batch_id=B1" in dp.read_text(encoding="utf-8")
+                                       "fail_basis": "sharpe<1", "sample_n": 2}) == 2
+    assert dp.read_text(encoding="utf-8") == "header\n"
     sk = tmp_path / "skeletons.md"
     sk.write_text("header\n", encoding="utf-8")
     monkeypatch.setattr(sg, "SKELETONS_FILE", sk)

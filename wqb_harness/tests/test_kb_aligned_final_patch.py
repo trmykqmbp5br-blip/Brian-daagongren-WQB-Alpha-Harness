@@ -1001,3 +1001,199 @@ def test_v9_repair_and_diagnose_caps_come_from_settings_not_a_hardcode(tmp_path)
     )
     assert out.get("code") == "DIAGNOSE_LEGS_PER_SEED_EXCEEDED", out
     assert out.get("cap") == 2, out           # settings value, not a fallback
+
+# ---------------------------------------------------------------------------
+# V10 (revision 3): L1/L2/L3 exit ladder. Each layer must be enforced by CODE,
+# because the whole point is that a spinning agent cannot talk its way past it.
+# ---------------------------------------------------------------------------
+def _ledger_at(camp: Path, rows: list[dict]) -> None:
+    from wqb_harness.ledger_digest import INDEX_COLUMNS
+
+    hdr = "\t".join(INDEX_COLUMNS)
+    body = "\n".join(
+        "\t".join(str(r.get(c, "")) for c in INDEX_COLUMNS) for r in rows
+    )
+    (camp / "alpha-index.tsv").write_text(hdr + "\n" + body + "\n", encoding="utf-8")
+
+
+def test_v10_rotation_needs_coverage_not_just_row_count(tmp_path):
+    """One axis x 25 legs is NOT exhaustion - that is one road with a wall."""
+    from wqb_harness.brief import _rotation_check
+
+    camp = tmp_path / "c"
+    camp.mkdir()
+    _ledger_at(camp, [
+        {"alpha_id": f"A{i}", "expression": "rank(ts_delta(close,5))",
+         "neutralization": "SUBINDUSTRY", "next_action": "DROP_WEAK",
+         "batch": str(i // 8 + 1)}
+        for i in range(25)
+    ])
+    alerts = _rotation_check(camp)
+    assert alerts, "25 legs down one axis must at least say something"
+    assert "NOT_READY_FOR_EXHAUSTION" in alerts[0], alerts
+    assert "themes=0" in alerts[0] or "themes=" in alerts[0]
+
+
+def test_v10_rotation_fires_once_the_space_is_covered(tmp_path):
+    from wqb_harness.brief import _rotation_check
+
+    camp = tmp_path / "c"
+    camp.mkdir()
+    exprs = [
+        "rank(ts_delta(close,5))",
+        "trade_when(rank(close)<0.5, rank(returns), -1)",
+        "rank(ts_backfill(winsorize(close),20))",
+    ]
+    rows = [
+        {"alpha_id": f"B{i}", "expression": exprs[i % 3],
+         "neutralization": ["SUBINDUSTRY", "INDUSTRY"][i % 2],
+         "next_action": "DROP_WEAK", "batch": str(i // 8 + 1)}
+        for i in range(24)
+    ]
+    _ledger_at(camp, rows)
+    alerts = _rotation_check(camp)
+    assert any("FROZEN_READY" in a for a in alerts), alerts
+    assert "themes / 2 neutralization" in alerts[0]
+
+
+def test_v10_rotation_ignores_tech_fail_and_structural_rows(tmp_path):
+    """Timeouts and UNITS kills never measured a direction, so they are not evidence."""
+    from wqb_harness.core.dead_claim import coverage, evidential_rows
+
+    camp = tmp_path / "c"
+    camp.mkdir()
+    _ledger_at(camp, [
+        {"alpha_id": "T1", "expression": "rank(close)", "next_action": "DROP_WEAK",
+         "failure_reason": "TECH_FAIL timeout", "batch": "1"},
+        {"alpha_id": "T2", "expression": "rank(close)", "next_action": "DROP_HARD",
+         "failure_reason": "UNITS", "batch": "1"},
+        {"alpha_id": "T3", "expression": "rank(close)", "next_action": "DROP_WEAK",
+         "batch": "2"},
+    ])
+    assert [r["alpha_id"] for r in evidential_rows(camp)] == ["T3"]
+    assert coverage(camp)["sample_n"] == 1
+
+
+def test_v10_force_pivot_freezes_the_axis_and_precheck_blocks_it(tmp_path):
+    """L2 end-to-end: 5 stalled batches -> freeze -> precheck refuses that axis."""
+    from wqb_harness.ast_sandbox import precheck_batch
+    from wqb_harness.brief import _stall_brake
+    from wqb_harness.core.axis_freeze import read_frozen
+
+    camp = tmp_path / "c"
+    camp.mkdir()
+    _ledger_at(camp, [
+        {"alpha_id": f"A{i}", "expression": "rank(ts_delta(close,5))",
+         "neutralization": "SUBINDUSTRY", "next_action": "DROP_WEAK",
+         "mode": "explore", "batch": str(i)}
+        for i in range(1, 6)
+    ])
+    alerts = _stall_brake(camp)
+    assert any("FORCE_PIVOT" in a for a in alerts), alerts
+    assert read_frozen(camp), "FORCE_PIVOT must persist the freeze"
+
+    # Same axis (only the window changed - the classic pseudo-mutation): blocked.
+    same = {"settings": {"region": "USA", "delay": 1, "universe": "TOP3000",
+                          "neutralization": "SUBINDUSTRY"},
+            "expressions": ["rank(ts_delta(close,77))"]}
+    report = precheck_batch(same, channel="RA", mode="explore", campaign_dir=camp,
+                            fingerprint_db=tmp_path / "fp.sqlite")
+    assert not report.ok
+    assert any("axis FROZEN" in e for e in report.batch_errors), report.batch_errors
+
+    # Changing the neutralisation lifts the freeze - the gate forbids tuning, not work.
+    moved = {"settings": {"region": "USA", "delay": 1, "universe": "TOP3000",
+                           "neutralization": "INDUSTRY"},
+             "expressions": ["rank(ts_delta(close,77))"]}
+    report2 = precheck_batch(moved, channel="RA", mode="explore", campaign_dir=camp,
+                             fingerprint_db=tmp_path / "fp.sqlite")
+    assert not any("axis FROZEN" in e for e in report2.batch_errors), report2.batch_errors
+
+
+def test_v10_near_gate_repair_is_exempt_from_the_stall(tmp_path):
+    """A live repair round is not a stall - freezing it would kill the best seed."""
+    from wqb_harness.brief import _stall_brake
+
+    camp = tmp_path / "c"
+    camp.mkdir()
+    rows = [{"alpha_id": "P1", "expression": "rank(close)", "mode": "explore",
+             "next_action": "NEXT_ROUND_REPAIR", "batch": "1"}]
+    # ONE repair batch (inside the 2-round budget) plus stalled explores: the parent
+    # is still being worked, so this is not a stall.
+    rows.append({"alpha_id": "C2", "parent_alpha_id": "P1",
+                 "expression": "rank(close)", "mode": "repair",
+                 "next_action": "DROP_WEAK", "batch": "2"})
+    for i in range(3, 7):
+        rows.append({"alpha_id": f"E{i}", "expression": "rank(close)",
+                     "mode": "explore", "next_action": "DROP_WEAK",
+                     "batch": str(i)})
+    _ledger_at(camp, rows)
+    assert _stall_brake(camp) == [], _stall_brake(camp)
+
+    # Once the parent has burned BOTH rounds with nothing to show, it is exhausted and
+    # the exemption must stop applying - otherwise a dead seed masks a dead axis.
+    rows.append({"alpha_id": "C3", "parent_alpha_id": "P1",
+                 "expression": "rank(close)", "mode": "repair",
+                 "next_action": "DROP_WEAK", "batch": "3"})
+    _ledger_at(camp, rows)
+    assert _stall_brake(camp), "a parent past its round cap must not keep the axis open"
+
+
+def test_v10_dead_claim_needs_all_three_gates(tmp_path):
+    from wqb_harness.core.dead_claim import evaluate_dead_claim
+
+    camp = tmp_path / "c"
+    camp.mkdir()
+    _ledger_at(camp, [{"alpha_id": "A1", "expression": "rank(close)",
+                       "next_action": "DROP_WEAK", "batch": "1"}])
+    out = evaluate_dead_claim(camp)
+    assert out["ok"] is False
+    joined = " ".join(out["gaps"])
+    assert "sample_n" in joined and "themes" in joined
+    assert "exhaustion PROCEED" in joined, joined
+    assert "untested_paths" in joined, joined
+
+
+def test_v10_kb_append_dead_paths_refuses_without_campaign_dir(tmp_path, monkeypatch):
+    import wqb_harness.state_gov as sg
+
+    dp = tmp_path / "dead-paths.md"
+    dp.write_text("h\n", encoding="utf-8")
+    monkeypatch.setattr(sg, "DEAD_PATHS_FILE", dp)
+    rec = {"batch_id": "B1", "fail_label": "LOW_SHARPE", "fail_basis": "x", "sample_n": 2}
+    assert sg.kb_append("dead-paths", rec) == 2
+    assert dp.read_text(encoding="utf-8") == "h\n"
+
+
+def test_v10_confirm_dead_is_the_only_way_to_flip_confirmed(tmp_path, monkeypatch):
+    import wqb_harness.state_gov as sg
+
+    dp = tmp_path / "dead-paths.md"
+    dp.write_text(
+        "- batch_id=B1 | fail_label=LOW_SHARPE | fail_basis=x | sample_n=20"
+        " | confirmed=false | field_family=close\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(sg, "DEAD_PATHS_FILE", dp)
+    # Before confirmation it is a CANDIDATE, so precheck only warns.
+    assert sg.dead_path_status(dp.read_text(encoding="utf-8").splitlines()[0]) == "FROZEN_CANDIDATE"
+    assert sg.dead_path_hits(["rank(close)"]) == [("FROZEN_CANDIDATE", "close")]
+    assert sg.confirm_dead(tmp_path, "B1") == 0
+    line = dp.read_text(encoding="utf-8")
+    assert "confirmed=true" in line
+    assert sg.dead_path_hits(["rank(close)"]) == [("DEAD", "close")]
+
+
+def test_v10_legacy_dead_rows_warn_but_do_not_block(tmp_path, monkeypatch):
+    """A row predating the gate must not be enforced retroactively."""
+    import wqb_harness.state_gov as sg
+
+    dp = tmp_path / "dead-paths.md"
+    dp.write_text(
+        "- batch_id=OLD | fail_label=LOW_SHARPE | fail_basis=x | sample_n=20"
+        " | field_family=close\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(sg, "DEAD_PATHS_FILE", dp)
+    assert sg.dead_path_status(dp.read_text(encoding="utf-8").splitlines()[0]) == "LEGACY"
+    assert sg.dead_path_hits(["rank(close)"]) == [("LEGACY", "close")]

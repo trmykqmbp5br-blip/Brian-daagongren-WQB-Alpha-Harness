@@ -327,6 +327,7 @@ def build_precheck_kwargs(
     live: bool = False,
     mode: str | None = None,
     sim_mode_override: str | None = None,
+    skip_history: bool = False,
 ) -> dict[str, Any]:
     """The ONE set of facts a precheck runs under (section 6.3).
 
@@ -354,7 +355,14 @@ def build_precheck_kwargs(
     # leave the historical store optional: without it the duplicate check is
     # structurally blind. probe/robust/upgrade_full stay opt-in because a canary
     # or a torture variant is EXPECTED to reproduce known work.
-    wants_history = (
+    # skip_history is the ONLY escape hatch, and it is explicit on purpose: a gate
+    # that can be bypassed by forgetting a flag is not a gate. It exists for
+    # deliberately independent runs (a fresh-machine rehearsal, a counterfactual),
+    # not for getting past a duplicate complaint.
+    # Expressed as a single expression so there is no ordering bug: an earlier
+    # version computed the mode/live terms first and then tried to zero it out,
+    # which is the kind of two-step the compiler is happy to get wrong silently.
+    wants_history = not skip_history and (
         live or bool(db)
         or str(mode or "").strip().lower() in MODES_REQUIRING_HISTORY
     )

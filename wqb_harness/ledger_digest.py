@@ -37,6 +37,11 @@ INDEX_COLUMNS = (
     # legs instead made one 8-expression repair batch look like 8 rounds, so the
     # cap fired after the FIRST surgery - the opposite of its purpose.
     "batch",
+    # L2/L3: the projection axis of the row. The coverage gate needs it to ask
+    # "how many neutralisations were actually tried?", and without the column that
+    # answer was always the default - so the gate could never see a second axis.
+    # Populated by the nested-settings fallback in _cell (settings.neutralization).
+    "neutralization",
 )
 
 

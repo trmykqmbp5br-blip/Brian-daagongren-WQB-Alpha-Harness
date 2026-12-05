@@ -31,3 +31,22 @@
 - `Fields used` 跨区同名**不重复计**。
 - 平均算子数、平均字段数是被 Genius 稀释惩罚的分母 —— 这正是 Station 3 必须做
   **提交前去冗余消融**的原因（`compress-expr` + 逐项删除测试）。
+
+## 7. 通道指标速查表（数值以 `settings.yaml` 为准，此处只解释口径）
+
+| 指标 | RA（D1 / D0） | ATOM | PPA | 配置键（前缀 `quick_mode.` 省略） |
+| :--- | :--- | :--- | :--- | :--- |
+| Sharpe | 1.25 / 1.55 | 同 RA；失败项 limit ×0.68 | 1.15 | `promote_*_min_sharpe` / `promote_ra_atom_limit_discount` |
+| 2Y Sharpe | 0.50（严格） | 0.50（严格） | 0.50 | `promote_min_2y_sharpe` |
+| Fitness | 0.75 / 1.00 | 同 RA；失败项 limit ×0.68 | 0.60 | `promote_*_min_fitness` |
+| Turnover | 软上限 0.40 / 提示 0.20 | 同 RA | 同 RA | `anti_overfit_and_dedup.max_turnover` |
+| Margin bps | USA 8；EUR 10；GBR/DEU/ASI/GLB 15；IND/MEA 20 | 同区域 | `max(5, 底线×0.5)`，只决定挂不挂 Tag，不判死 | `regions.<R>.margin_min_bps` |
+| PC | 理想 0.55 / 可接受 0.60 / 硬 0.70 | 同 RA | **< 0.50（PPAC）** | `pc_*_max` / `ppac_hard_max` |
+| SC | 硬 0.50（严格 0.45） | 同 RA | 同 RA | `self_corr_*_max` |
+
+- **`×0.68` 的适用范围**：它打折的是**平台失败项的 limit**（`value >= limit * 0.68`），
+  **不是** ATOM 要过的晋级线。ATOM 的 Sharpe/Fitness 晋级线与 RA 完全相同。
+- ATOM 免 `IS_LADDER_SHARPE`，但 `LOW_2Y_SHARPE` 始终严格；PPA 不套 RA 的 `SUBMISSION_LIMIT`。
+- **QUICK 只判结构性硬伤**（`UNITS` / `CONCENTRATED_WEIGHT`>50% / `LOW_TURNOVER`<1%）；
+  平台按 RA 标准打的 `LOW_SHARPE` 等只决定 `next_action`（见 `agent_discipline_and_aqp.md`），不判死。
+

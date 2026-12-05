@@ -582,6 +582,123 @@ def _exhaustion_from_index(campaign_dir: str | Path) -> dict[str, Any]:
         "source": "alpha-index.tsv (disk-derived, not AI self-filled)",
     }
 
+def _dead_path_field_families() -> dict[str, str]:
+    """field_family -> DEAD / FROZEN_CANDIDATE / LEGACY, from dead-paths.md.
+
+    L3 records carry field_family= because that is the only part of a death a
+    precheck can actually test. precheck sees EXPRESSIONS, not simulation checks,
+    so matching on a fail_label would either never fire or fire on everything. A
+    dataset/field family is the unit a permanent death is declared over, so it is
+    also the unit the gate can compare a draft against.
+    """
+    path = DEAD_PATHS_FILE
+    if not path.is_file():
+        return {}
+    try:
+        rows = [ln for ln in path.read_text(encoding="utf-8").splitlines()
+                if ln.startswith("- ")]
+    except OSError:
+        return {}
+    out: dict[str, str] = {}
+    for line in rows:
+        family = ""
+        for chunk in line.split("|"):
+            text = chunk.strip()
+            if text.startswith("field_family="):
+                family = text.split("=", 1)[1].strip().lower()
+                break
+        if not family:
+            continue
+        state = dead_path_status(line)
+        if out.get(family) == "DEAD":
+            continue
+        out[family] = state
+    return out
+
+
+def dead_path_hits(expressions: list[str]) -> list[tuple[str, str]]:
+    """[(state, field_family)] for draft expressions hitting a recorded death.
+
+    Three states, and the difference is the point of the human gate:
+      * DEAD             - a human confirmed it -> the caller blocks.
+      * FROZEN_CANDIDATE - coverage proven, nobody confirmed -> warn only.
+      * LEGACY           - written before the gate existed -> warn only; blocking
+                           it would retroactively enforce a rule that did not
+                           apply when the row was written.
+    """
+    if not expressions:
+        return []
+    known = _dead_path_field_families()
+    if not known:
+        return []
+    from wqb_harness.core.axis import field_family as _ff
+
+    hits: dict[tuple[str, str], bool] = {}
+    for expr in expressions:
+        fam = _ff(str(expr)).lower()
+        state = known.get(fam)
+        if state:
+            hits[(state, fam)] = True
+    return list(hits)
+
+
+def confirm_dead(campaign_dir: str | Path, batch_id: str) -> int:
+    """Human-only step: promote a FROZEN_CANDIDATE to a permanent DEAD path.
+
+    L3 splits "the library looks dead to me" from "the library IS dead". The
+    agent can only ever produce the first. This function is the second, and it
+    exists as a separate command so the act is auditable and deliberate rather
+    than a side effect of writing a summary.
+
+    It rewrites the specific line, flipping confirmed=false to confirmed=true;
+    nothing else about the record changes.
+    """
+    path = DEAD_PATHS_FILE
+    if not path.is_file():
+        print("confirm-dead FAILED: dead-paths.md missing", file=sys.stderr)
+        return 2
+    lines = path.read_text(encoding="utf-8").splitlines()
+    hits = 0
+    out: list[str] = []
+    for line in lines:
+        if line.startswith("- ") and f"batch_id={batch_id}" in line:
+            if "confirmed=false" in line:
+                out.append(line.replace("confirmed=false", "confirmed=true"))
+                hits += 1
+                continue
+            if "confirmed=true" in line:
+                hits += 1
+                out.append(line)
+                continue
+        out.append(line)
+    if not hits:
+        print(
+            f"confirm-dead FAILED: no dead-path record for batch_id={batch_id}",
+            file=sys.stderr,
+        )
+        return 2
+    from wqb_harness.core.task_exchange import atomic_write_text
+
+    atomic_write_text(path, "\n".join(out) + "\n")
+    print(f"confirm-dead ok batch_id={batch_id} status=DEAD")
+    return 0
+
+
+def dead_path_status(line: str) -> str:
+    """DEAD / FROZEN_CANDIDATE / LEGACY for one dead-paths.md line.
+
+    A record predating the confirmed field is LEGACY: it was written before the
+    human gate existed, so it is treated as a candidate (warn, do not block).
+    Blocking on legacy rows would retroactively enforce a rule that never
+    applied when they were written, which is a different kind of dishonesty.
+    """
+    if "confirmed=true" in line:
+        return "DEAD"
+    if "confirmed=false" in line:
+        return "FROZEN_CANDIDATE"
+    return "LEGACY"
+    
+
 def kb_append(target: str, record: dict[str, Any], *, human_review: str = "",
               cfg: dict[str, Any] | None = None) -> int:
     """Deterministic structured append to the knowledge flywheel.
@@ -603,10 +720,61 @@ def kb_append(target: str, record: dict[str, Any], *, human_review: str = "",
         if str(record.get("fail_label", "")).upper() == "TECH_FAIL":
             print("kb-append dead-paths FAILED: TECH_FAIL is not a directional death", file=sys.stderr)
             return 1
-        line = "- " + " | ".join(f"{k}={record[k]}" for k in DEAD_PATHS_REQUIRED) + "\n"
+        # L3 (revision 3): three hard gates before a PERMANENT death is written.
+        # dead-paths outlives the campaign that produced it, so an agent must not be
+        # able to blacklist a library from its own summary. Every fact below is
+        # recomputed from the ledger / signed audits, never read off the record.
+        camp_dir = record.get("campaign_dir")
+        if not camp_dir:
+            print(
+                "kb-append dead-paths FAILED: campaign_dir required (L3 gates are "
+                "evaluated from the ledger, not from the record)",
+                file=sys.stderr,
+            )
+            return 2
+        from wqb_harness.core.dead_claim import evaluate_dead_claim
+
+        claim = evaluate_dead_claim(camp_dir, record=record)
+        if not claim["ok"]:
+            print("kb-append dead-paths FAILED: NOT_READY_FOR_DEATH", file=sys.stderr)
+            for gap in claim["gaps"]:
+                print(f"  gap: {gap}", file=sys.stderr)
+            print(
+                "  -> this is a STALL (L2 axis freeze) or an unfinished review, "
+                "not a permanent death",
+                file=sys.stderr,
+            )
+            return 2
+        # Gate 3: human split of authority. The agent may only record a CANDIDATE;
+        # `wqb state confirm-dead` flips it to a permanent DEAD. This is the one
+        # place in the harness where a machine cannot act alone.
+        confirmed = bool(record.get("confirmed"))
+        cov = claim["coverage"]
+        verdict = claim["verdict"] or {}
+        untested = claim["untested_paths"]
+        line = (
+            "- " + " | ".join(f"{k}={record[k]}" for k in DEAD_PATHS_REQUIRED)
+            + f" | confirmed={'true' if confirmed else 'false'}"
+            + f" | sample_n={cov['sample_n']} themes={cov['theme_count']}"
+            + f" neuts={cov['neutralization_count']}"
+            + f" | untested={'; '.join(untested)}"
+            + f" | skeptic_sha256={verdict.get('pack_sha256', '')}"
+            + "\n"
+        )
         with DEAD_PATHS_FILE.open("a", encoding="utf-8") as fh:
             fh.write(line)
-        print(f"kb-append dead-paths ok batch={record['batch_id']}")
+        state = "DEAD" if confirmed else "FROZEN_CANDIDATE"
+        print(
+            f"kb-append dead-paths ok batch={record['batch_id']} status={state}"
+        )
+        if not confirmed:
+            print(
+                "  -> written as confirmed=false (FROZEN_CANDIDATE; precheck warns "
+                "only). A human must run `uv run wqb state confirm-dead "
+                f"--campaign {camp_dir} --batch {record['batch_id']}` to make it "
+                "permanent.",
+                file=sys.stderr,
+            )
         return 0
     if target in ("verified-skeletons", "canonical"):
         ban_hit_count = any(k in record for k in ("hit_count", "rule_usage", "win_rate"))
@@ -706,6 +874,12 @@ def register(subparsers: object) -> None:
     vc.add_argument("--campaign", required=True)
     fh = ss.add_parser("freeze-handoff", help="Freeze a verified CURRENT.json into handoff_frozen.json")
     fh.add_argument("--campaign", required=True)
+    cd_ = ss.add_parser(
+        "confirm-dead",
+        help="L3: promote a FROZEN_CANDIDATE dead-path to permanent DEAD (human only)",
+    )
+    cd_.add_argument("--campaign", required=True)
+    cd_.add_argument("--batch", required=True, dest="batch_id")
     scp = ss.add_parser("save-capsule", help="Write context_capsule.json (note <=3 lines)")
     scp.add_argument("--campaign", required=True)
     scp.add_argument("--note", required=True)
@@ -742,6 +916,8 @@ def dispatch(args: object) -> int:
             print(f"state kb-append FAILED: {exc}", file=sys.stderr)
             return 1
         return kb_append(args.target, rec, human_review=args.human_review)
+    if cmd == "confirm-dead":
+        return confirm_dead(args.campaign, args.batch_id)
     if cmd == "update-counters":
         try:
             rec = _read_json(Path(args.record))

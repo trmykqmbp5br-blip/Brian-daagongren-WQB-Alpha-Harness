@@ -40,3 +40,16 @@ uv run wqb state verify-current --campaign campaigns/<id>    # 校验 SHA256 后
 
 ## REJECT
 - 跳过开工闸 / 快照校验失败仍续跑 / 读入原始 JSON 正文 / 多赛道下凭 mtime 猜 campaign。
+
+## Miner Dispatch Card（派发矿工必填，≤2KB）
+```yaml
+Role:     读 .agents/MINER_AGENT.md（禁读根 AGENTS.md）
+campaign: campaigns/<track_id>        # 唯一可写目录
+target:   {region: <R>, universe: <U>, delay: <D>, channel: <RA|ATOM|PPA>}
+hypothesis: <一句话经济机制 + 限定数据集/字段族，与其他分支互斥>
+budget:   {discovery: 400, audit: 80, diagnose_per_seed: 8, repair_per_seed: 16}
+known_frozen_dead: <与本赛道直接相关的 1-3 条摘要，不贴全表>
+stop_and_return: 达 MINER_AGENT.md §3 任一终态即交回 YAML 交卷单
+```
+- 派发前确认该 `campaigns/<track_id>/` 的 `CURRENT.json` 与 `max_legs` 独立初始化（不均分）。
+- **单层派发**：矿工严禁再派生；并发由 `SimSlotSemaphore` + 429 控制器排队，不写死矿工数。

@@ -1117,6 +1117,55 @@ def precheck_batch(
         batch_errors.extend(_diagnose_mode_errors(draft, cfg, campaign_dir))
     elif str(mode) == "robust":
         batch_errors.extend(_robust_mode_errors(draft, cfg, campaign_dir))
+    # L2 (revision 3): a FROZEN axis is a CODE gate, not advice in a briefing.
+    # After 5 batches with no progress the axis (field family x topology x
+    # neutralisation) is exhausted, and re-entering it - typically by nudging the
+    # window, which is what a spinning agent actually does - must be refused here.
+    # Changing any of the three components lifts the freeze, and diagnose /
+    # repair / robust are exempt because they are how the axis gets its last honest
+    # reading rather than another attempt at the same idea.
+    if campaign_dir:
+        try:
+            from wqb_harness.core.axis_freeze import check_axis
+
+            _axis = check_axis(
+                campaign_dir,
+                [it.repaired_expression or it.expression for it in items],
+                (draft.get("settings") or {}),
+                mode=mode,
+            )
+            for _label in _axis.get("blocked") or []:
+                batch_errors.append(
+                    "axis FROZEN (5 batches without progress): " + _label
+                    + " -> change the field family, the operator skeleton, or the"
+                    " neutralisation axis (the freeze lifts automatically); see"
+                    " `wqb brief -> stall`"
+                )
+        except Exception:  # noqa: BLE001 - a broken ledger must not wedge the gate
+            pass
+    # L3: a confirmed DEAD field family is a hard stop; a candidate is a warning.
+    # Splitting them HERE (rather than in the writer) is what makes the human
+    # confirmation meaningful: the agent's own conclusion never blocks work, only
+    # stops it from being repeated silently.
+    try:
+        from wqb_harness.state_gov import dead_path_hits
+
+        for _state, _family in dead_path_hits(
+            [it.repaired_expression or it.expression for it in items]
+        ):
+            if _state == "DEAD":
+                batch_errors.append(
+                    f"field family '{_family}' is a CONFIRMED dead path (L3): see"
+                    " .agents/skills/wqb-repair/references/dead-paths.md; a human"
+                    " confirmed this, so it will not be retried"
+                )
+            else:
+                batch_warnings.append(
+                    f"DEAD_PATH_CANDIDATE field family '{_family}' ({_state}, not"
+                    " human-confirmed): review dead-paths.md before spending legs"
+                )
+    except Exception:  # noqa: BLE001 - knowledge layer must not wedge precheck
+        pass
     return PrecheckReport(
         channel=channel, total=len(items), passed=passed,
         rejected=len(items) - passed, items=items, batch_errors=batch_errors,
