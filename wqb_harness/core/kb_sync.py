@@ -269,9 +269,13 @@ class KBSyncManager:
         for row in rows:
             d = dict(row)
             iid = str(d["item_id"])
+            # 补充施工 §3: curated comments from the full forum SQLite are now
+            # actually consumed by forum_cleaner (water filter + [精选评论]).
+            _comments = self.kb_store.get_community_comments(iid)
             res = clean_forum_post_deterministic(
                 title=str(d.get("title") or ""),
                 body=str(d.get("qa_summary") or ""),
+                comments=_comments,
                 vote_count=int(d.get("vote_count") or 0),
                 min_votes_without_code=int(min_votes_without_code),
                 min_body_chars=self.cleaner_min_body_chars,
@@ -300,9 +304,10 @@ class KBSyncManager:
                     dropped_duplicate_cnt += 1
                 else:
                     dropped_water_cnt += 1
+                _drop_title = res.clean_title or str(d.get("title") or "")
                 removed_note_paths.add(
                     self.kb_store.memory_graph.forum_insights_dir /
-                    (_slugify(f"forum_{iid}_{(res.clean_title or str(d.get("title") or ""))[:32]}") + ".md")
+                    (_slugify(f"forum_{iid}_{_drop_title[:32]}") + ".md")
                 )
                 continue
 
@@ -465,6 +470,21 @@ class KBSyncManager:
         with sqlite3.connect(str(path)) as conn:
             conn.row_factory = sqlite3.Row
             tables = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()]
+            # 补充施工 §3: aggregate forum_comments by post_id so the deterministic
+            # cleaner can apply is_water_comment() + [精选评论] stitching.
+            comments_by_post: dict[str, list[str]] = {}
+            if "forum_comments" in tables:
+                _ccols = {r[1].lower() for r in conn.execute("PRAGMA table_info(forum_comments)").fetchall()}
+                _post_col = next((c for c in ("post_id", "topic_id", "item_id", "parent_id") if c in _ccols), None)
+                _body_col = next((c for c in ("body", "content", "comment_content", "text") if c in _ccols), None)
+                if _post_col and _body_col:
+                    for crow in conn.execute(f"SELECT * FROM forum_comments").fetchall():
+                        cd = {k.lower(): crow[k] for k in crow.keys()}
+                        pid = str(cd.get(_post_col) or "")
+                        body = str(cd.get(_body_col) or "").strip()
+                        if pid and body:
+                            comments_by_post.setdefault(pid, []).append(body)
+
             for tbl in tables:
                 if tbl in {"forum_comments"} or tbl.endswith("_fts") or "_fts_" in tbl:
                     continue
@@ -477,6 +497,8 @@ class KBSyncManager:
                     body = str(d.get("qa_summary") or d.get("body") or d.get("content")
                               or d.get("post_content") or d.get("comment_content") or "").strip()
                     iid = str(d.get("item_id") or d.get("id") or d.get("topic_id") or f"{tbl}_{idx}")
+                    if comments_by_post:
+                        self.kb_store.upsert_community_comments(iid, comments_by_post.get(iid, []))
                     vote_count = int(d.get("vote_count") or d.get("votes") or d.get("vote_num") or 0)
                     comment_count = int(d.get("comment_count") or d.get("comment_num") or 0 or 0)
                     batch.append((

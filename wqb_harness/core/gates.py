@@ -750,3 +750,98 @@ def largest_remainder_allocate(
     for i in range(leftover):
         floors[rems[i][1]] += 1
     return floors
+
+
+# P0 §1.2: 收益质量门 pure function (single source of truth in settings.yaml).
+INCOME_QUALITY_PRESCRIPTION = (
+    "SWITCH_NEUTRALIZATION_OR_REMOVE_TRADE_WHEN_NEG1_DO_NOT_INCREASE_DECAY"
+)
+
+
+def evaluate_income_quality(sim: SimResult, cfg: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Block low-return / low-turnover zombie alphas before wasting ProdCorr quota.
+
+    Pure function: no I/O, no mutation. Consumes only ``settings.yaml ->
+    income_quality_gate`` and the SimResult metrics. Returns a dict with
+    ``passed``, ``hard_reasons``, ``warnings``, ``effective_returns`` and
+    ``prescription`` (never None on a low-return/zombie hard failure).
+    """
+    full = cfg if cfg is not None else load_settings()
+    g = full.get("income_quality_gate") or {}
+    min_returns = float(g.get("min_returns", 0.05))
+    min_product = float(g.get("min_margin_tvr_product", 100.0))
+    min_tvr_hard = float(g.get("min_turnover_hard", 0.05))
+    warn_below = float(g.get("low_turnover_warn_below", 0.10))
+    low_tvr_min_returns = float(g.get("low_turnover_min_returns", 0.08))
+    max_dd = float(g.get("max_drawdown", 0.10))
+    min_ratio = float(g.get("min_ret_dd_ratio", 1.0))
+    stale_tvr_max = float(g.get("stale_trade_when_max_tvr", 0.08))
+
+    returns = getattr(sim, "returns", None)
+    drawdown = getattr(sim, "drawdown", None)
+    turnover = sim.turnover
+    margin_bps = sim.margin_bps
+    if returns is not None:
+        try:
+            effective = float(returns)
+        except (TypeError, ValueError):
+            effective = None
+    else:
+        # Fallback proxy: Returns ~= margin(bp) * turnover(%) / 10000.
+        # margin_tvr_product >= 100 <=> Returns >= 0.05.
+        effective = None
+        if margin_bps is not None and turnover is not None:
+            try:
+                product = float(margin_bps) * float(turnover) * 100.0
+                effective = product / 2000.0 if product > 0 else 0.0
+                # KB: margin(bp) * turnover(%) >= 100 <=> Returns >= 5%,
+                # so the proxy is product / 2000 (100/2000 = 0.05).
+            except (TypeError, ValueError):
+                effective = None
+
+    hard: list[str] = []
+    warnings: list[str] = []
+    zombie = False
+
+    if turnover is not None and float(turnover) < min_tvr_hard:
+        hard.append("LOW_TVR_ZOMBIE")
+        zombie = True
+    elif turnover is not None and float(turnover) < warn_below:
+        warnings.append("LOW_TURNOVER_WARN")
+
+    if effective is None:
+        # Missing evidence is UNKNOWN, never a fabricated REJECT (§1.1.3).
+        # The caller increments missing_count; no hard reason is emitted.
+        pass
+    elif effective < min_returns:
+        hard.append("LOW_RETURNS")
+        zombie = True
+    elif (turnover is not None and float(turnover) < warn_below
+          and effective < low_tvr_min_returns):
+        warnings.append("LOW_TURNOVER_RETURNS_SHORTFALL")
+
+    if drawdown is not None:
+        try:
+            dd = float(drawdown)
+            if dd > max_dd:
+                hard.append("HIGH_DRAWDOWN")
+            if effective is not None and dd > 0 and effective / dd < min_ratio:
+                hard.append("LOW_RET_DD_RATIO")
+        except (TypeError, ValueError):
+            pass
+
+    expression = str(getattr(sim, "expression", "") or "")
+    if ("trade_when" in expression and "-1" in expression
+            and turnover is not None and float(turnover) < stale_tvr_max):
+        warnings.append("STALE_HOLDING_RISK")
+
+    # No income metrics at all -> the gate has no opinion (legacy/synthetic SimResults).
+    evaluable = any(v is not None for v in (returns, turnover, margin_bps, drawdown))
+    return {
+        "evaluable": evaluable,
+        "passed": not hard,
+        "hard_reasons": hard if evaluable else [],
+        "warnings": warnings if evaluable else [],
+        "effective_returns": effective,
+        "prescription": INCOME_QUALITY_PRESCRIPTION if (zombie and evaluable) else None,
+    }

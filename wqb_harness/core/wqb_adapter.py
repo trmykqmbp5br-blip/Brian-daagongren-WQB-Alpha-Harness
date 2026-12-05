@@ -35,6 +35,9 @@ from wqb_harness.core.brain_api import (
     get_daily_simulation_activity as api_get_daily_simulation_activity,
     get_datafields as api_get_datafields,
     get_operators as api_get_operators,
+    get_self_corr as api_get_self_corr,
+    get_power_pool_corr as api_get_power_pool_corr,
+    get_alpha_daily_pnl as api_get_alpha_daily_pnl,
     get_prod_corr as api_get_prod_corr,
     get_prod_corr_with_headers as api_get_prod_corr_with_headers,
     get_simulation_options as api_get_simulation_options,
@@ -313,6 +316,18 @@ class ProdCorrLock:
         return next_wait
 
 
+def _trim_pnl_to_4y(pnl: dict[str, float]) -> dict[str, float]:
+    """Keep only dates >= max_date - 4y (platform SelfCorr window)."""
+    if not pnl:
+        return {}
+    try:
+        end = max(datetime.strptime(str(d)[:10], "%Y-%m-%d") for d in pnl)
+        cutoff = end.replace(year=end.year - 4)
+    except (ValueError, TypeError):
+        return dict(pnl)
+    return {d: v for d, v in pnl.items() if str(d)[:10] >= cutoff.strftime("%Y-%m-%d")}
+
+
 def parse_pnl_payload(pnl_payload: Any) -> dict[str, float]:
     """Normalize WQB PnL payload (DataFrame or recordset JSON) to {YYYY-MM-DD: float}."""
     if pnl_payload is None:
@@ -463,15 +478,17 @@ def _parse_alpha_detail_to_sim_result(
         fitness=float(is_block["fitness"]) if is_block.get("fitness") is not None else None,
         turnover=float(is_block["turnover"]) if is_block.get("turnover") is not None else None,
         margin_bps=margin_bps,
+        # P0 §1.1: returns / max drawdown reported by is.returns / is.drawdown.
+        returns=_as_float_or_none(is_block.get("returns")),
+        drawdown=_as_float_or_none(is_block.get("drawdown")),
         long_count=int(is_block["longCount"]) if is_block.get("longCount") is not None else None,
         short_count=int(is_block["shortCount"]) if is_block.get("shortCount") is not None else None,
         checks=list(is_block.get("checks") or []),
-        # BUGFIX: the platform reports resolved correlations directly on the alpha
-        # detail (is.selfCorrelation / is.prodCorrelation) for SUBMITTED alphas.
-        # Nothing in the codebase read them, so `gate evidence` and the confirmation
-        # card always saw a missing SC and reported UNKNOWN even though the value was
-        # already in the payload. Populated only when the platform computed them;
-        # unsubmitted alphas legitimately return None.
+        # The platform embeds resolved correlations (is.selfCorrelation /
+        # is.prodCorrelation) ONLY on SUBMITTED alpha details. For UNSUBMITTED
+        # alphas use `wqb gate selfcorr` (local 4y daily-pnl or --live against
+        # /correlations/self) and `wqb gate prodcorr` instead - never assume None
+        # means a passing correlation.
         self_corr=_as_float_or_none(is_block.get("selfCorrelation")),
         prod_corr=_as_float_or_none(is_block.get("prodCorrelation")),
         pnl_series=pnl_series,
@@ -898,6 +915,7 @@ class WQBAdapter:
         *,
         fetch_pnl: bool = True,
         fetch_yearly_stats: bool = True,
+        abort_event: Any | None = None,
     ) -> list[SimResult]:
         """Submit one multi-simulation batch sharing a single SimSettings object.
 
@@ -910,6 +928,10 @@ class WQBAdapter:
             BatchSizeError: when the length falls outside the configured window.
         """
         from wqb_harness.core.batch_policy import batch_bounds
+
+        # BUG-B: one Event PER BATCH. A shared self.http._poll_abort let one batch
+        # clear another batch cancellation signal / kill its healthy pollers.
+        abort_event = abort_event if abort_event is not None else threading.Event()
 
         # Shared adapters may be built without a region (e.g. a run-wave worker that
         # handles mixed regions). A GLB batch occupies two platform slots, so tighten
@@ -1028,7 +1050,9 @@ class WQBAdapter:
         max_wait = float(self.cfg.get("simulation", {}).get("poll_max_wait_seconds", 1800))
         cancel_on_timeout = bool(self.cfg.get("simulation", {}).get("cancel_on_timeout", True))
         try:
-            children = api_multisimulation_progress(self.http, location, max_wait_s=max_wait)
+            children = api_multisimulation_progress(
+                self.http, location, max_wait_s=max_wait, abort_event=abort_event
+            )
         except WQBPollTimeoutError as exc:
             # BUGFIX: the parent may have completed ONE POLL after the budget expired.
             # Measured on EUR: the task sat at progress 0.35 for ~30 min, then reported
@@ -1083,6 +1107,8 @@ class WQBAdapter:
                 child_url,
                 max_wait_s=max_wait,
                 done=lambda r: ("alpha" in (r.json() or {})) or (r.json() or {}).get("status") in {"ERROR", "FAIL"},
+                **({"abort_event": abort_event}
+                   if abort_event is not None and isinstance(self.http, BrainHttp) else {}),
             )
             with _done_lock:
                 completed_children.add(child_url)
@@ -1094,8 +1120,11 @@ class WQBAdapter:
                     alpha_id=None, expression=expr, settings=shared_settings, raw_error=str(err_msg),
                 )
             detail = api_get_simulation_result(self.http, alpha_id)
-            pnl = self.get_alpha_pnl(alpha_id) if fetch_pnl else None
-            yearly = self.get_alpha_yearly_stats(alpha_id) if fetch_yearly_stats else None
+            pnl = self.get_alpha_pnl(alpha_id, abort_event=abort_event) if fetch_pnl else None
+            yearly = (
+                self.get_alpha_yearly_stats(alpha_id, abort_event=abort_event)
+                if fetch_yearly_stats else None
+            )
             return _parse_alpha_detail_to_sim_result(
                 detail, expr, shared_settings, pnl_series=pnl, yearly_stats=yearly,
             )
@@ -1110,10 +1139,8 @@ class WQBAdapter:
         ordered_results: list[SimResult | None] = [None] * len(expressions)
         pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="wqb-child-fetch")
         aborted = False
-        # Clear any abort flag a previous batch left on a shared http client.
-        abort_event = getattr(self.http, "_poll_abort", None)
-        if abort_event is not None:
-            abort_event.clear()
+        # BUG-B: abort_event is a fresh per-batch Event (never self.http._poll_abort).
+        # No clear() of a signal another batch might own.
         try:
             future_to_idx = {
                 pool.submit(_fetch_one, expr, child_url): idx
@@ -1180,15 +1207,21 @@ class WQBAdapter:
             self.storage.update_inflight_batch(batch_hash, status="COMPLETED", children=children)
         return results
 
-    def get_alpha_pnl(self, alpha_id: str) -> dict[str, float]:
+    def get_alpha_pnl(
+        self, alpha_id: str, *, abort_event: Any | None = None
+    ) -> dict[str, float]:
         """Fetch cumulative daily PnL series for an alpha as {YYYY-MM-DD: float}."""
         self._ensure_session()
-        return parse_pnl_payload(api_get_alpha_pnl(self.http, alpha_id))
+        return parse_pnl_payload(
+            api_get_alpha_pnl(self.http, alpha_id, abort_event=abort_event)
+        )
 
-    def get_alpha_yearly_stats(self, alpha_id: str) -> list[dict[str, Any]]:
+    def get_alpha_yearly_stats(
+        self, alpha_id: str, *, abort_event: Any | None = None
+    ) -> list[dict[str, Any]]:
         """Fetch yearly statistics for an alpha."""
         self._ensure_session()
-        return api_get_alpha_yearly_stats(self.http, alpha_id)
+        return api_get_alpha_yearly_stats(self.http, alpha_id, abort_event=abort_event)
 
     def sync_os_alphas(
         self,
@@ -1298,6 +1331,9 @@ class WQBAdapter:
                     )
 
                     pnl = self.get_alpha_pnl(alpha_id)
+                    # P0 §2.1: keep only the last 4 years, matching the platform
+                    # SelfCorr window so local SC reproduces platform semantics.
+                    pnl = _trim_pnl_to_4y(pnl)
                     storage.upsert_os_alpha_pnl(
                         alpha_id=alpha_id,
                         region=region_upper,
@@ -1355,6 +1391,23 @@ class WQBAdapter:
             self.prod_corr_lock.record_latency(elapsed, cfg=self.cfg)
         self.prod_corr_lock.update_from_headers(headers)
         return parse_prod_corr_payload(payload)
+
+    def check_self_correlation(self, alpha_id: str) -> float:
+        """Direct platform SelfCorr via /correlations/self (fail-closed)."""
+        self._ensure_session()
+        payload = api_get_self_corr(self.http, alpha_id)
+        return parse_prod_corr_payload(payload)
+
+    def check_power_pool_correlation(self, alpha_id: str) -> float:
+        """Direct platform PowerPool Corr via /correlations/power-pool."""
+        self._ensure_session()
+        payload = api_get_power_pool_corr(self.http, alpha_id)
+        return parse_prod_corr_payload(payload)
+
+    def get_alpha_daily_pnl(self, alpha_id: str) -> dict[str, float]:
+        """Fetch the full daily PnL recordset for local 4-year SelfCorr."""
+        self._ensure_session()
+        return parse_pnl_payload(api_get_alpha_daily_pnl(self.http, alpha_id))
 
     # Audited redline: the team rule is "never auto-blue; everything stays PENDING_REVIEW
     # until a human approves". The rule used to live only in AGENTS.md, so any caller could

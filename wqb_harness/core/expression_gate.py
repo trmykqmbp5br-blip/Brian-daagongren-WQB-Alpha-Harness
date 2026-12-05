@@ -342,10 +342,15 @@ def check_expression(
     # `anl69_ltg_dif_best_eeps_nxt_yr`, a field that exists in EUR but not GLB,
     # passing precheck and then ERRORing on the platform with all siblings cancelled.
     if gc.validate_fields and used_fields:
+        # One connection, one catalogue check, one field-type/Vector/ban check.
+        # The two blocks used to open the same DB twice and the except branch
+        # assigned `{}` where a set is expected (BUG-C).
+        _sm = storage
         try:
-            from wqb_harness.core.storage import StorageManager as _SM
+            if _sm is None:
+                from wqb_harness.core.storage import StorageManager as _SM
 
-            _sm = storage if storage is not None else _SM(config=cfg)
+                _sm = _SM(config=cfg)
             with _sm._connect() as _conn:
                 _rows = _conn.execute(
                     "SELECT field_id FROM datafields_cache "
@@ -353,12 +358,8 @@ def check_expression(
                     (str(region).upper(), int(delay), str(universe or "").upper(),
                      str(instrument_type).upper()),
                 ).fetchall()
-            catalogue = {str(r["field_id"]) for r in _rows}
-            # Only trust the catalogue when EVERY dataset in this scope was synced
-            # completely. A partial sync (still running, or one dataset that failed)
-            # would flag perfectly real fields as unknown - a false FAIL, which is
-            # exactly the kind of non-compensatory error that must never be invented.
-            with _sm._connect() as _conn:
+                # Only trust the catalogue when EVERY dataset in this scope was
+                # synced completely. A partial sync must never invent a false FAIL.
                 _snap = _conn.execute(
                     "SELECT COUNT(*) AS n, SUM(CASE WHEN is_complete = 1 THEN 1 ELSE 0 END) AS ok "
                     "FROM dataset_snapshots WHERE region = ? AND delay = ? AND universe = ? "
@@ -366,35 +367,40 @@ def check_expression(
                     (str(region).upper(), int(delay), str(universe or "").upper(),
                      str(instrument_type).upper()),
                 ).fetchone()
+            catalogue = {str(row["field_id"]) for row in _rows}
             if _snap is None or int(_snap["n"] or 0) == 0 or int(_snap["ok"] or 0) != int(_snap["n"]):
                 catalogue = set()
         except Exception:  # noqa: BLE001 - catalogue is an optional accelerator
-            catalogue = {}
+            catalogue = set()
         if catalogue:
             unknown = sorted(str(f) for f in used_fields if str(f) not in catalogue)
             if unknown:
                 errors.append("fields not in the synced catalogue: " + ", ".join(unknown))
 
-    if gc.validate_fields and storage is not None and used_fields:
-        try:
-            field_types = _cached_field_types(
-                storage, region, delay, used_fields, universe=universe, instrument_type=instrument_type
-            )
-            missing = sorted(used_fields - set(field_types.keys()))
-            if missing:
-                errors.append("fields not in datafields_cache: " + ", ".join(missing))
-            if gc.forbid_bare_vector:
-                vector_fields = {f for f, ft in field_types.items() if ft.upper() == "VECTOR"}
-                if vector_fields:
-                    bare = _find_bare_vector_fields(repaired_for_fields, vector_fields)
-                    if bare:
-                        errors.append("bare VECTOR field(s) must be wrapped in vec_*(): " + ", ".join(sorted(bare)))
-            allowed = storage.check_fields_allowed(used_fields, region=region, delay=delay)
-            if not allowed.get("allowed", True):
-                errors.append("; ".join(allowed.get("reasons") or ["90-day field ban"]))
-        except Exception as exc:  # pragma: no cover - defensive
-            errors.append("field validation error: " + str(exc))
-
+        # Preserve the original contract: the field-types / VECTOR / ban check
+        # only runs when a storage was explicitly injected by the caller.
+        if storage is not None:
+            try:
+                field_types = _cached_field_types(
+                    _sm, region, delay, used_fields, universe=universe, instrument_type=instrument_type
+                )
+                missing = sorted(used_fields - set(field_types.keys()))
+                if missing:
+                    errors.append("fields not in datafields_cache: " + ", ".join(missing))
+                if gc.forbid_bare_vector:
+                    vector_fields = {f for f, ft in field_types.items() if ft.upper() == "VECTOR"}
+                    if vector_fields:
+                        bare = _find_bare_vector_fields(repaired_for_fields, vector_fields)
+                        if bare:
+                            errors.append(
+                                "bare VECTOR field(s) must be wrapped in vec_*(): "
+                                + ", ".join(sorted(bare))
+                            )
+                allowed = _sm.check_fields_allowed(used_fields, region=region, delay=delay)
+                if not allowed.get("allowed", True):
+                    errors.append("; ".join(allowed.get("reasons") or ["90-day field ban"]))
+            except Exception as exc:  # pragma: no cover - defensive
+                errors.append("field validation error: " + str(exc))
     return GateResult(
         not errors,
         expr,

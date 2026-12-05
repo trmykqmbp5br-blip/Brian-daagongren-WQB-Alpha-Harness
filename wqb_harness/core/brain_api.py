@@ -37,12 +37,14 @@ def multisimulation_progress(
     location: str,
     *,
     max_wait_s: float = 1800,
+    abort_event: Any | None = None,
 ) -> list[str]:
     """Poll the parent multi-simulation until children are available."""
     resp = http.poll(
         location,
         max_wait_s=max_wait_s,
         done=lambda r: "children" in (r.json() or {}) or (r.json() or {}).get("status") in {"ERROR", "FAIL"},
+        **_abort_kwargs(http, abort_event),
     )
     return list((resp.json() or {}).get("children") or [])
 
@@ -54,20 +56,22 @@ def get_simulation_result_json(http: BrainHttp, alpha_id: str) -> dict[str, Any]
     return resp.json() or {}
 
 
-def get_alpha_pnl(http: BrainHttp, alpha_id: str, *, max_wait_s: float = 1800) -> dict[str, Any]:
+def get_alpha_pnl(http: BrainHttp, alpha_id: str, *, max_wait_s: float = 1800, abort_event: Any | None = None) -> dict[str, Any]:
     resp = http.poll(
         API + "/alphas/" + alpha_id + "/recordsets/pnl",
         max_wait_s=max_wait_s,
         done=lambda r: bool((r.text or "").strip()),
+        **_abort_kwargs(http, abort_event),
     )
     return resp.json() if (resp.text or "").strip() else {}
 
 
-def get_alpha_yearly_stats(http: BrainHttp, alpha_id: str, *, max_wait_s: float = 1800) -> list[dict[str, Any]]:
+def get_alpha_yearly_stats(http: BrainHttp, alpha_id: str, *, max_wait_s: float = 1800, abort_event: Any | None = None) -> list[dict[str, Any]]:
     resp = http.poll(
         API + "/alphas/" + alpha_id + "/recordsets/yearly-stats",
         max_wait_s=max_wait_s,
         done=lambda r: bool((r.text or "").strip()),
+        **_abort_kwargs(http, abort_event),
     )
     payload = resp.json() if (resp.text or "").strip() else {}
     records = payload.get("records") or []
@@ -151,6 +155,45 @@ def get_prod_corr(
         retry_delay_s=retry_delay_s,
     )
     return payload
+
+
+def _abort_kwargs(http: BrainHttp, abort_event: Any | None) -> dict[str, Any]:
+    """Only real BrainHttp accepts abort_event; test fakes keep their old signature."""
+    return ({"abort_event": abort_event}
+            if abort_event is not None and isinstance(http, BrainHttp) else {})
+
+
+def _poll_corr_endpoint(http: BrainHttp, path: str, *, max_wait_s: float = 300.0) -> Any:
+    """Poll a correlation endpoint, reusing get_prod_corr Retry-After logic."""
+    resp = http.poll(
+        API + path,
+        max_wait_s=max_wait_s,
+        done=lambda r: bool((r.text or "").strip())
+                      and float((getattr(r, "headers", None) or {}).get("Retry-After", 0) or 0) <= 0,
+    )
+    return resp.json() if (resp.text or "").strip() else {}
+
+
+def get_self_corr(http: BrainHttp, alpha_id: str, *, max_wait_s: float = 300.0) -> Any:
+    """GET /alphas/{id}/correlations/self (platform SelfCorr)."""
+    return _poll_corr_endpoint(http, "/alphas/" + alpha_id + "/correlations/self", max_wait_s=max_wait_s)
+
+
+def get_power_pool_corr(http: BrainHttp, alpha_id: str, *, max_wait_s: float = 300.0) -> Any:
+    """GET /alphas/{id}/correlations/power-pool (platform PowerPool Corr)."""
+    return _poll_corr_endpoint(
+        http, "/alphas/" + alpha_id + "/correlations/power-pool", max_wait_s=max_wait_s
+    )
+
+
+def get_alpha_daily_pnl(http: BrainHttp, alpha_id: str, *, max_wait_s: float = 300.0) -> Any:
+    """GET /alphas/{id}/recordsets/daily-pnl for local 4-year SelfCorr."""
+    resp = http.poll(
+        API + "/alphas/" + alpha_id + "/recordsets/daily-pnl",
+        max_wait_s=max_wait_s,
+        done=lambda r: bool((r.text or "").strip()),
+    )
+    return resp.json() if (resp.text or "").strip() else {}
 
 
 def set_alpha_properties(

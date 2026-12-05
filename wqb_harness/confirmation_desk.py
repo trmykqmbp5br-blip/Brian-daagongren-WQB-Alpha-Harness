@@ -159,6 +159,32 @@ def _skeptic_dimension(alpha_id: str, campaign_dir: Path) -> dict[str, Any]:
     }
 
 
+def _next_cmd(
+    alpha_id: str,
+    camp: Path,
+    dims: dict[str, dict[str, Any]],
+    row: dict[str, str],
+) -> str | None:
+    """First non-PASS dimension -> the single deterministic command to run next."""
+    d = str(camp)
+    if dims["base_gate"]["status"] not in {"PASS", "PROCEED"}:
+        ch = str(row.get("channel") or "RA").upper()
+        return f"uv run wqb gate screen --campaign {d} --channel {ch}"
+    if dims["end_gate"]["status"] not in {"PASS", "PROCEED"}:
+        return f"uv run wqb gate end-gate --campaign {d}"
+    if dims["pc_sc"]["status"] not in {"PASS", "PROCEED"}:
+        evidence = dims["pc_sc"].get("evidence") or {}
+        reasons = " ".join(str(r) for r in (evidence.get("reasons") or []))
+        if "local_sc" in reasons:
+            return f"uv run wqb gate selfcorr --alpha-id {alpha_id} --campaign {d} --live"
+        return f"uv run wqb gate prodcorr --alpha-id {alpha_id} --campaign {d} --live"
+    if dims["robust"]["status"] not in {"PASS", "PROCEED"}:
+        return f"uv run wqb robust --alpha-id {alpha_id} --campaign {d}"
+    if dims["skeptic"]["status"] not in {"PASS", "PROCEED"}:
+        return f"uv run wqb state pack-skeptic --alpha-id {alpha_id} --campaign {d}"
+    return "READY_FOR_HUMAN_CONFIRM_DESK"
+
+
 def build_health_card(alpha_id: str, campaign_dir: str | Path) -> dict[str, Any]:
     """Build a five-dimension evidence card from files on disk (no platform calls)."""
     camp = Path(campaign_dir)
@@ -183,11 +209,14 @@ def build_health_card(alpha_id: str, campaign_dir: str | Path) -> dict[str, Any]
         "skeptic": _skeptic_dimension(alpha_id, camp),
     }
 
+    # P1 §3.1: single deterministic next hop from the first non-PASS dimension.
+    next_cmd = _next_cmd(alpha_id, camp, dims, row)
     submit_enabled = all(dims[d]["status"] in {"PASS", "PROCEED"} for d in DIMENSIONS)
     return {
         "alpha_id": alpha_id,
         "dimensions": dims,
         "submit_enabled": submit_enabled,
+        "next_cmd": next_cmd,
         "note": "read-only; human click is the only submission outlet",
     }
 
@@ -197,6 +226,7 @@ def summarize_card(card: dict[str, Any]) -> str:
     return (
         f"review alpha={card['alpha_id']} " + " ".join(parts)
         + f" submit_enabled={card['submit_enabled']}"
+        + (f" next_cmd={card['next_cmd']}" if card.get("next_cmd") else "")
     )
 
 

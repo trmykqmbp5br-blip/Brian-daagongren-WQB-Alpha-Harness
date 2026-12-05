@@ -82,6 +82,10 @@ class SimResult(BaseModel):
     fitness: float | None = None
     turnover: float | None = None
     margin_bps: float | None = None
+    # P0 §1.1: annualised returns / max drawdown from is.* . Both are optional
+    # because QUICK reports and synthetic results may omit them.
+    returns: float | None = None
+    drawdown: float | None = None
     long_count: int | None = None
     short_count: int | None = None
     # Platform-computed correlations, read straight off `/alphas/{id}` -> is.* .

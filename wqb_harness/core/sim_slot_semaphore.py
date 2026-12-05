@@ -23,6 +23,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import random
 import threading
 import time
 from contextlib import contextmanager
@@ -296,6 +297,48 @@ class SimSlotSemaphore:
             Path(token).unlink(missing_ok=True)
         except OSError:  # pragma: no cover - defensive
             pass
+
+    @contextmanager
+    def slots(self, count: int, *, timeout_s: float = 1800.0) -> Iterator[list[Path]]:
+        """Atomically acquire ``count`` slots or none (BUG-A / GLB deadlock fix).
+
+        The old GLB path nested two ``slot()`` contexts: with 2 global slots left
+        and two GLB workers each holding 1, both waited 120s for the second and
+        timed out together. Here we grab distinct indices in ONE pass; if the
+        second is unavailable we release the first immediately and back off, so
+        no worker parks while holding a slot another worker needs.
+        """
+        want = max(1, int(count))
+        deadline = time.monotonic() + max(0.0, float(timeout_s))
+        while True:
+            self._ensure_dir()
+            held: list[Path] = []
+            for index in range(self.max_slots):
+                if len(held) >= want:
+                    break
+                token = self._try_take(index)
+                if token is not None:
+                    self._start_heartbeat(token)
+                    held.append(token)
+            if len(held) == want:
+                try:
+                    yield held
+                finally:
+                    for tok in held:
+                        self.release(tok)
+                return
+            # Not enough slots: release immediately (no deadlock hold) and retry.
+            for tok in held:
+                self.release(tok)
+            if self.reap_stale() > 0:
+                continue
+            if time.monotonic() >= deadline:
+                yield []
+                return
+            # Randomized backoff breaks the symmetric retry loop: without jitter
+            # two GLB workers release/retry in lockstep forever.
+            backoff = random.uniform(0.01, 0.25)
+            time.sleep(min(backoff, max(0.0, deadline - time.monotonic())))
 
     @contextmanager
     def slot(self, *, timeout_s: float = 1800.0) -> Iterator[bool]:

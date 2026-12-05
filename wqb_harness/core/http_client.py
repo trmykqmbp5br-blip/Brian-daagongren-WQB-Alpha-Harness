@@ -265,18 +265,25 @@ class BrainHttp:
         *,
         max_wait_s: float,
         done: Callable[[Any], bool],
+        abort_event: Any | None = None,
     ) -> Any:
         """GET url repeatedly until done(resp) or total wait budget expires.
+
+        ``abort_event`` is a per-batch threading.Event. When omitted, the legacy
+        instance-level ``self._poll_abort`` is used so older callers keep working.
+        Passing a local event is REQUIRED for concurrent batches: a shared Event
+        lets one batch clear/set another batch's cancellation (BUG-B).
 
         Wait policy: when the platform sends ``Retry-After``, obey it (floor 2.0s
         to avoid hammering); only when absent fall back to the exponential ramp.
         The old ``max(Retry-After, ramp)`` let the 60s ramp cap override an
         explicit 5s hint, adding minutes of tail latency to every slow child.
         """
+        abort = abort_event if abort_event is not None else self._poll_abort
         elapsed = 0.0
         attempt = 0
         while True:
-            if self._poll_abort.is_set():
+            if abort.is_set():
                 raise WQBPollAborted("Poll cancelled: " + str(url))
             resp = self.request("GET", url)
             if done(resp):
@@ -293,9 +300,9 @@ class BrainHttp:
             # full budget. An injected sleep_fn keeps its role (tests / fakes).
             if getattr(self, "_custom_sleep", False):
                 self._sleep(wait)
-                if self._poll_abort.is_set():
+                if abort.is_set():
                     raise WQBPollAborted("Poll cancelled: " + str(url))
-            elif self._poll_abort.wait(timeout=wait):
+            elif abort.wait(timeout=wait):
                 raise WQBPollAborted("Poll cancelled: " + str(url))
             attempt += 1
 

@@ -494,6 +494,17 @@ delta_distiller:
   batch_size: 10                       # 每轮最多蒸馏多少条突破；过大的单个信封会变成「一卡全卡」
   stale_alert_hours: 12                # 突破滞留超过这个时长就在 handoff 里标红
 
+# P0 §1.2: 收益质量门（单一边界；core/gates.py 唯一实现）
+income_quality_gate:
+  min_returns: 0.05                 # 年化收益硬下限 5%
+  min_margin_tvr_product: 100.0     # margin(bp) * turnover(%) >= 100（无 returns 字段时兜底）
+  min_turnover_hard: 0.05           # 换手 < 5% 直接判 LOW_TVR_ZOMBIE
+  low_turnover_warn_below: 0.10     # 5%-10% 告警，要求 returns >= 0.08
+  low_turnover_min_returns: 0.08
+  max_drawdown: 0.10                # 最大回撤硬上限 10%
+  min_ret_dd_ratio: 1.0             # returns / drawdown >= 1.0
+  stale_trade_when_max_tvr: 0.08    # trade_when(..., -1) 且换手 < 8% 标 STALE_HOLDING_RISK
+
 datafields_cache:
   stale_days: 14                       # 本地 SQLite 官方字段缓存有效期（天）
   sim_options_snapshot_path: "data/sim_options_snapshot.json"

@@ -68,6 +68,8 @@ def build_parser() -> argparse.ArgumentParser:
                                   "region-split and theme checks; use FULL for GLB/PPA.")
             sub.add_argument("--db", default=None,
                              help="Historical wqb_state.db path (MD5 dual-check + session cache)")
+            sub.add_argument("--max-legs", type=int, default=None,
+                             help="P1 §3.2: hard budget cap for this single track")
             continue
         if name == "digest":
             sub = subs.add_parser(name, help=help_text)
@@ -75,13 +77,22 @@ def build_parser() -> argparse.ArgumentParser:
             sub.add_argument("--save-current", action="store_true", help="Also write CURRENT.json")
             sub.add_argument("--update-priors", action="store_true",
                              help="Aggregate campaign indexes into knowledge/dataset_priors.tsv")
+            sub.add_argument("--tail", type=int, default=None,
+                             help="Print only the last N index rows (read-only view)")
+            sub.add_argument("--top", type=int, default=None,
+                             help="Print only the first K index rows (read-only view)")
             continue
         if name == "gate":
             sub = subs.add_parser(name, help=help_text)
             g = sub.add_subparsers(dest="gate_cmd")
             for cmd in ("screen", "prune", "end-gate", "selfcorr", "prodcorr", "evidence", "pc-preflight"):
                 sp = g.add_parser(cmd)
-                sp.add_argument("--input", required=True, help="JSON file: SimResult dict(s)")
+                # P0 §2.2: selfcorr/prodcorr can run from --alpha-id + --campaign
+                # without a SimResult input file; other gates still require --input.
+                sp.add_argument("--input", default=None, help="JSON file: SimResult dict(s)")
+                sp.add_argument("--alpha-id", default=None, help="Alpha id for live corr queries")
+                sp.add_argument("--live", action="store_true",
+                                help="Query platform /correlations/* (must be explicitly requested)")
                 sp.add_argument("--campaign", default=None, help="H1: persist verdict to audits/<cmd>_<alpha_id>.json")
                 sp.add_argument("--os-pnls", default=None, help="JSON file of OS PnL dict (selfcorr)")
                 sp.add_argument("--prod-corr", type=float, default=None)
@@ -109,8 +120,9 @@ def build_parser() -> argparse.ArgumentParser:
             sp3 = k.add_parser("get", help="Slice one knowledge doc (<=120 lines)")
             sp3.add_argument("item_id")
             sp3.add_argument("--lines", default="1:120", help="A:B 1-based slice")
-            sp2 = k.add_parser("read", help="Read one KB markdown by id/path")
+            sp2 = k.add_parser("read", help="Read one KB markdown (<=120 lines) by id/path")
             sp2.add_argument("item_id")
+            sp2.add_argument("--lines", default="1:120", help="A:B 1-based slice, <=120 lines (same cap as kb get)")
             st_ = k.add_parser("status", help="Layer 1 / Layer 2 inventory (is the FTS index built?)")
             st_.add_argument("--json", action="store_true", help="Emit JSON summary")
             ss = k.add_parser("sync", help="Ingest a local corpus into Layer 2 FTS5")
@@ -253,7 +265,13 @@ def main(argv: list[str] | None = None) -> int:
             db=getattr(args, "db", None),
             mode=getattr(args, "mode", "probe"),  # FIX: pass mode through to precheck
             sim_mode=getattr(args, "sim_mode", None),
+            max_legs=getattr(args, "max_legs", None),
         )
+        if result.get("stage") == "budget":
+            print(f"sim BUDGET {result.get('code')} "
+                  f"used={result.get('used_legs')} max={result.get('max_legs')}",
+                  file=sys.stderr)
+            return 42
         if not result.get("ok"):
             print(
                 f"sim FAILED stage={result.get('stage')} "
@@ -270,7 +288,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "digest":
         from wqb_harness.ledger_digest import (
-            aggregate_dataset_priors, refresh_index, save_current,
+            aggregate_dataset_priors, read_index_view, refresh_index, save_current,
         )
 
         summary = refresh_index(args.campaign)
@@ -288,25 +306,36 @@ def main(argv: list[str] | None = None) -> int:
             f"digest batches={summary['batches']} rows={summary['rows']} "
             f"index={summary['index_file']}{extra}{prior_note}"
         )
+        if getattr(args, "tail", None) is not None or getattr(args, "top", None) is not None:
+            view = read_index_view(
+                args.campaign, tail=getattr(args, "tail", None), top=getattr(args, "top", None)
+            )
+            for line in view:
+                print(line)
+            print(f"digest view rows={max(0, len(view) - 1)}")
         return 0
 
     if args.command == "gate":
         import json as _json
 
-        from wqb_harness.core.models import SimResult
+        from wqb_harness.core.models import SimResult, SimSettings
         from wqb_harness import quality_gate as qg
 
-        raw = _json.loads(Path(args.input).read_text(encoding="utf-8-sig"))
-        # Accept the batch envelope written by `wqb sim` as well as a bare
-        # SimResult list/object, so the funnel can consume real sim output.
-        if isinstance(raw, dict) and isinstance(raw.get("results"), list):
-            raw = raw["results"]
-        items = raw if isinstance(raw, list) else [raw]
-        sims = [SimResult.model_validate(i) for i in items]
-        if not sims:
+        cmd = args.gate_cmd
+        # P0 §2.2: selfcorr/prodcorr accept --alpha-id without --input.
+        _no_input = cmd in {"selfcorr", "prodcorr"} and bool(getattr(args, "alpha_id", None))
+        sims: list[SimResult] = []
+        if getattr(args, "input", None):
+            raw = _json.loads(Path(args.input).read_text(encoding="utf-8-sig"))
+            # Accept the batch envelope written by `wqb sim` as well as a bare
+            # SimResult list/object, so the funnel can consume real sim output.
+            if isinstance(raw, dict) and isinstance(raw.get("results"), list):
+                raw = raw["results"]
+            items = raw if isinstance(raw, list) else [raw]
+            sims = [SimResult.model_validate(i) for i in items]
+        if not sims and not _no_input:
             print("gate: empty input", file=sys.stderr)
             return 2
-        cmd = args.gate_cmd
         if cmd == "screen":
             result = qg.screen(sims, channel=args.channel)
         elif cmd == "prune":
@@ -314,10 +343,69 @@ def main(argv: list[str] | None = None) -> int:
         elif cmd == "end-gate":
             result = qg.end_gate(sims[0])
         elif cmd == "selfcorr":
-            os_pnls = _json.loads(Path(args.os_pnls).read_text(encoding="utf-8-sig")) if args.os_pnls else {}
-            result = qg.selfcorr(sims[0], os_pnls)
+            os_pnls = (
+                _json.loads(Path(args.os_pnls).read_text(encoding="utf-8-sig"))
+                if getattr(args, "os_pnls", None) else {}
+            )
+            alpha_id = str(getattr(args, "alpha_id", None) or "")
+            source = "local_4y"
+            self_corr_val: float | None = None
+            if getattr(args, "live", False) and alpha_id:
+                # --live with no local sample: query platform /correlations/self.
+                from wqb_harness.core.auth import create_session_cached
+                from wqb_harness.core.config import load_settings as _ls
+                from wqb_harness.core.wqb_adapter import WQBAdapter
+
+                _cfg = _ls()
+                adapter = WQBAdapter(config=_cfg, session=create_session_cached(_cfg))
+                self_corr_val = adapter.check_self_correlation(alpha_id)
+                source = "platform_live"
+                result = {
+                    "verdict": "PASS" if self_corr_val < 0.50 else "REJECT",
+                    "max_corr": self_corr_val, "self_corr": self_corr_val,
+                    "source": source, "evidence_rows": [], "missing_count": 0,
+                }
+            else:
+                if not os_pnls and sims:
+                    # Local OS PnL cache (4-year window) from SQLite.
+                    from wqb_harness.core.config import load_settings as _ls
+                    from wqb_harness.core.storage import StorageManager as _SM
+
+                    _storage = _SM(config=_ls())
+                    os_pnls = _storage.get_os_pnls(
+                        str(sims[0].settings.region), delay=sims[0].settings.delay
+                    )
+                result = qg.selfcorr(sims[0], os_pnls)
+                result["source"] = source
+                self_corr_val = result.get("max_corr")
         elif cmd == "prodcorr":
-            result = qg.prodcorr(sims[0], prod_corr=args.prod_corr)
+            alpha_id = str(getattr(args, "alpha_id", None) or "")
+            prod_corr_val = getattr(args, "prod_corr", None)
+            ppac_val: float | None = None
+            if getattr(args, "live", False) and alpha_id:
+                from wqb_harness.core.auth import create_session_cached
+                from wqb_harness.core.config import load_settings as _ls
+                from wqb_harness.core.wqb_adapter import WQBAdapter
+
+                # P0 §2.2: preflight = SC sidecar check + pc_preflight.
+                camp_arg = getattr(args, "campaign", None)
+                if camp_arg:
+                    _side = Path(camp_arg) / "audits" / f"selfcorr_{alpha_id}.json"
+                    _sc = _json.loads(_side.read_text(encoding="utf-8-sig")) if _side.is_file() else {}
+                    if float(_sc.get("max_corr", 1.0)) >= 0.50:
+                        print("gate prodcorr FAILED: selfcorr >= 0.50; refusing PC quota",
+                              file=sys.stderr)
+                        return 1
+                _cfg = _ls()
+                adapter = WQBAdapter(config=_cfg, session=create_session_cached(_cfg))
+                prod_corr_val = adapter.check_prod_correlation(alpha_id)
+                if str(getattr(args, "channel", "RA")).upper() == "PPA":
+                    ppac_val = adapter.check_power_pool_correlation(alpha_id)
+            result = qg.prodcorr(sims[0] if sims else SimResult(
+                expression="", settings=SimSettings()
+            ), prod_corr=prod_corr_val)
+            result["power_pool_corr"] = ppac_val
+            result["source"] = "platform_live" if getattr(args, "live", False) else "explicit"
         elif cmd == "pc-preflight":
             # FIX(ced11a4-audit): wired cluster + triangle wheels, zero platform quota.
             os_pnls = _json.loads(Path(args.os_pnls).read_text(encoding="utf-8-sig")) if args.os_pnls else {}
@@ -370,8 +458,10 @@ def main(argv: list[str] | None = None) -> int:
                         "missing_count": 1 if per == "UNKNOWN" else 0,
                     }))
             else:
-                # Single-candidate gates only ever evaluated sims[0].
-                aid = str(sims[0].alpha_id)
+                # Single-candidate gates: prefer sims[0] id, else --alpha-id.
+                aid = str(
+                    sims[0].alpha_id if sims else (getattr(args, "alpha_id", None) or "unknown")
+                )
                 payloads.append((aid, {**dict(result), "alpha_id": aid, "gate_cmd": cmd}))
             for aid, payload in payloads:
                 atomic_write_text(
@@ -504,8 +594,19 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.kb_cmd == "read":
             try:
-                print(kb.read_markdown_doc(args.item_id))
-            except ValueError as exc:
+                a, b = str(getattr(args, "lines", "1:120")).split(":", 1)
+                start, end = int(a), int(b)
+                if start < 1 or end < start or end - start + 1 > 120:
+                    raise ValueError("slice must be A:B with end-start+1 <= 120 lines")
+                _id = str(args.item_id)
+                if _id.replace("\\", "/").startswith("knowledge/"):
+                    _id = _id.split("/", 1)[1]
+                try:
+                    text = kb.read_doc_slice(_id, start, end - start + 1)
+                except ValueError:
+                    text = kb.read_community_item_slice(_id, start, end - start + 1)
+                print(text)
+            except (ValueError, OSError) as exc:
                 print(f"kb read FAILED: {exc}", file=sys.stderr)
                 return 1
             return 0

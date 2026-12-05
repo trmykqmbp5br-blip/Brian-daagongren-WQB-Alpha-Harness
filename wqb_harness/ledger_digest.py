@@ -20,6 +20,10 @@ INDEX_COLUMNS = (
     "alpha_id", "expression", "region", "universe", "delay",
     "sharpe", "fitness", "turnover", "margin_bps", "rank_score",
     "gate_status", "prod_corr", "end_gate", "failure_reason",
+    # P0 §1.1 + 补充施工 §1a: appended at the END so older TSV readers keep
+    # their positional columns; readers match by header name so old files stay
+    # readable. No new top-level module: everything lives in this digest wheel.
+    "returns", "drawdown", "2y_sharpe", "local_sc", "failed_checks",
 )
 
 
@@ -46,6 +50,79 @@ def _rank_score(record: dict[str, Any]) -> str:
         return ""
 
 
+def _read_json(path: Path) -> dict[str, Any] | None:
+    """Read one small audit JSON; any unreadable file is treated as absent."""
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _audit_backfill(camp: Path) -> dict[str, dict[str, str]]:
+    """Scan audits/*.json once and map alpha_id -> compact backfill fields.
+
+    Fills the five index columns that used to stay empty (gate_status /
+    local_sc / prod_corr / end_gate / failure_reason) plus 2y_sharpe /
+    failed_checks. Only the small audit files are read - raw batch JSON /
+    PnL never enter the conversation.
+    """
+    audits = camp / "audits"
+    if not audits.is_dir():
+        return {}
+    backfill: dict[str, dict[str, str]] = {}
+
+    def _cell_for(aid: str) -> dict[str, str]:
+        return backfill.setdefault(str(aid), {})
+
+    for path in sorted(audits.glob("*.json")):
+        data = _read_json(path)
+        if data is None:
+            continue
+        stem = path.stem
+        # Audit sidecars carry alpha_id in the body; older/hand-written ones may
+        # only encode it in the filename (selfcorr_<ID>.json etc).
+        aid = str(data.get("alpha_id") or "")
+        if not aid:
+            for prefix in ("screen_", "end-gate_", "selfcorr_", "prodcorr_"):
+                if stem.startswith(prefix):
+                    aid = stem[len(prefix):]
+                    break
+        rows = data.get("evidence_rows") or []
+        row0 = rows[0] if rows and isinstance(rows[0], dict) else {}
+        if stem.startswith("screen_") and aid:
+            cell = _cell_for(aid)
+            cell["gate_status"] = str(data.get("verdict") or "")
+            failed = row0.get("failed_checks") or []
+            cell["failed_checks"] = ",".join(str(f) for f in failed)
+            reasons = []
+            for r in (data.get("rejected") or []):
+                if isinstance(r, dict) and str(r.get("alpha_id")) == aid:
+                    reasons.extend(str(x) for x in (r.get("reasons") or []))
+            cell["failure_reason"] = "; ".join(dict.fromkeys(reasons))
+        elif stem.startswith("end-gate_") and aid:
+            cell = _cell_for(aid)
+            cell["end_gate"] = str(data.get("verdict") or "")
+            sharpes = (data.get("diagnostics") or {}).get("recent_2y_sharpes") or []
+            if sharpes:
+                try:
+                    cell["2y_sharpe"] = f"{float(sharpes[-1][1]):.4f}"
+                except (TypeError, ValueError, IndexError):
+                    pass
+        elif stem.startswith("selfcorr_") and aid:
+            cell = _cell_for(aid)
+            val = data.get("max_corr", data.get("self_corr"))
+            if val is not None:
+                cell["local_sc"] = str(val)
+        elif stem.startswith("prodcorr_") and aid:
+            cell = _cell_for(aid)
+            if data.get("prod_corr") is not None:
+                cell["prod_corr"] = str(data["prod_corr"])
+    return backfill
+
+
 def refresh_index(campaign_dir: str | Path) -> dict[str, Any]:
     """Rebuild alpha-index.tsv from all batch_*_results.json; return a compact summary."""
     camp = Path(campaign_dir)
@@ -65,10 +142,21 @@ def refresh_index(campaign_dir: str | Path) -> dict[str, Any]:
         batch_counts.append((bf.stem, len(records)))
         rows.extend(records)
 
+    audit_fill = _audit_backfill(camp)
     index_path = camp / "alpha-index.tsv"
     lines = ["\t".join(INDEX_COLUMNS)]
     for rec in rows:
-        base = [_cell(rec, c) for c in INDEX_COLUMNS if c != "rank_score"]
+        aid = str(rec.get("alpha_id") or "")
+        fill = audit_fill.get(aid) or {}
+        base = []
+        for c in INDEX_COLUMNS:
+            if c == "rank_score":
+                continue
+            val = _cell(rec, c)
+            # Never overwrite a real batch value with an empty audit cell.
+            if not val and fill.get(c):
+                val = fill[c]
+            base.append(val)
         # insert rank_score between margin_bps and gate_status
         base.insert(9, _rank_score(rec))
         lines.append("\t".join(base))
@@ -86,6 +174,30 @@ def refresh_index(campaign_dir: str | Path) -> dict[str, Any]:
         "rows": len(rows),
         "index_file": str(index_path.relative_to(camp)),
     }
+
+
+def read_index_view(campaign_dir: str | Path, *, tail: int | None = None,
+                    top: int | None = None) -> list[str]:
+    """Read the index TSV and return header + at most N rows (read-only view).
+
+    ``tail`` keeps the last N rows; ``top`` keeps the first K. Neither mode ever
+    loads raw batch JSON / PnL. Both are mutually exclusive (top wins).
+    """
+    path = Path(campaign_dir) / "alpha-index.tsv"
+    if not path.is_file():
+        return []
+    try:
+        lines = path.read_text(encoding="utf-8-sig").splitlines()
+    except OSError:
+        return []
+    if not lines:
+        return []
+    header, rows = lines[0], lines[1:]
+    if top is not None and int(top) > 0:
+        rows = rows[: int(top)]
+    elif tail is not None and int(tail) > 0:
+        rows = rows[-int(tail):]
+    return [header] + rows
 
 
 def save_current(campaign_dir: str | Path, *, extra: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -194,7 +306,7 @@ def aggregate_dataset_priors(
 
 
 __all__ = [
-    "refresh_index", "save_current", "verify_current",
+    "refresh_index", "read_index_view", "save_current", "verify_current",
     "aggregate_dataset_priors",
     "INDEX_COLUMNS", "CURRENT_LIMIT_BYTES",
 ]

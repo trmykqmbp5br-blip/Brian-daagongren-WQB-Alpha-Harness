@@ -14,6 +14,7 @@ from wqb_harness.core.corr_policy import (
 )
 from wqb_harness.core.gates import (
     detect_step_flatline_pnl,
+    evaluate_income_quality,
     evaluate_channel_checks,
     evaluate_complexity_and_recent_decay,
     evaluate_evidence_completeness,
@@ -92,6 +93,8 @@ def screen(
         fail_cnt, failed_names, diagnostics = evaluate_channel_checks(
             sim.checks or [], cfg, channel
         )
+        # P0 §1.2: income quality gate - zero duplicate rules, pure function.
+        income = evaluate_income_quality(sim, cfg)
         # A QUICK report that never measured a mandatory check is UNKNOWN, never PASS.
         unverified = _unverified_required_checks(sim, channel)
         row = {
@@ -104,13 +107,21 @@ def screen(
             "failed_checks": failed_names,
             "diagnostic_checks": diagnostics,
             "unverified_required_checks": unverified,
+            "income_quality": income,
         }
         evidence.append(row)
-        if sim.pnl_series is None or sim.checks is None or unverified:
+        if (sim.pnl_series is None or sim.checks is None or unverified
+                or (income.get("evaluable") and income.get("effective_returns") is None)):
             missing += 1
-        if flat or dead or fail_cnt > 0:
+        income_reasons = list(income.get("hard_reasons") or [])
+        if income.get("prescription"):
+            income_reasons.append(income["prescription"])
+        if flat or dead or fail_cnt > 0 or income_reasons:
             hard_failures += 1
-            rejected.append({"alpha_id": sim.alpha_id, "reasons": [flat_reason, dead_reason] + failed_names})
+            rejected.append({
+                "alpha_id": sim.alpha_id,
+                "reasons": [flat_reason, dead_reason] + failed_names + income_reasons,
+            })
         elif unverified:
             # Not a rejection: the alpha is simply unproven. Keep it out of `kept`
             # so no downstream stage can promote it on an absent measurement.

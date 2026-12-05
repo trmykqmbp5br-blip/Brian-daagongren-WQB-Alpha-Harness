@@ -6,6 +6,7 @@ ever reaches the console. Live mode is a deliberate swap of ``adapter``; this
 module never submits an alpha and never auto-authorizes anything.
 """
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +16,52 @@ from wqb_harness.core.config import load_settings
 from wqb_harness.core.models import SimSettings, SimResult
 from wqb_harness.core.task_exchange import atomic_write_text
 from wqb_harness.ledger_digest import refresh_index
+
+
+# P1 §3.2: single-track hard budget. Stored in CURRENT.json["extra"]["budget"]
+# so the snapshot SHA256 (and all existing state governance) stays authoritative.
+TRACK_BUDGET_EXHAUSTED = "TRACK_BUDGET_EXHAUSTED"
+
+
+def _current_path(camp: Path) -> Path:
+    return camp / "CURRENT.json"
+
+
+def _read_budget(camp: Path) -> dict[str, int]:
+    path = _current_path(camp)
+    if not path.is_file():
+        return {}
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8-sig"))
+        extra = doc.get("extra") or {}
+        budget = extra.get("budget") or {}
+        if isinstance(budget, dict):
+            return dict(budget)
+    except (OSError, ValueError):
+        pass
+    return {}
+
+
+def _write_budget(camp: Path, budget: dict[str, int]) -> None:
+    """Write budget into CURRENT.json body then recompute SHA256 (fail-closed)."""
+    import hashlib
+
+    from wqb_harness.core.task_exchange import atomic_write_text
+
+    path = _current_path(camp)
+    doc = json.loads(path.read_text(encoding="utf-8-sig")) if path.is_file() else {}
+    extra = doc.get("extra") or {}
+    extra["budget"] = budget
+    doc["extra"] = extra
+    doc.pop("sha256", None)
+    doc["campaign"] = camp.name
+    doc.setdefault("alpha_index", {})
+    doc.setdefault("do_not_reload", ["batches/", "pnl_store/"])
+    body = json.dumps(doc, ensure_ascii=False, sort_keys=True, indent=2)
+    if len(body.encode("utf-8")) > 20 * 1024:
+        raise ValueError("CURRENT.json body exceeds 20KB after budget update")
+    doc["sha256"] = hashlib.sha256(body.encode("utf-8")).hexdigest()
+    atomic_write_text(path, json.dumps(doc, ensure_ascii=False, sort_keys=True, indent=2))
 
 
 def _draft_expressions(draft: dict[str, Any]) -> list[str]:
@@ -69,6 +116,7 @@ def run_sim(
     mode: str = "probe",  # FIX(ced11a4-audit): forward precheck mode
     slot_token_dir: Path | None = None,  # live-only: override the shared slot dir
     sim_mode: str | None = None,  # explicit QUICK|FULL override for this batch
+    max_legs: int | None = None,  # P1 §3.2: first write/update budget.max_legs
 ) -> dict[str, Any]:
     """Run one campaign batch end-to-end and return a compact summary.
 
@@ -90,6 +138,23 @@ def run_sim(
     batches_dir.mkdir(parents=True, exist_ok=True)
     draft = json.loads(Path(draft_path).read_text(encoding="utf-8-sig"))
     expressions = _draft_expressions(draft)
+    # P1 §3.2: early fail-closed budget check, BEFORE precheck/network.
+    # len(expressions) is a safe upper bound; the post-precheck check uses the
+    # exact accepted count if the draft size changes under repair.
+    budget = _read_budget(camp)
+    if max_legs is not None:
+        budget["max_legs"] = int(max_legs)
+        budget.setdefault("max_polish_legs_per_seed", 8)
+        budget.setdefault("used_legs", 0)
+        _write_budget(camp, budget)
+    _max_legs = int(budget.get("max_legs", 0) or 0)
+    _used_legs = int(budget.get("used_legs", 0) or 0)
+    if live and _max_legs > 0 and _used_legs + len(expressions) > _max_legs:
+        return {
+            "ok": False, "stage": "budget", "code": TRACK_BUDGET_EXHAUSTED,
+            "next_action": "CLOSE_TRACK_AND_REPORT",
+            "used_legs": _used_legs, "max_legs": _max_legs, "batch_legs": len(expressions),
+        }
     settings = _settings_from_draft(draft, cfg)
     if sim_mode is not None:
         # The batch mode decides which checks the platform even reports, so this
@@ -153,6 +218,23 @@ def run_sim(
             stale_after_s=float(_eg.get("sim_slot_stale_after_s", 900.0)),
             token_dir=slot_token_dir,
         )
+
+    # P1 §3.2: fail-closed budget check BEFORE any network request.
+    budget = _read_budget(camp)
+    if max_legs is not None:
+        budget["max_legs"] = int(max_legs)
+        budget.setdefault("max_polish_legs_per_seed", 8)
+        budget.setdefault("used_legs", 0)
+        _write_budget(camp, budget)
+    _max_legs = int(budget.get("max_legs", 0) or 0)
+    _used_legs = int(budget.get("used_legs", 0) or 0)
+    if live and _max_legs > 0 and _used_legs + len(accepted) > _max_legs:
+        return {
+            "ok": False, "stage": "budget", "code": TRACK_BUDGET_EXHAUSTED,
+            "next_action": "CLOSE_TRACK_AND_REPORT",
+            "used_legs": _used_legs, "max_legs": _max_legs, "batch_legs": len(accepted),
+        }
+
     _slot_timeout_s = float((cfg.get("expression_gate") or {}).get("sim_slot_timeout_s", 120.0))
     _slots_needed = 2 if settings.region.upper() == "GLB" else 1
 
@@ -161,18 +243,15 @@ def run_sim(
         if _sem is None:
             all_results.extend(adapter.submit_multi_simulation(chunk, settings))
             return
-        with _sem.slot(timeout_s=_slot_timeout_s) as got_first:
-            if not got_first:
-                raise TimeoutError(f"no global sim slot free within {_slot_timeout_s}s")
-            if _slots_needed <= 1:
-                all_results.extend(adapter.submit_multi_simulation(chunk, settings))
-                return
-            with _sem.slot(timeout_s=_slot_timeout_s) as got_second:
-                if not got_second:
-                    raise TimeoutError(
-                        f"only 1 of {_slots_needed} GLB slots free within {_slot_timeout_s}s"
-                    )
-                all_results.extend(adapter.submit_multi_simulation(chunk, settings))
+        # BUG-A: acquire all required slots atomically. Nested slot() contexts
+        # deadlocked when two GLB workers each held 1 of 2 global slots.
+        with _sem.slots(_slots_needed, timeout_s=_slot_timeout_s) as got:
+            if len(got) < _slots_needed:
+                raise TimeoutError(
+                    f"only {len(got)} of {_slots_needed} global sim slots free "
+                    f"within {_slot_timeout_s}s"
+                )
+            all_results.extend(adapter.submit_multi_simulation(chunk, settings))
 
     all_results: list[SimResult] = []
     for chunk in chunks:
@@ -209,6 +288,11 @@ def run_sim(
                 item.md5, item.repaired_expression or item.expression,
                 fingerprint_db=fingerprint_db, settings=settings,
             )
+        # P1 §3.2: account for every submitted leg and refresh CURRENT.json.
+        budget = _read_budget(camp)
+        if budget:
+            budget["used_legs"] = int(budget.get("used_legs", 0) or 0) + len(all_results)
+            _write_budget(camp, budget)
 
     return {
         "ok": True,

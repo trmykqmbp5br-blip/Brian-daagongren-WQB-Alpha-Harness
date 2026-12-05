@@ -38,6 +38,13 @@ CREATE TABLE IF NOT EXISTS community_items (
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
+-- Curated forum comments, keyed by parent post id (补充施工 §3).
+CREATE TABLE IF NOT EXISTS community_comments (
+    item_id TEXT NOT NULL,
+    comment_text TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (item_id, comment_text)
+);
+
 CREATE VIRTUAL TABLE IF NOT EXISTS community_fts USING fts5(
     item_id UNINDEXED,
     title,
@@ -836,6 +843,26 @@ class KBStore:
             "layer2_error": l2_error,
             "ready_for_search": l2_items > 0,
         }
+    def upsert_community_comments(self, item_id: str, comments: list[str]) -> int:
+        """Store curated comments for a forum post (补充施工 §3)."""
+        rows = [(str(item_id), str(c)) for c in (comments or []) if str(c or "").strip()]
+        if not rows:
+            return 0
+        with self._connect_fts() as conn:
+            conn.executemany(
+                "INSERT OR IGNORE INTO community_comments (item_id, comment_text) VALUES (?, ?)",
+                rows,
+            )
+        return len(rows)
+
+    def get_community_comments(self, item_id: str) -> list[str]:
+        with self._connect_fts() as conn:
+            rows = conn.execute(
+                "SELECT comment_text FROM community_comments WHERE item_id = ? ORDER BY rowid",
+                (str(item_id),),
+            ).fetchall()
+        return [str(r["comment_text"]) for r in rows]
+
     def read_community_item_slice(self, item_id: str, start: int = 1, max_lines: int = 120) -> str:
         """FIX(ced11a4-audit): slice a FTS5 community item body by item_id.
 

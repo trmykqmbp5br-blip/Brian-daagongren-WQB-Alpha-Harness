@@ -21,6 +21,11 @@ uv run wqb state verify-current --campaign campaigns/<id>    # 校验 SHA256 后
 - SHA256 不匹配 → fail-closed，不按旧快照续跑。
 - 只读索引行与快照，绝不把大 JSON / 逐日 PnL 读进上下文。
 
+## 路由分支
+- 单赛道：直接续跑原 `campaigns/<id>/`，按 §0.1 自主推进到 `wqb review` 五维全绿。
+- 多赛道（`>=2`）：主会话为顶层调度者，为每条赛道初始化独立 `campaigns/<track_id>/`，
+  均分 `budget.max_legs`，并行派生独立子代理跑完单赛道内环；主会话只汇总最终表，不亲自调 `wqb sim`。
+
 ## 退出条件
 给出：接续点、已证死方向、下一批 8 式计划（模板≥5 + 原创≥3 + 骨架多样性）。
 
