@@ -302,6 +302,65 @@ def _rotation_check(campaign_dir) -> list[str]:
     return alerts
 
 
+def _stall_brake(campaign_dir) -> list[str]:
+    """V2 §2.2: the AI anti-spin brake, replacing a low hard cap with two counters.
+
+    Raising the track budget from 100 to 400 is only safe if something ELSE stops
+    a track that is going in circles. Two deterministic triggers, both read from the
+    ledger's batch column - no token judges this:
+
+      * STALL_WARN  - N batches in a row produced nothing at NEXT_ROUND_REPAIR or
+                      better. Warning only: keep exploring, but stop nudging
+                      windows/decay parameters, which is what "polishing" looks
+                      like when a family has no signal.
+      * FORCE_PIVOT - M batches (M > N) with no progress, or the documented
+                      same-library red line. The field family / operator skeleton
+                      MUST change before another leg is spent.
+
+    Batch boundaries come from the batch column; legs cannot express "3 batches",
+    which is exactly why the old escape ladder fired on the wrong quantity.
+    """
+    from wqb_harness.brief import resolve_campaign as _rc
+    from wqb_harness.core.config import load_settings
+    from wqb_harness.ledger_digest import batch_progress
+
+    camp, _ambiguous = _rc(campaign_dir)
+    if camp is None:
+        return []
+    batches = batch_progress(camp)
+    if not batches:
+        return []
+    # Every reason to stop must be measured, not assumed. A ledger whose rows carry
+    # no routing verdict yet (the index was never refreshed) looks like an endless
+    # dry spell, so refusing to judge is the only honest answer here.
+    if not any(item["actions"] for item in batches):
+        return []
+    cfg = load_settings()
+    esc = cfg.get("escape_ladder") or {}
+    warn_n = int(esc.get("stall_warn_batches", 3))
+    pivot_n = int(esc.get("stall_pivot_batches", 5))
+    # Counting every history batch would nag about a track that already pivoted
+    # once. Only the CURRENT dry spell matters, so count the trailing run.
+    streak = 0
+    for item in reversed(batches):
+        if item["productive"]:
+            break
+        streak += 1
+    alerts: list[str] = []
+    if streak >= pivot_n:
+        alerts.append(
+            f"FORCE_PIVOT {streak} batches with no NEXT_ROUND_REPAIR or better "
+            f"(>= {pivot_n}); change field family / operator skeleton before "
+            "spending another leg"
+        )
+    elif streak >= warn_n:
+        alerts.append(
+            f"STALL_WARN {streak} batches with no progress (>= {warn_n}); stop "
+            "tuning windows and decay, change the axis"
+        )
+    return alerts
+
+
 def _next_action_tally(campaign_dir) -> dict[str, int]:
     """Count the 5-tier routing verdicts already recorded in alpha-index.tsv."""
     from wqb_harness.brief import resolve_campaign as _rc
@@ -430,6 +489,8 @@ def build_brief(*, campaign_dir=None, region: str = "USA") -> dict[str, Any]:
         "next_actions": _next_action_tally(campaign_dir),
         "budget_mix": _budget_mix(campaign_dir),
         "rotation": _rotation_check(campaign_dir),
+        # V2 §2.2: the anti-spin brake that makes a 400-leg budget safe.
+        "stall": _stall_brake(campaign_dir),
         "next": "按 wqb-research / wqb-generator 直接推进，无需阅读 .py 源码",
     }
 
@@ -504,6 +565,10 @@ def render_brief(brief: dict[str, Any], *, region: str = "USA") -> list[str]:
         )
     for alert in (brief.get("rotation") or []):
         lines.append("rotate_library=" + str(alert))
+    # V2 §2.2: STALL_WARN / FORCE_PIVOT. Printed next to the rotation red line
+    # because it answers the same operator question - "is this track still alive?"
+    for alert in (brief.get("stall") or []):
+        lines.append("stall=" + str(alert))
     cooldown = memory.get("cooldown_buckets") or []
     if cooldown:
         lines.append("cooldown_buckets=" + ", ".join(str(c) for c in cooldown))

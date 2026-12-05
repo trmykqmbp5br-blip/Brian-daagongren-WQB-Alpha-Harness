@@ -1,4 +1,4 @@
-"""Manual confirmation desk - five-dimension health card (read-only).
+"""Manual confirmation desk - six-dimension health card (read-only).
 
 Aggregates per-alpha evidence from campaign ledger files; NEVER calls the
 platform. The submit button is enabled ONLY when all five hard dimensions pass:
@@ -15,7 +15,14 @@ from typing import Any
 from wqb_harness.core.config import load_settings
 from wqb_harness.core.corr_policy import evaluate_corr_gate  # noqa: F401 (re-exported for tests)
 
-DIMENSIONS = ("base_gate", "end_gate", "pc_sc", "robust", "skeptic")
+DIMENSIONS = ("base_gate", "end_gate", "pc_sc", "robust", "skeptic", "ppa")
+# NOT_APPLICABLE is accepted for the PPA dimension ONLY: it is a PPA-channel fact
+# and on RA/ATOM there is nothing to confirm. Every other dimension must be an
+# affirmative PASS/PROCEED - a blanket exception would let any future dimension
+# unlock the button merely by declining to be measured.
+_NEUTRAL_DEFAULT = {"PASS", "PROCEED"}
+_NEUTRAL_OPTIONAL = {"PASS", "PROCEED", "NOT_APPLICABLE"}
+_DIM_NEUTRAL = {"ppa": _NEUTRAL_OPTIONAL}
 
 
 def _read_json(path: Path) -> dict[str, Any] | None:
@@ -171,6 +178,69 @@ def _end_gate_dimension(    row: dict[str, str], alpha_id: str, campaign_dir: Pa
     return {"status": status, "evidence": {"verdict": verdict or "missing", "source": source}}
 
 
+def _ppa_dimension(
+    row: dict[str, str], alpha_id: str, campaign_dir: Path,
+) -> dict[str, Any]:
+    """BOUNDARY 2: PPA membership is part of the card, and it is fail-closed.
+
+    screen() intentionally lets an UNCONFIRMED alpha keep flowing - refusing it
+    there would kill real candidates on a payload the platform simply did not spell
+    out. The confirm desk is the other half of that rule: nothing turns green on a
+    membership claim nobody proved. Only a SIGNED eligibility audit counts, and it
+    only counts when it says CONFIRMED; the desk never re-derives the verdict from
+    the TSV or from a theme row.
+
+    Non-PPA channels are not applicable rather than passing, so the summariser can
+    tell "not needed here" from "checked and clean".
+    """
+    channel = str(row.get("channel") or "").upper()
+    side = _signed_json(campaign_dir / "audits" / f"ppa_eligibility_{alpha_id}.json")
+    if side is not None:
+        channel = str(side.get("channel") or channel).upper()
+    if channel != "PPA":
+        return {
+            "status": "NOT_APPLICABLE",
+            "evidence": {
+                "channel": channel or "UNKNOWN",
+                "reasons": ["PPA membership is only required on the PPA channel"],
+            },
+        }
+    if side is None:
+        return {
+            "status": "UNKNOWN",
+            "evidence": {
+                "channel": channel,
+                "reasons": [
+                    "no signed ppa eligibility audit; run `uv run wqb gate screen "
+                    f"--alpha-id {alpha_id} --campaign <dir> --channel PPA`, then "
+                    "`uv run wqb review --refresh-ppa` to re-read /alphas/{id}",
+                ],
+            },
+        }
+    status = str(side.get("status") or "UNKNOWN").upper()
+    confirmed = bool(side.get("confirmed"))
+    if confirmed:
+        state = "PASS"
+    elif status == "NOT_ELIGIBLE":
+        state = "REJECT"
+    else:
+        # UNCONFIRMED / UNKNOWN: the membership claim is unproven, so the button
+        # stays dark. This is the fail-closed rule, not a rejection of the alpha.
+        state = "UNKNOWN"
+    return {
+        "status": state,
+        "evidence": {
+            "channel": channel,
+            "ppa_status": status,
+            "confirmed": confirmed,
+            "power_pool_correlation": side.get("power_pool_correlation"),
+            "classifications": side.get("classifications") or [],
+            "reasons": side.get("reasons") or [],
+            "source": f"audits/ppa_eligibility_{alpha_id}.json",
+        },
+    }
+
+
 def _skeptic_dimension(alpha_id: str, campaign_dir: Path) -> dict[str, Any]:
     """Only a validate_verdict-signed PASS with matching pack hash counts.
 
@@ -284,6 +354,16 @@ def _next_cmd(
     if dims["robust"]["status"] not in {"PASS", "PROCEED"}:
         # --expr / --original-sharpe are resolved by the CLI from this campaign.
         return f"uv run wqb robust --alpha-id {alpha_id} --campaign {d}"
+    # BOUNDARY 2: an unconfirmed Power Pool membership is the one hop that cannot be
+    # fixed by rerunning a gate - the platform has to be ASKED again. Say so, and say
+    # it before the skeptic round (which costs an LLM review) rather than after.
+    if dims["ppa"]["status"] not in _NEUTRAL_OPTIONAL:
+        # --live is part of the command: the refresh is a network read of
+        # /alphas/{id}, and an offline attempt exits 2 rather than pretending.
+        return (
+            f"uv run wqb review --refresh-ppa --live --alpha-id {alpha_id} "
+            f"--campaign {d}"
+        )
     if dims["skeptic"]["status"] not in {"PASS", "PROCEED"}:
         # R3: one command performs the WHOLE black-box review (pack -> LLM ->
         # validate -> signed verdict). Telling the operator to run pack-skeptic and
@@ -292,8 +372,78 @@ def _next_cmd(
     return "READY_FOR_HUMAN_CONFIRM_DESK"
 
 
+def refresh_ppa_eligibility(
+    alpha_id: str, campaign_dir: str | Path, *, cfg: dict[str, Any] | None = None,
+    adapter: Any | None = None,
+) -> dict[str, Any]:
+    """Re-read `/alphas/{id}` and record the platform's CURRENT PPA verdict.
+
+    BOUNDARY 1's second half: an UNCONFIRMED alpha may keep flowing, but the only
+    way to upgrade it is to ASK THE PLATFORM AGAIN. A freshly graded report can
+    carry a classification the earlier one did not, and no amount of local reasoning
+    can substitute for that. The result is written as a SIGNED audit so the confirm
+    desk can trust it without re-deriving anything.
+
+    A fetch failure is reported as UNKNOWN and writes nothing: a stale green card is
+    worse than a dark one.
+    """
+    from wqb_harness.core.config import load_settings
+
+    camp = Path(campaign_dir)
+    cfg = cfg or load_settings()
+    out: dict[str, Any] = {
+        "alpha_id": alpha_id, "channel": "PPA", "refreshed": False,
+    }
+    if adapter is None:
+        try:
+            from wqb_harness.core.auth import create_session_cached
+            from wqb_harness.core.wqb_adapter import WQBAdapter
+
+            adapter = WQBAdapter(config=cfg, session=create_session_cached(cfg))
+        except Exception as exc:  # noqa: BLE001 - auth is the caller's problem
+            out.update({"status": "UNKNOWN", "confirmed": False,
+                        "error": f"no adapter: {exc}"})
+            return out
+    try:
+        from wqb_harness.core.brain_api import get_simulation_result_json
+        from wqb_harness.core.models import SimSettings
+        from wqb_harness.core.wqb_adapter import _parse_alpha_detail_to_sim_result
+        from wqb_harness.core.config import load_settings as _ls
+
+        detail = get_simulation_result_json(adapter.http, alpha_id)
+        if not isinstance(detail, dict) or not detail:
+            out.update({"status": "UNKNOWN", "confirmed": False,
+                        "error": "empty /alphas/{id} payload"})
+            return out
+        sim = _parse_alpha_detail_to_sim_result(
+            detail, str((detail.get("regular") or {}).get("code") or ""),
+            SimSettings(),
+        )
+        from wqb_harness.quality_gate import ppa_eligibility
+
+        elig = ppa_eligibility(sim)
+    except Exception as exc:  # noqa: BLE001 - network/auth/parse all mean UNKNOWN
+        out.update({"status": "UNKNOWN", "confirmed": False,
+                    "error": f"{type(exc).__name__}: {exc}"})
+        return out
+    payload = {**elig, "alpha_id": alpha_id, "channel": "PPA",
+               "refreshed": True}
+    from wqb_harness.core.task_exchange import write_signed_audit
+
+    audits = camp / "audits"
+    audits.mkdir(parents=True, exist_ok=True)
+    write_signed_audit(audits / f"ppa_eligibility_{alpha_id}.json", payload)
+    return payload
+
+
 def build_health_card(alpha_id: str, campaign_dir: str | Path) -> dict[str, Any]:
-    """Build a five-dimension evidence card from files on disk (no platform calls)."""
+    """Build a six-dimension evidence card from files on disk (no platform calls).
+
+    The five original dimensions (base gate / end gate / PC-SC / robust / skeptic)
+    are joined by PPA membership, because "the platform will let this in the pool"
+    is a separate fact from "the numbers are good" and only it can unlock the
+    submit button on the PPA lane.
+    """
     camp = Path(campaign_dir)
     audits = camp / "audits"
     row = _index_row(camp / "alpha-index.tsv", alpha_id)
@@ -308,11 +458,18 @@ def build_health_card(alpha_id: str, campaign_dir: str | Path) -> dict[str, Any]
             "evidence": f"missing_count={(robust or {}).get('missing_count', 'n/a')}",
         },
         "skeptic": _skeptic_dimension(alpha_id, camp),
+        "ppa": _ppa_dimension(row, alpha_id, camp),
     }
 
     # P1 §3.1: single deterministic next hop from the first non-PASS dimension.
     next_cmd = _next_cmd(alpha_id, camp, dims, row)
-    submit_enabled = all(dims[d]["status"] in {"PASS", "PROCEED"} for d in DIMENSIONS)
+    # BOUNDARY 2: every dimension must be affirmative; NOT_APPLICABLE is honoured
+    # only where the dimension declares it may be (the PPA lane on a non-PPA alpha).
+    submit_enabled = all(
+        str(dims[d].get("status", "")).upper()
+        in _DIM_NEUTRAL.get(d, _NEUTRAL_DEFAULT)
+        for d in DIMENSIONS
+    )
     return {
         "alpha_id": alpha_id,
         "dimensions": dims,
@@ -331,4 +488,6 @@ def summarize_card(card: dict[str, Any]) -> str:
     )
 
 
-__all__ = ["build_health_card", "summarize_card", "DIMENSIONS"]
+__all__ = [
+    "build_health_card", "summarize_card", "refresh_ppa_eligibility", "DIMENSIONS",
+]

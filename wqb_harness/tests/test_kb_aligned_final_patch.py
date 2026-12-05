@@ -550,3 +550,252 @@ def test_atom_uses_the_ra_promote_line_not_a_discounted_one():
                                                 channel="ATOM")
     assert line["next_action"] == "PROMOTE_FULL", out_out
 
+
+
+# ---------------------------------------------------------------------------
+# V7 (revision 2, §2.1/§2.2): the four-pool budget, batch-level round caps and
+# the anti-spin brake. Raising a track from 100 to 400 legs is only safe if the
+# counters that stop a spinning track actually count BATCHES, not rows.
+# ---------------------------------------------------------------------------
+def test_v7_four_pool_budget_values():
+    """400 / 80 / 16 / 8, with repair rounds and polish legs agreeing."""
+    cfg = load_settings()
+    sim = cfg["simulation"]
+    assert sim["default_track_max_legs"] == 400
+    assert sim["audit_reserve_legs"] == 80
+    assert sim["default_max_polish_legs_per_seed"] == 16
+    assert sim["default_max_diagnose_legs_per_seed"] == 8
+    eg = cfg["expression_gate"]
+    # 2 rounds x 8 expressions IS the 16-leg polish cap. They used to disagree
+    # (3 rounds x 8 = 24 legs), so the leg wall always fired first.
+    assert eg["precheck_repair_max_rounds"] == 2
+    assert eg["precheck_diagnose_max_variants"] == 8
+
+
+def _ledger(camp: Path, rows: list[tuple[str, str, str, str]]) -> None:
+    """rows = (alpha_id, batch, mode, next_action)."""
+    header = "alpha_id\texpression\tsharpe\tparent_alpha_id\tmode\tbatch\tnext_action\n"
+    body = "".join(
+        f"{aid}\trank(close)\t1.10\t{'' if aid == 'P1' else 'P1'}\t{mode}\t{b}\t{act}\n"
+        for aid, b, mode, act in rows
+    )
+    (camp / "alpha-index.tsv").write_text(header + body, encoding="utf-8")
+
+
+def test_v7_one_repair_batch_is_one_round_not_eight(tmp_path):
+    """8 rows of a single repair batch must NOT exhaust a 2-round cap."""
+    camp = tmp_path / "c"
+    camp.mkdir()
+    _ledger(camp, [("P1", "1", "explore", "NEXT_ROUND_REPAIR")]
+            + [(f"C{i}", "2", "repair", "DROP_WEAK") for i in range(8)])
+    cfg = load_settings()
+    errors = _repair_mode_errors(
+        {"parent_alpha_id": "P1", "channel": "RA", "settings": {"delay": 1}},
+        cfg, camp,
+    )
+    # One round spent, cap is 2 -> the SECOND surgery is still legal.
+    assert not any("round cap" in e or "REPAIR_EXHAUSTED" in e for e in errors), errors
+
+
+def test_v7_two_rounds_with_no_progress_is_repair_exhausted(tmp_path):
+    camp = tmp_path / "c"
+    camp.mkdir()
+    _ledger(camp, [("P1", "1", "explore", "NEXT_ROUND_DIAGNOSE")]
+            + [(f"C{i}", "2", "repair", "DROP_WEAK") for i in range(4)]
+            + [(f"D{i}", "3", "repair", "DROP_HARD") for i in range(4)])
+    cfg = load_settings()
+    errors = _repair_mode_errors(
+        {"parent_alpha_id": "P1", "channel": "RA", "settings": {"delay": 1}},
+        cfg, camp,
+    )
+    assert any("REPAIR_EXHAUSTED" in e for e in errors), errors
+    # The message must say what to DO, not merely that a number was reached.
+    msg = " ".join(errors)
+    assert "explore" in msg or "skeleton" in msg
+
+
+def test_v7_a_productive_parent_is_capped_but_not_declared_dead(tmp_path):
+    camp = tmp_path / "c"
+    camp.mkdir()
+    _ledger(camp, [("P1", "1", "explore", "NEXT_ROUND_REPAIR")]
+            + [(f"C{i}", "2", "repair", "NEXT_ROUND_REPAIR") for i in range(4)]
+            + [(f"D{i}", "3", "repair", "PROMOTE_FULL") for i in range(4)])
+    cfg = load_settings()
+    errors = _repair_mode_errors(
+        {"parent_alpha_id": "P1", "channel": "RA", "settings": {"delay": 1}},
+        cfg, camp,
+    )
+    # 2 rounds spent -> hard stop, but the parent produced a promotable child, so
+    # calling it exhausted would throw that child away.
+    assert any("round cap" in e for e in errors), errors
+    assert not any("REPAIR_EXHAUSTED" in e for e in errors), errors
+
+
+def test_v7_batch_column_is_in_the_ledger():
+    from wqb_harness.ledger_digest import INDEX_COLUMNS
+
+    assert "batch" in INDEX_COLUMNS
+
+
+def test_v7_stall_warn_and_force_pivot(tmp_path):
+    from wqb_harness.brief import _stall_brake
+
+    cfg = load_settings()
+    warn_n = int(cfg["escape_ladder"]["stall_warn_batches"])
+    pivot_n = int(cfg["escape_ladder"]["stall_pivot_batches"])
+    assert warn_n < pivot_n
+
+    def _camp_with(name: str, actions: list[str]) -> Path:
+        camp = tmp_path / name
+        camp.mkdir()
+        _ledger(camp, [("P1", str(i + 1), "explore", a) for i, a in enumerate(actions)])
+        return camp
+
+    stalled = _camp_with("stalled", ["DROP_HARD"] * warn_n)
+    assert any("STALL_WARN" in a for a in _stall_brake(stalled)), _stall_brake(stalled)
+    pivoted = _camp_with("pivoted", ["DROP_HARD"] * pivot_n)
+    assert any("FORCE_PIVOT" in a for a in _stall_brake(pivoted)), _stall_brake(pivoted)
+    # A productive batch RESETS the streak: only the current dry spell counts.
+    mixed = _camp_with(
+        "mixed", ["DROP_HARD"] * (pivot_n - 1) + ["PROMOTE_FULL"] + ["DROP_HARD"],
+    )
+    assert _stall_brake(mixed) == [], _stall_brake(mixed)
+
+# ---------------------------------------------------------------------------
+# V8 (operator rule): the UNCONFIRMED middle state and its two boundaries.
+#   1. screen() keeps it flowing, but names it PENDING_REVIEW (never a PASS).
+#   2. end_gate / the confirm desk are FAIL-CLOSED on it - no green button.
+# ---------------------------------------------------------------------------
+PPC_PASS = [{"name": "POWER_POOL_CORRELATION", "result": "PASS", "value": 0.31}]
+
+
+def _unconfirmed_ppa(**kw):
+    head = dict(
+        alpha_id="UNC", sharpe=1.9, fitness=1.1, turnover=0.2, margin_bps=25.0,
+        settings=SimSettings(simulation_mode="FULL"), checks=list(PPC_PASS),
+    )
+    head.update(kw)
+    return _sim(**head)
+
+
+def test_v8_unconfirmed_keeps_flowing_but_is_named(tmp_path):
+    """Boundary 1: no REJECT - but PENDING_REVIEW, so nobody reads it as cleared."""
+    out = screen([_unconfirmed_ppa()], channel="PPA")
+    assert out["verdict"] != "REJECT"
+    assert not any(
+        "UNVERIFIED_PPA_ELIGIBILITY" in " ".join(r["reasons"])
+        for r in out["rejected"]
+    )
+    row = out["evidence_rows"][0]
+    assert row["ppa_eligibility"]["status"] == "UNCONFIRMED"
+    assert row["ppa_eligibility"]["confirmed"] is False
+    assert row.get("ppa_pending_review") is True
+    assert row.get("next_action") == "REFETCH_ALPHA_DETAIL"
+    assert [p["alpha_id"] for p in out["pending_review"]] == ["UNC"]
+
+
+def test_v8_unconfirmed_never_greens_the_exit():
+    """Boundary 2: end_gate is UNKNOWN (never PASS) while membership is unproven."""
+    out = end_gate(_unconfirmed_ppa(yearly_stats=_yearly(5)), channel="PPA")
+    assert out["verdict"] == "UNKNOWN", out
+    assert out["ppa_eligibility"]["confirmed"] is False
+
+
+def test_v8_confirmed_passes_the_exit():
+    sim = _unconfirmed_ppa(
+        alpha_id="OK", yearly_stats=_yearly(5),
+        classifications=[{"group": "POWER_POOL", "value": "POWER_POOL_ELIGIBLE"}],
+    )
+    out = end_gate(sim, channel="PPA")
+    assert out["ppa_eligibility"]["confirmed"] is True
+    assert out["verdict"] == "PASS", out
+
+
+def test_v8_pending_correlation_blocks_confirmation():
+    """A name WITHOUT a terminal correlation row is still not proof."""
+    from wqb_harness.quality_gate import ppa_eligibility
+
+    sim = _sim(
+        settings=SimSettings(simulation_mode="FULL"),
+        classifications=[{"group": "POWER_POOL", "value": "POWER_POOL_ELIGIBLE"}],
+        checks=[{"name": "POWER_POOL_CORRELATION", "result": "PENDING"}],
+    )
+    out = ppa_eligibility(sim)
+    assert out["status"] == "ELIGIBLE"          # the platform DID name it
+    assert out["confirmed"] is False            # but the gate has not finished
+
+
+def test_v8_classification_display_name_also_counts():
+    """The KB and the API both say "Power Pool Alpha"; the id is not the only spelling."""
+    from wqb_harness.quality_gate import ppa_eligibility
+
+    sim = _sim(
+        settings=SimSettings(simulation_mode="FULL"),
+        classifications=[{"group": "ALPHA_TYPE", "name": "Power Pool Alpha"}],
+        checks=list(PPC_PASS),
+    )
+    out = ppa_eligibility(sim)
+    assert out["eligible"] is True, out
+    assert out["confirmed"] is True
+
+
+def test_v8_ra_alpha_has_no_ppa_requirement(tmp_path):
+    """The PPA dimension reads NOT_APPLICABLE off the PPA lane, not REJECT."""
+    from wqb_harness.confirmation_desk import build_health_card
+
+    camp = tmp_path / "camp"
+    (camp / "audits").mkdir(parents=True)
+    (camp / "alpha-index.tsv").write_text(
+        "alpha_id\tchannel\nA1\tRA\n", encoding="utf-8",
+    )
+    card = build_health_card("A1", camp)
+    assert card["dimensions"]["ppa"]["status"] == "NOT_APPLICABLE"
+
+
+def test_v8_missing_ppa_audit_keeps_a_ppa_button_dark(tmp_path):
+    """Fail-closed, and once everything else is green the hop is the REFRESH.
+
+    Every other dimension is signed PASS here so the PPA lane is the ONLY thing
+    left - otherwise the card correctly asks for the screen audit first and the
+    test would be asserting about the wrong hop.
+    """
+    from wqb_harness.confirmation_desk import build_health_card
+    from wqb_harness.core.task_exchange import write_signed_audit
+    from wqb_harness.skeptic_gate import pack_skeptic, save_verdict, validate_verdict
+
+    camp = tmp_path / "camp"
+    audits = camp / "audits"
+    audits.mkdir(parents=True)
+    (camp / "alpha-index.tsv").write_text(
+        "alpha_id\tchannel\tgate_status\tend_gate\tprod_corr\tlocal_sc\n"
+        "A1\tPPA\tPASS\tPASS\t0.42\t0.30\n", encoding="utf-8",
+    )
+    base = {"alpha_id": "A1", "verdict": "PASS", "max_corr": 0.30,
+            "prod_corr": 0.42, "channel": "PPA", "missing_count": 0}
+    for name in ("screen_A1.json", "end-gate_A1.json", "selfcorr_A1.json",
+                 "prodcorr_A1.json", "robust_A1.json"):
+        payload = dict(base)
+        if name == "prodcorr_A1.json":
+            # The PPA lane needs the Power-Pool correlation too, otherwise pc_sc
+            # asks for a MEASUREMENT and the card stops at that hop instead.
+            payload["power_pool_corr"] = 0.31
+        write_signed_audit(audits / name, payload)
+    pack = pack_skeptic(
+        "A1", campaign_dir=camp,
+        checks=[{"name": "LOW_SHARPE", "result": "PASS"}],
+        pnl_verdict={"yearly_stats": [{"year": 2024, "pnl": 1.0}]},
+        self_corr=0.30, prod_corr=0.42, margin_bps=20.0,
+    )
+    signed = validate_verdict(
+        {"pack_sha256": pack["pack_sha256"], "verdict": "PROCEED",
+         "risks": ["r1", "r2"]},
+        pack=pack,
+    )
+    signed["pack_sha256"] = pack["pack_sha256"]
+    save_verdict("A1", signed, campaign_dir=camp)
+
+    card = build_health_card("A1", camp)
+    assert card["dimensions"]["ppa"]["status"] == "UNKNOWN"
+    assert card["submit_enabled"] is False
+    # With every other dimension green, the ONLY remaining hop is the refresh.
+    assert "--refresh-ppa" in str(card["next_cmd"]), card["next_cmd"]

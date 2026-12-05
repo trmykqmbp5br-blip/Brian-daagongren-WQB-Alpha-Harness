@@ -13,7 +13,7 @@
   orchestrator → research → generator → precheck → sim → repair/robustness → skeptic-gate → migrate/session-close。
 - **唯一 CLI**：`uv run wqb <subcommand>`（`wqb_harness/cli.py`）。10 个子命令：
   `precheck` / `sim` / `digest` / `gate` / `robust` / `kb` / `state` / `migrate` / `daemon` / `review`。
-- **Web 人工确认台**：`wqb review` 生成五维健康卡；提交按钮仅在
+- **Web 人工确认台**：`wqb review` 生成六维健康卡；提交按钮仅在
   `skeptic_verdict == PASS` 且人工点击后由 `alpha_submitter` 执行并回读确权。**永不自动提交 Alpha**。
 
 ## 快速开始（Windows / Python 3.12 / uv）

@@ -115,6 +115,30 @@ def _structural_fail_is_fatal(
 
 _PPA_ELIGIBLE_ID = "POWER_POOL:POWER_POOL_ELIGIBLE"
 _ATOM_ID = "DATA_USAGE:SINGLE_DATA_SET"
+# The platform spells the same classification three ways depending on the
+# endpoint: a POWER_POOL group id, a display NAME ("Power Pool Alpha", which is
+# what the docs and the KB posts quote), and an underscore variant. Matching only
+# the id meant a payload carrying the name read as "not eligible".
+_PPA_ELIGIBLE_NAMES = frozenset({
+    "POWER POOL ALPHA", "POWER_POOL_ALPHA", "POWERPOOLALPHA",
+    "POWER POOL ELIGIBLE", "POWER_POOL_ELIGIBLE",
+})
+# A correlation row is TERMINAL once it carries a verdict. PENDING means the
+# platform has not finished computing it, which is not evidence either way.
+_PPC_TERMINAL = frozenset({"PASS", "WARNING", "FAIL"})
+
+
+def _classification_names(sim: SimResult) -> set[str]:
+    """Upper-cased display names of every classification on the result."""
+    out: set[str] = set()
+    for item in sim.classifications or []:
+        if not isinstance(item, dict):
+            continue
+        for key in ("name", "label", "title"):
+            raw = item.get(key)
+            if raw:
+                out.add(str(raw).strip().upper())
+    return out
 
 
 def ppa_eligibility(sim: SimResult) -> dict[str, Any]:
@@ -127,7 +151,8 @@ def ppa_eligibility(sim: SimResult) -> dict[str, Any]:
     theme text as proof promoted alphas the platform never made eligible.
     """
     ids = sim.classification_ids()
-    eligible = _PPA_ELIGIBLE_ID in ids
+    names = _classification_names(sim)
+    eligible = _PPA_ELIGIBLE_ID in ids or bool(names & _PPA_ELIGIBLE_NAMES)
     atom = _ATOM_ID in ids
     ppc = None
     for chk in sim.checks or []:
@@ -135,12 +160,12 @@ def ppa_eligibility(sim: SimResult) -> dict[str, Any]:
             continue
         if str(chk.get("name") or "").strip().upper() == "POWER_POOL_CORRELATION":
             ppc = str(chk.get("result") or "").strip().upper() or None
+    # The platform's own label is the ONLY proof. Without it, a correlation row
+    # that finished proves merely that the gate was EVALUATED, never that the alpha
+    # is a member - so that reading is UNCONFIRMED, not ELIGIBLE.
     if eligible:
         status = "ELIGIBLE"
     elif ppc is not None and ppc != "FAIL":
-        # The platform evaluated the PPA correlation gate but did not spell the
-        # classification out in this payload. That is partial evidence, not proof:
-        # accept it for the check-row gate but never claim PPA membership from it.
         status = "UNCONFIRMED"
     elif ids:
         status = "NOT_ELIGIBLE"
@@ -160,12 +185,22 @@ def ppa_eligibility(sim: SimResult) -> dict[str, Any]:
         reasons.append("POWER_POOL_CORRELATION still PENDING")
     elif ppc == "FAIL":
         reasons.append("POWER_POOL_CORRELATION FAIL")
+    # CONFIRMED is the only state the submission exit may turn green on: the
+    # platform must NAME the alpha a Power Pool member AND the correlation gate
+    # must have reached a terminal, non-failing verdict. Anything less - a label
+    # without a correlation result, a correlation result without a label, or a
+    # still-PENDING gate - is not proof of membership, so it can never unlock the
+    # confirm desk.
+    confirmed = bool(eligible and ppc in _PPC_TERMINAL)
     return {
         "status": status,
         "eligible": eligible,
+        "confirmed": confirmed,
         "atom_dual": eligible and atom,
         "power_pool_correlation": ppc,
+        "power_pool_correlation_terminal": ppc in _PPC_TERMINAL,
         "classifications": sorted(ids),
+        "names": sorted(names),
         "reasons": reasons,
     }
 
@@ -203,6 +238,9 @@ def screen(
     kept: list[str] = []
     rejected: list[dict[str, Any]] = []
     routed: list[dict[str, Any]] = []
+    # BOUNDARY 1: alphas whose PPA membership is UNCONFIRMED. They keep flowing
+    # (never REJECT here) but are named explicitly so the exit can hold them.
+    pending_review: list[dict[str, Any]] = []
     evidence: list[dict[str, Any]] = []
     missing = 0
     # A real FAIL is a rejection; a check the mode never measured is merely
@@ -302,6 +340,21 @@ def screen(
                     "alpha_id": sim.alpha_id,
                     "reasons": ["UNVERIFIED_PPA_ELIGIBILITY: " + "; ".join(ppa["reasons"])],
                 })
+        elif channel == "PPA" and ppa["status"] == "UNCONFIRMED":
+            # BOUNDARY 1 (operator rule): UNCONFIRMED is neither a rejection nor a
+            # pass. The alpha keeps moving through the funnel - that is the whole
+            # reason the middle state exists - but it is recorded as PENDING_REVIEW
+            # so no reader can mistake "still flowing" for "already cleared". The
+            # hard stop lives at the EXIT (end_gate / confirm desk), not here.
+            kept.append(str(sim.alpha_id))
+            pending_review.append({
+                "alpha_id": sim.alpha_id,
+                "status": "UNCONFIRMED",
+                "reasons": list(ppa["reasons"]),
+                "next_action": "REFETCH_ALPHA_DETAIL",
+            })
+            row["ppa_pending_review"] = True
+            row["next_action"] = "REFETCH_ALPHA_DETAIL"
         elif soft_fails and structural_only:
             # QUICK + only soft platform fails: this is a ROUTING question, not a
             # death sentence. Emit the 5-tier verdict the next round must follow.
@@ -337,6 +390,9 @@ def screen(
         "kept": kept,
         "rejected": rejected,
         "routed": routed,
+        # BOUNDARY 1: an alpha listed here passed the check rows but has NOT proven
+        # PPA membership. Downstream must treat it as "keep going, do not certify".
+        "pending_review": pending_review,
         "evidence_rows": evidence,
         "missing_count": missing,
     }
@@ -737,10 +793,21 @@ def end_gate(
     # investability constraint and risk neutralisation is not an alpha - it is a
     # beta with a story. The measured KB case is Sharpe 4.55 keeping 0.75 after it.
     ic = _investability_collapse(sim, cfg)
+    # BOUNDARY 2 (operator rule): the exit is FAIL-CLOSED on PPA membership.
+    # A QUICK->FULL promotion is where an UNCONFIRMED alpha used to slip through:
+    # screen() deliberately lets it keep flowing, so THIS is the last place that
+    # can refuse to certify it. Confirmation requires the platform to name the
+    # alpha a Power Pool member AND the correlation gate to be terminal.
+    elig = ppa_eligibility(sim)
+    elig_blocks = False
+    if str(channel or "").upper() == "PPA" and not elig["confirmed"]:
+        # NOT_ELIGIBLE never blocks here - screen() already rejected it, and a
+        # second, differently-worded refusal would only obscure the first one.
+        elig_blocks = elig["status"] != "NOT_ELIGIBLE"
     # Fail closed: CLOSE dominates; missing yearly stats -> UNKNOWN, never PASS.
     verdict = "CLOSE" if (diag.get("recent_2y_decay") or health["reject"]
                           or ic["verdict"] == "CLOSE") \
-        else ("UNKNOWN" if missing else "PASS")
+        else ("UNKNOWN" if (missing or elig_blocks) else "PASS")
     return {
         "verdict": verdict,
         "recent_2y_decay": bool(diag.get("recent_2y_decay")),
@@ -749,6 +816,9 @@ def end_gate(
         # investability block for every alpha, and silence is not evidence.
         "investability": ic,
         "diagnostics": diag,
+        # BOUNDARY 2: the eligibility fact the exit decided on, so the desk and the
+        # skeptic pack quote the SAME truth instead of re-deriving it.
+        "ppa_eligibility": elig,
         # P0-2: the skeptic pack reads yearly stats from THIS signed audit. Omitting
         # them forced every pack to fall back to raw batch JSON (or to no evidence at
         # all), which is what made the readiness gate deadlock.

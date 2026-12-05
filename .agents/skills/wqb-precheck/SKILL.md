@@ -11,7 +11,7 @@ description: Deterministic pre-simulation guard. Activate before any expression 
 ## 输入契约
 - `campaigns/<id>/batch_draft.json`（`expressions` 或 `batch`）+ `--channel RA|ATOM|PPA`。
 - 单字段 Pure ATOM 双标可加 `--allow-ppa-dual`（或 `delay==0` 自动豁免），免于为躲强制分流硬堆 9+ 算子。
-- `--mode probe|explore|repair`（默认 probe）：explore 触发 模板≤50%（AST 骨架实测） + 原创/空桶≥4 + AST 多样性硬门；repair 为近门腿打磨（≤3 轮、差距 ≤10%）。
+- `--mode probe|explore|repair|diagnose`（默认 probe）：explore 触发 模板≤50%（AST 骨架实测） + 原创/空桶≥4 + AST 多样性硬门；repair 为近门腿打磨（≤2 轮 / ≤16 腿、差距 ≤25%，2 轮仍 0 达标打 `REPAIR_EXHAUSTED` 永久跳过）；diagnose 为单父代单变量扫描（≤8 腿，独立诊断账本）。
 - 配额与令牌 TTL 取自 `settings.yaml -> expression_gate`（`precheck_token_ttl_s: 900`）。
 
 ## 核心命令（precheck → sim）

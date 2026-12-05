@@ -671,7 +671,7 @@ def make_handler(ctx: HarnessAppContext) -> type[BaseHTTPRequestHandler]:
                     return
 
                 if path == "/api/review/card":
-                    # Read-only five-dimension health card. campaign must be under
+                    # Read-only six-dimension health card. campaign must be under
                     # REPO_ROOT/campaigns (no path traversal).
                     from wqb_harness.confirmation_desk import build_health_card
 

@@ -14,8 +14,8 @@
 | :--- | :--- | :--- |
 | `DROP_HARD` | 厂字平尾 / 死因子 / `UNITS` / 换手<1% / 集中度>50% | 直接淘汰 |
 | `DROP_WEAK` | `|Sharpe|<0.60`（D0 <0.90） | 淘汰；**仅当 ≥4 个算子族全弱**才计入字段证死 |
-| `NEXT_ROUND_DIAGNOSE` | `0.60≤|Sharpe|<0.80` 或 `Sharpe≤-0.80`（D0 0.90–1.15） | Universe→中性化→Decay 单变量遍历，≤6 腿 |
-| `NEXT_ROUND_REPAIR` | `Sharpe≥0.80` 且 `Fitness≥0.45`，未达晋级线 | `|corr|≤0.50` 去重后 `--mode repair`，≤3 轮 / ≤8 腿 |
+| `NEXT_ROUND_DIAGNOSE` | `0.60≤|Sharpe|<0.80` 或 `Sharpe≤-0.80`（D0 0.90–1.15） | Universe→中性化→Decay 单变量遍历，≤8 腿（独立诊断账本） |
+| `NEXT_ROUND_REPAIR` | `Sharpe≥0.80` 且 `Fitness≥0.45`，未达晋级线 | `|corr|≤0.50` 去重后 `--mode repair`，≤2 轮 / ≤16 腿；2 轮 0 达标即 `REPAIR_EXHAUSTED` |
 | `PROMOTE_FULL` | 达 §4.2 晋级线（Sharpe 容差 −0.05） | 动 `audit_reserve` 跑 `wqb sim --upgrade-full` |
 
 **QUICK 报告只判结构性硬伤**（`UNITS` / 集中度>50% / 换手<1%）；平台在 QUICK 下按 RA 标准
@@ -24,6 +24,10 @@
 ## 3. 强制分岔（防“继续观察”）
 - 每 **100–200 次模拟**必须四选一：①优化现有母本 ②跨轴迭代 ③升阶（换数据集/换区域）
   ④斩线（彻底放弃当前方向）。禁止以“再看看”作为决策。
+- **批次级刹车**（把上限抬到 400 腿的唯一安全前提）：`wqb brief -> stall` 按批统计连续无推进轮次——
+  连续 **3 批**无 `NEXT_ROUND_REPAIR` 以上候选打 `STALL_WARN`（禁止再调窗口/decay），连续 **5 批**
+  打 `FORCE_PIVOT`（必须换字段族或算子骨架）。四选一由这两个计数器触发，不由 AI 自评触发；
+  计数只读 `alpha-index.tsv`，不消耗模拟额度。
 
 ## 4. Station 3 审计
 - 建议采用 **Zero-IS 盲审**：先只审逻辑与量纲是否自洽，再看 IS 指标，

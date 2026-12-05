@@ -31,6 +31,12 @@ INDEX_COLUMNS = (
     # ledger showed a raw Sharpe with no statement about what the next round is
     # allowed to do with it - and every reader re-derived a different answer.
     "next_action",
+    # V2 §2.2: the batch this row came from. Two counters need BATCH boundaries and
+    # neither can be derived from legs: the repair ROUND cap (<=2 rounds, i.e. two
+    # repair batches) and the "3 batches without progress" stall counter. Counting
+    # legs instead made one 8-expression repair batch look like 8 rounds, so the
+    # cap fired after the FIRST surgery - the opposite of its purpose.
+    "batch",
 )
 
 
@@ -188,6 +194,22 @@ def refresh_index(campaign_dir: str | Path) -> dict[str, Any]:
             continue
         records = payload.get("results", []) if isinstance(payload, dict) else []
         batch_counts.append((bf.stem, len(records)))
+        # V2 §2.2: stamp the batch number on every row. The envelope carries it
+        # explicitly; the filename is the fallback for older batch files written
+        # before that key existed (batch_007_results.json -> 7).
+        _bno = None
+        if isinstance(payload, dict):
+            try:
+                _bno = int(payload.get("batch")) if payload.get("batch") is not None else None
+            except (TypeError, ValueError):
+                _bno = None
+        if _bno is None:
+            _digits = "".join(ch for ch in bf.stem.split("_")[1] if ch.isdigit())                 if bf.stem.startswith("batch_") else ""
+            _bno = int(_digits) if _digits else None
+        if _bno is not None:
+            for _rec in records:
+                if isinstance(_rec, dict) and not _rec.get("batch"):
+                    _rec["batch"] = _bno
         rows.extend(records)
 
     audit_fill = _audit_backfill(camp)
@@ -228,6 +250,80 @@ def refresh_index(campaign_dir: str | Path) -> dict[str, Any]:
         "rows": len(rows),
         "index_file": str(index_path.relative_to(camp)),
     }
+
+
+# Tier ordering for "did this batch make progress?". A batch is PRODUCTIVE only if
+# at least one of its rows sits at NEXT_ROUND_REPAIR or above - i.e. the batch
+# produced something the next round is allowed to spend legs on. DROP_* and
+# NEXT_ROUND_DIAGNOSE mean "still looking", which is normal for explore batches but
+# is exactly what a run of 3-5 batches with no progress looks like.
+PRODUCTIVE_ACTIONS = frozenset({"NEXT_ROUND_REPAIR", "PROMOTE_FULL"})
+ACTION_ORDER = {
+    "DROP_HARD": 0, "DROP_WEAK": 1, "NEXT_ROUND_DIAGNOSE": 2,
+    "NEXT_ROUND_REPAIR": 3, "PROMOTE_FULL": 4,
+}
+
+
+def read_index_rows(campaign_dir: str | Path) -> list[dict[str, str]]:
+    """Read alpha-index.tsv as dicts; empty list when absent or unreadable."""
+    path = Path(campaign_dir) / "alpha-index.tsv"
+    if not path.is_file():
+        return []
+    try:
+        lines = path.read_text(encoding="utf-8-sig").splitlines()
+    except OSError:
+        return []
+    if not lines:
+        return []
+    header = lines[0].split("\t")
+    out: list[dict[str, str]] = []
+    for line in lines[1:]:
+        cells = line.split("\t")
+        out.append({h: (cells[i] if i < len(cells) else "") for i, h in enumerate(header)})
+    return out
+
+
+def batch_progress(campaign_dir: str | Path) -> list[dict[str, Any]]:
+    """Per-batch roll-up used by BOTH the repair round cap and the stall brake.
+
+    The two rules are one question asked twice - "has this track advanced in the
+    last few batches?" - so they read the same wheel. Rows are grouped by the
+    ledger's batch column; a row with no batch stamp (a legacy ledger) groups by
+    MODE instead, so one repair batch still counts as one round rather than one
+    round per leg.
+    """
+    rows = read_index_rows(campaign_dir)
+    if not rows:
+        return []
+    by_batch: dict[str, list[dict[str, str]]] = {}
+    for row in rows:
+        key = str(row.get("batch") or "").strip()
+        if not key:
+            key = "legacy:" + (str(row.get("mode") or "").strip().lower() or "?")
+        by_batch.setdefault(key, []).append(row)
+    out: list[dict[str, Any]] = []
+    for key, group in by_batch.items():
+        modes = [str(r.get("mode") or "").strip().lower() for r in group]
+        actions = [str(r.get("next_action") or "").strip() for r in group]
+        best = max(actions, key=lambda a: ACTION_ORDER.get(a, -1)) if actions else ""
+        out.append({
+            "batch": key,
+            "rows": len(group),
+            "modes": modes,
+            "actions": actions,
+            "best_action": best,
+            "productive": any(a in PRODUCTIVE_ACTIONS for a in actions),
+            "is_repair": any(m == "repair" for m in modes),
+        })
+
+    def _sort_key(item: dict[str, Any]) -> tuple[int, str]:
+        try:
+            return (int(str(item["batch"])), "")
+        except (TypeError, ValueError):
+            return (10**9, str(item["batch"]))
+
+    out.sort(key=_sort_key)
+    return out
 
 
 def read_index_view(campaign_dir: str | Path, *, tail: int | None = None,

@@ -66,4 +66,11 @@ def test_confirmation_desk_enabled_only_when_all_pass(tmp_path):
     save_verdict("A1", signed, campaign_dir=camp)
     card = build_health_card("A1", camp)
     assert card["submit_enabled"] is True, card["dimensions"]
-    assert all(d["status"] in {"PASS", "PROCEED"} for d in card["dimensions"].values())
+    # This fixture is an RA alpha, so the PPA membership dimension is
+    # NOT_APPLICABLE - there is nothing to confirm off the PPA lane. Every OTHER
+    # dimension must still be an affirmative PASS.
+    assert card["dimensions"]["ppa"]["status"] == "NOT_APPLICABLE"
+    assert all(
+        d["status"] in {"PASS", "PROCEED"}
+        for name, d in card["dimensions"].items() if name != "ppa"
+    )

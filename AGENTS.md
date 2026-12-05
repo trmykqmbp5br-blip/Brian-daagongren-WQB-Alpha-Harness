@@ -15,14 +15,14 @@
 > 硬红线：**永不自动提交 Alpha**——Web 人工确认台是唯一提交出口（`--i-authorize-submit`）。
 
 ### 0.1 全自主执行与四条刚性停机条件
-仅 4 种可停机交卷：① `wqb review` 五维全绿（停 Web 确认台待人工拍板）；② 存在 `.state/STOP` 或用户喊停；
+仅 4 种可停机交卷：① `wqb review` 六维全绿（停 Web 确认台待人工拍板）；② 存在 `.state/STOP` 或用户喊停；
 ③ 账号认证/CAPTCHA 级真实阻塞；④ `TRACK_BUDGET_EXHAUSTED`（exit 42）。**禁止**中途向用户出选择题；
 `wqb review` 有 `next_cmd` 就自主推进到底。
 
 ### 1.3 多赛道并行派发协议（对齐外环边界）
-用户一次下发 `>= 2` 条赛道时，主会话切换为顶层调度者：每条赛道各自初始化独立 `campaigns/<track_id>/`
-与**独立 `budget.max_legs`**（不再均分），并行派生子代理各跑完单赛道内环闭环；主会话禁止亲自调
-`wqb sim`，只汇总各赛道结果表。单赛道直接续跑原 campaign。
+用户一次下发 `>= 2` 条赛道时，主会话转为顶层调度者：每条赛道独立 `campaigns/<track_id>/` 与
+**独立 `budget.max_legs`**（不均分），并行派子代理各跑完单赛道内环；主会话禁止亲自调 `wqb sim`，
+只汇总结果表。单赛道直接续跑原 campaign。
 
 **矿工边界**：在自己的 `--campaign` 内跑完 `探索→diagnose→repair→upgrade-full→end-gate→本地SelfCorr→robust` 即交卷；**不抢 300s ProdCorr 锁**（超时 exit `75` 立即交还），**不写全局知识库**。聚类去重、串行 `prodcorr`、黑盒 `wqb skeptic`、知识回写由主控收尾。
 
@@ -65,16 +65,16 @@
 ### 2.2 状态主干（单 trunk，不可回退）
 `DRAFT` → `PRECHECKED` → `QUICK_SIMULATED` →（`wqb sim --upgrade-full <id>`）→ `SIMULATED(FULL)` →
 `SCREENED`（EndGate + LocalSC）→ `PC_PASSED` → `ROBUST_PASSED` → `SKEPTIC_APPROVED` → `HUMAN_SUBMITTED`。
-每级只前进；任一闸门 `UNKNOWN`/`REJECT` 即停，不允许跨级或回退。**QUICK→FULL 升阶**是唯一合法的
-"同式重跑"：指纹表记录 `sim_mode`，FULL 可覆盖同一 MD5 的 QUICK 记录一次，第二次 FULL 才判重。
+每级只前进；任一闸门 `UNKNOWN`/`REJECT` 即停，不跨级不回退。**QUICK→FULL 升阶**是唯一合法的
+“同式重跑”：指纹表记 `sim_mode`，FULL 可覆盖同一 MD5 的 QUICK 记录一次，第二次 FULL 才判重。
 
 ### 2.3 不可跳闸门（缺一即停）
 - **开工闸**：`state check-constitution` + `CURRENT.json` SHA256 校验；不符 fail-closed，不按旧快照续跑。
 - **预检闸**：`precheck --draft <json> --channel …` 必须 exit 0；双标场景可加 `--allow-ppa-dual`。
 - **回测闸**：`sim` 前强制预检；批大小按 `core/batch_policy.py`（单区 2–10；GLB 4–5）。
 - **质量闸**：`gate screen` → `prune` → `end-gate` → `selfcorr` → `prodcorr` → `robust`；任一 `UNKNOWN` 即停。
-- **出口闸**：`wqb-skeptic-gate` 裁决必须为 `PROCEED`；含 `PENDING` 的假达标包一律 `REJECT`。
-- **提交闸**：仅 Web 人工确认台点击后由 `alpha_submitter` 执行并回读确权。
+- **出口闸**：`wqb-skeptic-gate` 裁决必须 `PROCEED`；含 `PENDING` 的假达标包一律 `REJECT`。
+- **提交闸**：仅确认台点击后由 `alpha_submitter` 执行并回读确权。
 
 ### 2.4 五档流转状态机（`core/gates.py:classify_next_round_action`，唯一口径）
 一条结果只落**第一个**命中的档，高档指标永不为低档开脱：
@@ -83,8 +83,8 @@
 | :--- | :--- | :--- |
 | `DROP_HARD` | 厂字平尾 / 死因子 / `UNITS` / 换手<1% / 集中度>50% | 直接淘汰，写 `failure_reason` |
 | `DROP_WEAK` | `|Sharpe|<0.60`（D0 <0.90） | 淘汰；**仅当 ≥4 个算子族全弱**才计入字段证死，1–2 族禁止判死 |
-| `NEXT_ROUND_DIAGNOSE` | `0.60≤|Sharpe|<0.80` 或 `Sharpe≤-0.80`（D0 0.90–1.15） | 单变量遍历（Universe→中性化→Decay），≤6 腿；强负值标 `FLIP_CANDIDATE` 进 `reverse()` |
-| `NEXT_ROUND_REPAIR` | `Sharpe≥0.80` 且 `Fitness≥0.45`，未达晋级线 | 入下轮前先按 `|corr|≤0.50` 粗聚类去重；`--mode repair`，≤3 轮 / ≤8 腿，每阶须净提升 |
+| `NEXT_ROUND_DIAGNOSE` | `0.60≤|Sharpe|<0.80` 或 `Sharpe≤-0.80`（D0 0.90–1.15） | 单变量遍历（Universe→中性化→Decay），≤8 腿（独立诊断账本）；强负值标 `FLIP_CANDIDATE` 进 `reverse()` |
+| `NEXT_ROUND_REPAIR` | `Sharpe≥0.80` 且 `Fitness≥0.45`，未达晋级线 | 入下轮前先按 `|corr|≤0.50` 粗聚类去重；`--mode repair`，≤2 轮 / ≤16 腿，每阶须净提升；2 轮仍 0 达标即 `REPAIR_EXHAUSTED` 永久跳过 |
 | `PROMOTE_FULL` | 达 §4.2 晋级线（Sharpe 容差 −0.05） | 动 `audit_reserve` 跑 `wqb sim --upgrade-full` |
 
 结果写进 `alpha-index.tsv -> next_action` 并在 `wqb brief` 汇总；分歧只准在此函数内改。
@@ -93,8 +93,8 @@
 
 ### 3.1 表达式卫生（`core/expression_gate.py` 硬拦截）
 - 禁常数权重合成（`0.5*a + 0.5*b`）→ 用 `add(a,b)` 或先 `rank` 再合成；禁 `+0.001` 救 NaN；禁裸 VECTOR。
-- `group_backfill` 单式 ≤ 2；算子总出现 ≤ 24、不同 ≤ 16（以 `settings.yaml -> expression_gate` 为准）。
-- 探索批不同骨架 ≥4、同骨架仅换窗口 ≤2 条（`--mode explore`）；修复批用 `--mode repair`。
+- `group_backfill` 单式 ≤ 2；算子总出现 ≤ 24、不同 ≤ 16（`settings.yaml -> expression_gate` 为准）。
+- 探索批不同骨架 ≥4、同骨架仅换窗口 ≤2（`--mode explore`）；修复批用 `--mode repair`。
 - MD5 查重指向 `.state/global_sim_fingerprints.sqlite`；仅改窗口/阈值按伪变异打回。
 
 ### 3.2 换手 / Fitness / PC / 探针
@@ -102,8 +102,8 @@
 - 慢信号 `LOW_2Y_SHARPE`：先 `maxTrade=OFF`（ASI 必须 ON）→ 再 decay/truncation → 最后换中性化。
 - 降 PC 靠改持仓构成：`trade_when`/`if_else` 条件切换、60–90 天 `ts_delta`/`ts_returns` 换水平量、
   换中性化轴、`quantile(driver='gaussian')` 重排分布；**单改窗口无效**（分区弹药库见 `wqb-repair/references/`）。
-- 算子无安全/危险之分：不熟的先查 `data/operators_registry.json`，单腿探针确认量纲方向。
-- 一批探针 `算子形态 N >= 3`；连续 3 批 `N = 1` → 强制换主算子族。
+- 算子无安全/危险之分：不熟的先查 `data/operators_registry.json`，单腿探针确认量纲方向；一批探针
+  `算子形态 N >= 3`，连续 3 批 `N = 1` → 强制换主算子族。
 - 每 100–200 次模拟四选一：优化母本 / 跨轴迭代 / 升阶 / 斩线；禁"再看看"。
 - 提交前 Zero-IS 盲审（先逻辑量纲、后 IS 数字），给 ≥2 条对立方风险 + 去冗余消融。
 
@@ -143,18 +143,17 @@
   单数据集/单区域占比 ≤30%。
 
 ### 4.4 进程锁与知识检索
-- Windows 无 `fcntl`：鉴权锁用 `core/wqb_adapter.py:ProdCorrLock` 与 `core/sim_slot_semaphore.py` 的
-  `msvcrt`/原子锁文件。3 小时 Session 由 `auth.create_session()` 带锁读写 `.state/.brain_session.json`；
-  遇 401 加锁刷新，遇 CAPTCHA 立即停机。
+- Windows 无 `fcntl`：`core/wqb_adapter.py:ProdCorrLock` 与 `core/sim_slot_semaphore.py` 用
+  `msvcrt`/原子锁文件；Session 由 `auth.create_session()` 带锁读写，遇 401 加锁刷新、遇 CAPTCHA 停机。
 - ProdCorr 单并发：`.state/pc_rate_limit.lock` 300s 自旋；须先过 `pre_pc_end_gate` 且 `localSC <= 0.50`。
-- 知识检索：零 PyTorch，用 `core/kb_store.py` 的 FTS5；`wqb kb search "<q>" --top 7 --explore 3`
-  只打单行表，正文按帖号 `wqb kb get <id> --lines 1:80` 定点读。
+- 知识检索：零 PyTorch，用 `core/kb_store.py` 的 FTS5；`kb search --top 7 --explore 3` 只打单行表，
+  正文按帖号 `wqb kb get <id> --lines 1:80` 定点读。
 
 ## 5. 地区附加线
 
 ### 5.1 GLB（唯一 COUNTRY 中性化、无 D0）
-- 同时满足 AMER/APAC/EMEA 三分区 Sharpe ≥ 1（`LOW_GLB_*_SHARPE`）；1 个 GLB multi-sim 占 2 个并发槽，
-  单批固定 4–5 条，禁 10 条打满。中性化白名单见 `regions.GLB.allowed_neutralizations`，选道先看 `radar`。
+- AMER/APAC/EMEA 三分区 Sharpe ≥ 1（`LOW_GLB_*_SHARPE`）；1 个 GLB multi-sim 占 2 槽，单批固定 4–5 条，
+  禁 10 条打满。中性化白名单见 `regions.GLB.allowed_neutralizations`，选道先看 `radar`。
 
 ### 5.2 DEU / ATOM / ASI 备忘
 - 机制读 `kb/rules/`；死路读 `dead-paths.md`；骨架读 `verified_skeletons.md`；症状弹药读
@@ -176,11 +175,12 @@
   `state_gov.py`（`freeze-handoff / save-current / capsule-save|restore / rollover-round`）管，
   `do_not_reload` 压缩后不复原。
 - **跨轮续跑**：腿数用尽不是新建 campaign 的理由——`wqb state rollover-round --campaign <dir>` 把上轮
-  `used_legs` 归档进 `prior_rounds_used_legs`、`round_id+1`、清零计数并重签 SHA256；`--max-legs` 只在此改
+  `used_legs` 归档进 `prior_rounds_used_legs`、`round_id+1`、清零并重签 SHA256；`--max-legs` 只在此改
   （`wqb sim --max-legs` 仅作单批护栏，永不覆写赛道上限）。
-- **预算配比**：`wqb brief -> budget_mix` 报探索腿/精修腿占比，目标 **70% 找新种子 / 30% 近线抢救**，
-  越界打 `OUT_OF_BAND(70/30)`。**换库红线**：`prod_corr>0.75` 的独立代表 ≥3 个，或 ≥48 腿仍无
-  `NEXT_ROUND_REPAIR` 以上候选——触发即换库（`brief -> rotate_library`），不是继续雕花。
+- **预算配比**：`brief -> budget_mix` 报探索/精修腿占比，目标 **70% 新种子 / 30% 近线抢救**，越界
+  `OUT_OF_BAND(70/30)`。**换库红线**：`prod_corr>0.75` 的独立代表 ≥3，或 ≥48 腿无 `NEXT_ROUND_REPAIR`
+  以上候选。**防打转**（400 腿的唯一安全前提）：`brief -> stall` 按批计数连续无推进，3 批
+  `STALL_WARN`（禁调窗口/decay）、5 批 `FORCE_PIVOT`（换字段族或骨架）。
 
 ## 7. 外环巡检与信号文件
 - `start_daemon.bat` 是**单次巡检**（`kb sync-weekly` → 短路 `sync-fields` → 只读 `wqb daemon` → `exit /b`），
@@ -191,8 +191,8 @@
 ## 8. 回报规范
 
 - stdout 只输出紧凑结论/TSV；进度与诊断走 stderr；按 exit code 分支，不靠解析人读文本。
-- stdio 已 `line_buffering=True`，但**不要**把 `wqb` 接进吞退出码的管道（`| findstr` / `Select-Object`）；
-  看尾部就 `wqb ... > out.txt 2>&1` 再读。
+- stdio 已 `line_buffering`；**不要**把 `wqb` 接进吞退出码的管道（`| findstr`/`Select-Object`），
+  看尾部用 `> out.txt 2>&1` 再读。
 - 单批结束 stdout ≤ 15 行：批号、lint/dedup 结论、sim 模式、索引刷新行数、快照 SHA256 前 8 位。
 - 汇报口径：已验证（PASS）/ 未验证（UNKNOWN + 原因）/ 已证死（附批次+日期+区域+失败归因）三段分开，
   不用“应该/大概”模糊 PENDING。

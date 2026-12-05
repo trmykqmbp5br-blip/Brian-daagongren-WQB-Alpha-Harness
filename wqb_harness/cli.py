@@ -31,7 +31,7 @@ SUBCOMMANDS: tuple[tuple[str, str], ...] = (
     ("migrate", "Cross-region / cross-universe alpha migration"),
     ("daemon", "Outer-loop 3+1 slot scheduler"),
     ("brief", "Zero-friction briefing: constitution / campaign / slots / KB"),
-    ("review", "Five-dimension confirmation health card (read-only)"),
+    ("review", "Six-dimension confirmation health card (read-only)"),
     ("skeptic", "R3: black-box Zero-IS adversarial review (Python process, HMAC-signed)"),
 )
 
@@ -217,9 +217,17 @@ def build_parser() -> argparse.ArgumentParser:
             sub.add_argument("--json", action="store_true")
             continue
         if name == "review":
-            sub = subs.add_parser(name, help="Five-dimension confirmation health card")
+            sub = subs.add_parser(name, help="Six-dimension confirmation health card")
             sub.add_argument("--alpha-id", required=True)
             sub.add_argument("--campaign", required=True)
+            # BOUNDARY 1/2: the ONLY sanctioned way to upgrade an UNCONFIRMED PPA
+            # alpha is to ask the platform again. Without this flag the desk could
+            # only ever say "unconfirmed" and the middle state would be a dead end.
+            sub.add_argument("--refresh-ppa", action="store_true",
+                             help="Re-read /alphas/{id} and record the platform's "
+                                  "current PPA eligibility as a signed audit")
+            sub.add_argument("--live", action="store_true",
+                             help="Allow the --refresh-ppa network call (required)")
             continue
         if name == "skeptic":
             sub = subs.add_parser(
@@ -1065,6 +1073,22 @@ def main(argv: list[str] | None = None) -> int:
                 # T2.3: every gate verdict is HMAC-signed; hand-edited JSON is
                 # rejected by the confirmation desk.
                 write_signed_audit(audits / f"{cmd}_{aid}.json", payload)
+            # BOUNDARY 2: the PPA membership fact needs its own signed sidecar so the
+            # confirm desk can hold the button shut on an UNCONFIRMED alpha without
+            # re-deriving eligibility from a theme row or an unsigned TSV cell. Only
+            # screen() produces it - that is where the platform payload is in hand.
+            if cmd == "screen":
+                for _aid, _row in rows_by_aid.items():
+                    _ppa = _row.get("ppa_eligibility")
+                    if not isinstance(_ppa, dict):
+                        continue
+                    _side = {**_ppa, "alpha_id": _aid, "refreshed": True}
+                    _side["channel"] = str(
+                        result.get("channel") or "PPA"
+                    ).upper()
+                    write_signed_audit(
+                        audits / f"ppa_eligibility_{_aid}.json", _side,
+                    )
         print(
             f"gate {cmd} verdict={result.get('verdict')} "
             f"evidence_rows={len(result.get('evidence_rows', []))} "
@@ -1364,6 +1388,29 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "review":
         from wqb_harness.confirmation_desk import build_health_card, summarize_card
+
+        if getattr(args, "refresh_ppa", False):
+            # BOUNDARY 1/2: re-fetch is the ONLY path from UNCONFIRMED to CONFIRMED.
+            # It is gated on --live because it costs a network round trip against the
+            # account's own alphas; an offline run must not pretend to have asked.
+            if not getattr(args, "live", False):
+                print(
+                    "review --refresh-ppa requires --live (it re-reads "
+                    "/alphas/{id} from the platform)",
+                    file=sys.stderr,
+                )
+                return 2
+            from wqb_harness.confirmation_desk import refresh_ppa_eligibility
+
+            _ref = refresh_ppa_eligibility(args.alpha_id, args.campaign)
+            print(
+                "ppa_refresh alpha={} status={} confirmed={}".format(
+                    args.alpha_id, _ref.get("status"), _ref.get("confirmed"),
+                )
+                + (f" error={_ref['error']}" if _ref.get("error") else "")
+            )
+            for _r in (_ref.get("reasons") or [])[:4]:
+                print(f"  reason: {_r}")
 
         card = build_health_card(args.alpha_id, args.campaign)
         print(summarize_card(card))

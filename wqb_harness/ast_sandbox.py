@@ -470,6 +470,103 @@ def _same_skeleton_window_flood(items: list[dict], cfg: dict) -> bool:
         groups[key] = groups.get(key, 0) + 1
     return any(n > max_same for n in groups.values())
 
+def _mode_batches_for_parent(
+    campaign_dir: str | Path,
+    parent_rows: list[dict[str, str]],
+    mode: str,
+) -> dict[str, int]:
+    """Distinct BATCHES (and their legs) one parent spent in a given mode.
+
+    Both caps - repair rounds and diagnose legs - are per-parent, cross-batch and
+    MODE-scoped, and they are separate accounts: a diagnose batch must never eat
+    into the two repair surgeries. Counting rows instead of batches is what made an
+    8-leg batch look like 8 rounds.
+    """
+    from wqb_harness.ledger_digest import batch_progress
+
+    want = str(mode).strip().lower()
+    own_batches = {
+        str(r.get("batch") or "").strip()
+        for r in parent_rows if str(r.get("batch") or "").strip()
+    }
+    seen: set[str] = set()
+    legs = 0
+    for item in batch_progress(campaign_dir):
+        key = str(item["batch"])
+        if key in seen:
+            continue
+        if not any(m == want for m in item["modes"]):
+            continue
+        # A legacy ledger has no batch stamp, so its single grouped entry is the
+        # only available evidence that this parent was worked in this mode - the
+        # safe (cap-triggering) reading.
+        if key in own_batches or key.startswith("legacy:"):
+            seen.add(key)
+            legs += int(item["rows"])
+    return {"batches": len(seen), "legs": legs}
+
+
+def _repair_ledger(
+    campaign_dir: str | Path, parent: str,
+) -> dict[str, Any] | None:
+    """Repair rounds and legs spent on ONE parent, counted in BATCHES.
+
+    V2 §2.2: the round cap used to count ROWS whose mode was repair. One 8-leg
+    repair batch therefore looked like 8 rounds and the cap (3) refused the
+    SECOND surgery before it could run - the exact opposite of "2 rounds x 8 legs".
+    Rounds are distinct repair batches now; legs stay a separate number so the
+    message can say how much was actually spent.
+
+    Returns None when there is no ledger to read (nothing to enforce against).
+    """
+    from wqb_harness.ledger_digest import PRODUCTIVE_ACTIONS, read_index_rows
+
+    rows = read_index_rows(campaign_dir)
+    if not rows:
+        return None
+    parent_rows = [
+        r for r in rows
+        if r.get("alpha_id") == parent or str(r.get("parent_alpha_id") or "") == parent
+    ]
+    # Only a row that IS the parent itself supplies the near-gate Sharpe; a child
+    # row carries the post-surgery number, which is not what repair is judged on.
+    own = [r for r in parent_rows if r.get("alpha_id") == parent]
+    spent = _mode_batches_for_parent(campaign_dir, parent_rows, "repair")
+    # Progress: did ANY row of this parent reach the repair tier or better?
+    productive = any(
+        str(r.get("next_action") or "").strip() in PRODUCTIVE_ACTIONS
+        for r in parent_rows
+    )
+    # A ledger with no routing verdicts anywhere cannot answer "did this advance?".
+    # Refreshing the index is what fills next_action, so a stale index would have
+    # every row look unproductive and label a perfectly good parent as exhausted.
+    # Judgeable only when SOME row carries a verdict.
+    judgeable = any(str(r.get("next_action") or "").strip() for r in rows)
+    return {
+        "parent_rows": own or parent_rows,
+        "rounds": spent["batches"],
+        "legs": spent["legs"],
+        # Only a parent that HAS been repaired can be exhausted; a cap that has
+        # never been exercised must not pre-label the parent as dead.
+        "exhausted": judgeable and bool(spent["batches"]) and not productive,
+    }
+    # Progress: did ANY row of this parent reach the repair tier or better?
+    from wqb_harness.ledger_digest import PRODUCTIVE_ACTIONS
+
+    productive = any(
+        str(r.get("next_action") or "").strip() in PRODUCTIVE_ACTIONS
+        for r in parent_rows
+    )
+    return {
+        "parent_rows": own or parent_rows,
+        "rounds": len(repair_batches),
+        "legs": repair_legs,
+        # Only a parent that HAS been repaired can be exhausted; a cap that has
+        # never been exercised must not pre-label the parent as dead.
+        "exhausted": bool(repair_batches) and not productive,
+    }
+
+
 def _repair_mode_errors(
     draft: dict[str, Any], cfg: dict[str, Any],
     campaign_dir: str | Path | None,
@@ -485,7 +582,7 @@ def _repair_mode_errors(
     capped by the round limit and is reported as an audit warning.
     """
     eg = cfg.get("expression_gate") or {}
-    max_rounds = int(eg.get("precheck_repair_max_rounds", 3))
+    max_rounds = int(eg.get("precheck_repair_max_rounds", 2))
     max_gap_pct = float(eg.get("precheck_repair_max_gap_pct", 25.0))
     force = bool(draft.get("force_repair")) or str(draft.get("symptom") or "").strip() != ""
     warn_box = warnings if warnings is not None else []
@@ -493,28 +590,27 @@ def _repair_mode_errors(
     parent = str(draft.get("parent_alpha_id") or "")
     if not campaign_dir or not parent:
         return errors
-    idx = Path(campaign_dir) / "alpha-index.tsv"
-    if not idx.is_file():
+    ledger = _repair_ledger(campaign_dir, parent)
+    if ledger is None:
         return errors
-    try:
-        lines = idx.read_text(encoding="utf-8-sig").splitlines()
-    except OSError:
-        return errors
-    if not lines:
-        return errors
-    header = lines[0].split("\t")
-    rounds = 0
-    parent_rows: list[dict[str, str]] = []
-    for line in lines[1:]:
-        row = dict(zip(header, line.split("\t")))
-        if row.get("alpha_id") == parent or str(row.get("parent_alpha_id") or "") == parent:
-            parent_rows.append(row)
-            if str(row.get("mode") or row.get("gate_mode") or "").lower() == "repair":
-                rounds += 1
+    parent_rows: list[dict[str, str]] = ledger["parent_rows"]
+    rounds = int(ledger["rounds"])
     if rounds >= max_rounds:
-        errors.append(
-            f"repair round cap for parent {parent}: {rounds} >= {max_rounds}"
-        )
+        # V2 §2.2: the round cap alone was a bare "you may not". Two full repair
+        # rounds with NOTHING at NEXT_ROUND_REPAIR or better is the documented
+        # freeze ("same candidate rescued twice, still 0 passes -> skip forever"),
+        # so report that instead of merely counting rounds.
+        if ledger["exhausted"]:
+            errors.append(
+                f"REPAIR_EXHAUSTED for parent {parent}: {rounds} repair round(s) "
+                f"({ledger['legs']} legs) and no candidate reached "
+                f"NEXT_ROUND_REPAIR or better; skip this parent, go back to explore "
+                f"or change the skeleton"
+            )
+        else:
+            errors.append(
+                f"repair round cap for parent {parent}: {rounds} >= {max_rounds}"
+            )
     # Near-gate gap: if the parent's Sharpe sits far below the promotion line,
     # repair is not the right tool — force the batch back to explore.
     for row in parent_rows:
@@ -569,11 +665,14 @@ def _diagnose_mode_errors(
     a known parent: sign flip / neutralization / decay / truncation only.
     """
     eg = cfg.get("expression_gate") or {}
+    sim_cfg = cfg.get("simulation") or {}
     errors: list[str] = []
     parent = str(draft.get("parent_alpha_id") or "")
     if not parent:
         return ["--mode diagnose requires --parent-alpha-id (the alpha being diagnosed)"]
-    cap = int(eg.get("precheck_diagnose_max_variants", 6))
+    # V2 §2.1: one diagnose batch is a full 8-variant single-variable sweep
+    # (Universe -> neutralization -> Decay(0,5,22,66)). 6 could not even express it.
+    cap = int(eg.get("precheck_diagnose_max_variants", 8))
     exprs = [str(e) for e in (draft.get("expressions") or [])]
     if not exprs:
         exprs = [
@@ -584,6 +683,27 @@ def _diagnose_mode_errors(
         errors.append(
             f"diagnose batch has {len(exprs)} variants > {cap} per-parent cap"
         )
+    # V2 §2.1: diagnose has its OWN per-parent leg budget, kept separate from the
+    # repair surgeries (default_max_diagnose_legs_per_seed vs
+    # default_max_polish_legs_per_seed). Sharing one pool let a wide diagnostic
+    # sweep silently consume the two surgeries the seed was saved for.
+    diag_cap = int(sim_cfg.get("default_max_diagnose_legs_per_seed", 8))
+    if campaign_dir:
+        from wqb_harness.ledger_digest import read_index_rows as _rir
+
+        _rows = _rir(campaign_dir)
+        _parent_rows = [
+            r for r in _rows
+            if r.get("alpha_id") == parent
+            or str(r.get("parent_alpha_id") or "") == parent
+        ]
+        _prior = _mode_batches_for_parent(campaign_dir, _parent_rows, "diagnose")["legs"]
+        if _prior + len(exprs) > diag_cap:
+            errors.append(
+                f"diagnose legs per seed exceeded for parent {parent}: "
+                f"{_prior} already spent + {len(exprs)} new > {diag_cap} "
+                f"(separate from the repair budget)"
+            )
     # The batch may only vary ONE axis per variant relative to the parent.
     parent_rec = _parent_expression(campaign_dir, parent)
     if parent_rec:
