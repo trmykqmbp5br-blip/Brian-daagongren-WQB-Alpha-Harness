@@ -206,7 +206,11 @@ def test_check_constitution_fails_on_wild_agents(tmp_path, monkeypatch):
     assert sg.check_constitution() == 1
 
 
-def test_verify_skeptic_and_save_verify_current(tmp_path):
+def test_verify_skeptic_and_save_verify_current(tmp_path, monkeypatch):
+    # R3 closure: verify-skeptic SIGNS a caller-written verdict, so it is gated
+    # behind the explicit offline switch. This test exercises that legacy path on
+    # purpose; production goes through the black-box `uv run wqb skeptic`.
+    monkeypatch.setenv("WQB_ALLOW_OFFLINE_SKEPTIC_MOCK", "1")
     camp = tmp_path / "camp"
     camp.mkdir()
     pack = _signed_pack(camp)
@@ -451,9 +455,11 @@ def test_exhaustion_ai_input_cannot_override_disk_stats(tmp_path):
     assert ev["supplementary_note"] == "AI prose is allowed"
 
 
-def test_cli_pack_and_verify_skeptic_exhaustion(tmp_path):
+def test_cli_pack_and_verify_skeptic_exhaustion(tmp_path, monkeypatch):
     """End-to-end: state pack-skeptic -> verify-skeptic --mode exhaustion."""
     from wqb_harness.cli import main
+
+    monkeypatch.setenv("WQB_ALLOW_OFFLINE_SKEPTIC_MOCK", "1")
 
     camp = tmp_path / "camp"
     camp.mkdir()

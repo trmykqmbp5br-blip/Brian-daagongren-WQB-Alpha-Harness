@@ -314,3 +314,46 @@ def test_compressible_expression_needs_an_ablation_mention(tmp_path):
                   "neutralization 轴选择需要确认"],
     }
     assert validate_verdict(blind, pack=pack, campaign_dir=camp)["verdict"] == "REJECT"
+
+
+def test_state_verify_skeptic_is_gated_by_the_offline_switch(tmp_path, monkeypatch, capsys):
+    """R3 CLOSURE: the legacy signing path must not be reachable in production.
+
+    `wqb state verify-skeptic` stamps a genuine _hmac onto a file the CALLER wrote,
+    which is exactly the bypass R3 exists to prevent. Without the explicit test
+    switch it must refuse (exit 2) and leave no signed verdict behind.
+    """
+    from wqb_harness.cli import main as cli_main
+
+    monkeypatch.delenv("WQB_ALLOW_OFFLINE_SKEPTIC_MOCK", raising=False)
+    camp = _rich_campaign(tmp_path)
+    pack = pack_from_disk("A1", camp)
+    fake = tmp_path / "fake.json"
+    fake.write_text(json.dumps({
+        "pack_sha256": pack["pack_sha256"], "verdict": "PROCEED",
+        "risks": ["mdl27_ebit 量纲不匹配", "group_rank 轴冗余"],
+    }), encoding="utf-8")
+    rc = cli_main(["state", "verify-skeptic", "--alpha-id", "A1",
+                   "--verdict-file", str(fake), "--campaign", str(camp)])
+    err = capsys.readouterr().err
+    assert rc == 2, err
+    assert "REFUSED" in err
+    assert not (camp / "audits" / "skeptic_verdict_A1.json").exists()
+
+
+def test_verify_skeptic_library_call_raises_without_the_switch(tmp_path, monkeypatch):
+    """The guard lives in the LIBRARY too: importing the function is not a bypass."""
+    from wqb_harness import state_gov
+
+    monkeypatch.delenv("WQB_ALLOW_OFFLINE_SKEPTIC_MOCK", raising=False)
+    camp = _rich_campaign(tmp_path)
+    pack = pack_from_disk("A1", camp)
+    fake = tmp_path / "fake.json"
+    fake.write_text(json.dumps({
+        "pack_sha256": pack["pack_sha256"], "verdict": "PROCEED",
+        "risks": ["mdl27_ebit 量纲不匹配", "group_rank 轴冗余"],
+    }), encoding="utf-8")
+    with pytest.raises(PermissionError):
+        state_gov.verify_skeptic("A1", fake, camp)
+    assert not (camp / "audits" / "skeptic_verdict_A1.json").exists()
+

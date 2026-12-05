@@ -325,3 +325,39 @@ def test_gate_prune_accepts_multiple_campaigns(tmp_path, capsys):
     out = capsys.readouterr().out
     assert rc == 0
     assert "verdict=PASS" in out
+
+
+def test_parallel_runner_reports_the_account_not_the_executor(tmp_path):
+    """Regression: `as pool` used to shadow the ``pool`` parameter.
+
+    The returned "pool" field must be the ACCOUNT NAME (discovery|audit) that
+    drives which budget is charged. Shadowing it with the ThreadPoolExecutor
+    leaked "<concurrent.futures... object at 0x...>" into the summary, so every
+    downstream reader silently lost track of which account paid for the batch.
+    """
+    from wqb_harness.sim_runner import _run_chunks_parallel
+
+    camp = tmp_path / "camp"
+    (camp / "batches").mkdir(parents=True)
+
+    def _submit(chunk: list[str]) -> list[SimResult]:
+        return [
+            SimResult(
+                alpha_id=f"P{i}", expression=expr,
+                settings=SimSettings(region="USA", universe="TOP3000", delay=1),
+                sharpe=1.0,
+            )
+            for i, expr in enumerate(chunk)
+        ]
+
+    for account in ("audit", "discovery"):
+        out = _run_chunks_parallel(
+            chunks=[["rank(close)"], ["rank(volume)"]], submit=_submit,
+            persist=lambda produced, *, partial: None, all_results=[],
+            camp=camp, raw_path=camp / "batches" / "batch_001_results.json",
+            batches_dir=camp / "batches", batch_no=1, channel="RA",
+            mode="explore", adapter=object(), parallelism=2, pool=account,
+        )
+        assert out["pool"] == account, out["pool"]
+        assert "ThreadPoolExecutor" not in str(out["pool"])
+

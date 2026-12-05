@@ -22,9 +22,9 @@
 ### 1.3 多赛道并行派发协议（对齐外环边界）
 用户一次下发 `>= 2` 条赛道时，主会话切换为顶层调度者：为每条赛道各自初始化独立 `campaigns/<track_id>/` 与**独立 `budget.max_legs`**（不再均分切碎单赛道预算），并行派生独立子代理各自跑完单赛道内环闭环；主会话禁止亲自调 `wqb sim`，只汇总各赛道最终结果表。单赛道直接续跑原 campaign。
 
-**矿工职责边界（Stage 3 固化）**：矿工在自己的 `--campaign` 内跑完 `查库→探针→探索→diagnose→repair→upgrade-full→end-gate→本地 SelfCorr→robust` 即交卷；**不抢 300s ProdCorr 锁**（`gate prodcorr --live --lock-timeout 60`，超时 exit `75` `PRODCORR_LOCK_BUSY` 立即交还槽位），**不写全局知识库**。跨支线聚类去重、串行 `prodcorr`、黑盒 `wqb skeptic`、串行知识回写，全部由顶层主控收尾时执行。
+**矿工边界**：在自己的 `--campaign` 内跑完 `探索→diagnose→repair→upgrade-full→end-gate→本地SelfCorr→robust` 即交卷；**不抢 300s ProdCorr 锁**（超时 exit `75` `PRODCORR_LOCK_BUSY` 立即交还），**不写全局知识库**。聚类去重、串行 `prodcorr`、黑盒 `wqb skeptic`、知识回写，全由主控收尾执行。
 
-**KB 并发边界**：并行子代理可并发**只读** Layer 1 与 Layer 2（`wqb kb search` / `wqb kb get` / `wqb kb read`，依托 SQLite WAL 并发读）；**严禁**在并行子代理内执行 `wqb kb sync` 或并发改写共享 Layer 1 文件。`wqb state kb-append` 等知识回写统一由顶层主控在汇总收尾时**串行**执行。对抗盲审由 Python 进程内部黑盒执行（`uv run wqb skeptic`）：`pack_from_disk` 只出 `audits/skeptic_pack_<ID>.json`（`<= 8KB`，零 IS 数字），确定性核验走独立的 `audits/skeptic_evidence_<ID>.json`（不发给 LLM），裁决由 `write_signed_audit` 落盘。
+**KB 边界**：`kb search/get/read` 可并发只读；**严禁**子代理内 `wqb kb sync` 或改写 Layer 1。盲审在 Python 进程内黑盒执行：`audits/skeptic_pack_<ID>.json`（`<=8KB`，零 IS 数字）发 LLM，`audits/skeptic_evidence_<ID>.json`（HMAC，含 checks/年表/相关系数）只给 `validate_verdict`；裁决由 `write_signed_audit` 签名，`verify-skeptic` 手工注入仅在 `WQB_ALLOW_OFFLINE_SKEPTIC_MOCK=1` 下可用。
 
 ## 1. 不变量与技能路由
 
@@ -59,10 +59,9 @@
 ## 2. 阶段与不可跳闸门
 
 ### 2.1 工序技能链（9 个正交 Skill）
-单役按工序依次加载 `.agents/skills/<name>/SKILL.md`（详见 §1.2 技能路由表）：
-`wqb-orchestrator`（开工）→ `wqb-research`（选数据集）→ `wqb-generator`（起草 8 式）→
-`wqb-precheck`（预检）→ **`wqb sim`**（回测）→ `wqb-repair`（症状手术）/ `wqb-robustness`（稳健闸）→
-`wqb-skeptic-gate`（出口裁决）→ `wqb-migrate`（跨区放大）/ `wqb-session-close`（收尾固化）。
+按工序加载 `.agents/skills/<name>/SKILL.md`（路由见 §1.2）：
+`orchestrator`→`research`→`generator`→`precheck`→**`wqb sim`**→`repair`/`robustness`→
+`skeptic-gate`→`migrate`/`session-close`（均带 `wqb-` 前缀）。
 
 ### 2.2 状态主干（单 trunk，不可回退）
 `DRAFT` → `PRECHECKED` → `QUICK_SIMULATED` →（`wqb sim --upgrade-full <id>`）→
@@ -107,23 +106,18 @@
 ## 4. 通道门槛
 
 ### 4.1 算子上限按通道分流（**分两期**）
-**搜索期（`explore`/`diagnose`/`repair`/`robust`/`probe`）**：Lesson 61 只打路由标签
-`route_hint="PPA_NATIVE_SHAPE"`，**绝不阻断回测**。1~2 字段裸探针与
-`verified_skeletons.md` 全部定版骨架在 RA/ATOM 搜索中一律合法——绝不为了躲
-强制分流去硬拼垃圾字段（这会直接毁掉归因）。
-**提交期（`preflight_check_alpha`）**：路由在此一次性裁决。仅当目标为纯 RA 且
-当日/当月纯 PPA 额度已满（或未勾选允许 PPA 路由）时，才拦截
-`ppa_forced_route == True` 的候选，并提示改用正交双腿扩宽或走 PPA 通道。
-- **PPA 槽**：始终强制 `genius_distinct_ops ≤ 8` 且 `fields ≤ 3`（平台硬限制）。
-- **非 PPA 槽（RA/ATOM）**：`wqb_harness/core/op_compressor.py:measure_expression_complexity`
-  的 `ppa_forced_route == False`（即 `unique_ops > 8` **或** `non_group_fields > 3`）
-  仅在**提交期**作为准入条件（总调用 ≤ 24；常规 10–16 算子、4–6 字段）。
-  `ts_backfill`/`group_backfill` 免计唯一算子，六个分组字段
-  （market/sector/industry/subindustry/country/exchange）不计字段数。
-- **双标豁免**：`[Power Pool + ATOM]` 单字段 Pure ATOM 可用 `--allow-ppa-dual` 显式豁免强制分流；
-  `delay==0` 天然豁免。避免为躲分流硬堆 9+ 算子导致过拟合。
-- 计数看**唯一算子**而非调用总次数；平台 `operatorCount` 是调用总次数，不能当唯一算子数。
-- `inst_pnl()`/`convert()` 隐式引入 `pv1`，破坏 ATOM 资格；需 ATOM 时改用显式字段运算。
+**搜索期（`explore`/`diagnose`/`repair`/`robust`/`probe`）**：Lesson 61 只打标签
+`route_hint="PPA_NATIVE_SHAPE"`，**绝不阻断回测**；裸探针与 `verified_skeletons.md`
+定版骨架在 RA/ATOM 搜索中一律合法，绝不硬拼垃圾字段躲分流（归因会被毁掉）。
+**提交期（`preflight_check_alpha`）**：仅当纯 RA 且今日/本月 PPA 额度已满（或未勾
+`--allow-ppa-dual`）时拦截 `ppa_forced_route`，提示正交双腿扩宽或走 PPA。
+- **PPA 槽**：始终 `genius_distinct_ops ≤ 8` 且 `fields ≤ 3`（平台硬限制）。
+- **非 PPA 槽**：`op_compressor.measure_expression_complexity` 的 `ppa_forced_route`
+  （`unique_ops > 8` 或 `non_group_fields > 3`）仅作**提交期**准入（总调用 ≤ 24）。
+  `ts_backfill`/`group_backfill` 免计唯一算子；6 个分组字段不计字段数。
+- **双标豁免**：`[Power Pool + ATOM]` 单字段可用 `--allow-ppa-dual`；`delay==0` 天然豁免。
+- 计数看**唯一算子**；平台 `operatorCount` 是调用总数，不能当唯一算子数。
+- `inst_pnl()`/`convert()` 隐式引入 `pv1`，破坏 ATOM 资格；需 ATOM 时改显式字段运算。
 
 ### 4.2 核心指标速查表（严格取自 `wqb_harness/config/settings.yaml`）
 | 指标 | RA（D1 / D0） | ATOM（单数据集） | PPA | 配置键 |
@@ -189,17 +183,17 @@
 - `wqb state freeze-handoff` / `save-current` / `capsule-save|restore` 由
   `wqb_harness/state_gov.py` 管理；`do_not_reload` 清单内的内容压缩后不得复原。
 
-## 7. 守护进程与信号文件
-- 唯一入口 `start_daemon.bat` → `uv run wqb daemon --dry-run`（3+1 槽位 dry-run 规划器，从不提交 Alpha）。
-- 熔断：仓库根 `.state/STOP`（存在即退出循环）；暂停：仓库根 `.state/PAUSE`（存在即跳过本轮，不退出）。
-- `wqb_harness/pipelines/harness_cli.py` 的旧 `daemon` / job_queue 队列不在入口路径中使用，仅作历史兼容保留。
+## 7. 外环巡检与信号文件
+- `start_daemon.bat` 是**单次巡检**（`kb sync-weekly` → 短路 `sync-fields` → 只读 `wqb daemon` → `exit /b`），
+  由 Windows 任务计划驱动；**无 `:loop` / 无 `timeout /t`**，从不提交 Alpha。
+- 熔断 `.state/STOP`（存在即中止）；暂停 `.state/PAUSE`（跳过本轮，exit 0）。
+- `wqb_harness/pipelines/harness_cli.py` 旧 `daemon` / job_queue 不在入口路径，仅历史兼容。
 
 ## 8. 回报规范
 
 - stdout 只输出紧凑结论/TSV；进度与诊断走 stderr；按 exit code 分支，不靠解析人读文本。
-- stdout/stderr 均已 `line_buffering=True`，接管道也能实时逐行看到进度；但**不要**把 `wqb`
-  接到会吞掉退出码的管道（如 PowerShell `Select-Object -Last N`，或 `cmd | findstr`），
-  否则失败会被当成成功。要看尾部就重定向到文件再读：`wqb ... > out.txt 2>&1`。
+- stdio 已 `line_buffering=True`，但**不要**把 `wqb` 接进会吞退出码的管道
+  （`Select-Object -Last N` / `| findstr`）；看尾部就 `wqb ... > out.txt 2>&1` 再读。
 - 单批结束 stdout ≤ 15 行：批号、lint/dedup 结论、sim 模式、索引刷新行数、快照 SHA256 前 8 位。
 - 汇报口径：已验证（PASS）/ 未验证（UNKNOWN + 原因）/ 已证死（附批次+日期+区域+失败归因）三段分开，
   不用“应该/大概”模糊 PENDING。

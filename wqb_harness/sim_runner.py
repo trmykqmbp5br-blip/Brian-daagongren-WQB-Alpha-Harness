@@ -257,8 +257,12 @@ def _run_chunks_parallel(
     def _one(chunk: list[str]) -> list[SimResult]:
         return submit(chunk)
 
-    with ThreadPoolExecutor(max_workers=max(1, int(parallelism))) as pool:
-        futures = {pool.submit(_one, chunk): i for i, chunk in enumerate(chunks)}
+    # NOTE: this context variable must NOT be called ``pool``. The function already
+    # has a ``pool`` parameter (the ACCOUNT being charged: discovery|audit), and the
+    # old ``as pool`` shadowed it for the whole block - so the returned "pool" field
+    # was a ThreadPoolExecutor repr instead of the account name.
+    with ThreadPoolExecutor(max_workers=max(1, int(parallelism))) as executor:
+        futures = {executor.submit(_one, chunk): i for i, chunk in enumerate(chunks)}
         for fut in as_completed(futures):
             try:
                 produced = fut.result()
@@ -278,7 +282,7 @@ def _run_chunks_parallel(
         "ok": True,
         # The pool is decided by the caller and forwarded so a parallel AUDIT run
         # still reports (and charges) the right account.
-        "pool": str(pool or "discovery"),
+        "pool": str(pool or "discovery").strip().lower(),
         "batch": batch_no,
         "simulated": len(all_results),
         "results_file": str(Path(raw_path).relative_to(camp)),

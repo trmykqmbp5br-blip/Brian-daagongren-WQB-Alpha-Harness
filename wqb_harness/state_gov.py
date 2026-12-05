@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -106,8 +107,20 @@ def verify_skeptic(
     alpha_id: str, verdict_file: str | Path, campaign_dir: str | Path,
     *, mode: str = "readiness",
 ) -> dict[str, Any]:
-    """Validate a raw subagent verdict against the on-disk pack and persist it."""
+    """Validate a raw subagent verdict against the on-disk pack and persist it.
+
+    R3: this function SIGNS a caller-written file, so it is a TEST-ONLY entry
+    point. The guard lives HERE as well as in the CLI dispatch, because a Python
+    caller can import this function directly and skip the command-line check.
+    """
     from wqb_harness.skeptic_gate import validate_verdict, save_verdict
+
+    if os.environ.get("WQB_ALLOW_OFFLINE_SKEPTIC_MOCK", "").strip() != "1":
+        raise PermissionError(
+            "verify_skeptic signs a caller-written verdict and is TEST-ONLY; "
+            "run `uv run wqb skeptic` so the review happens inside Python "
+            "(set WQB_ALLOW_OFFLINE_SKEPTIC_MOCK=1 for tests)"
+        )
 
     camp = Path(campaign_dir)
     pack_path = camp / "audits" / f"skeptic_pack_{alpha_id}.json"
@@ -689,11 +702,28 @@ def dispatch(args: object) -> int:
         )
         return 0
     if cmd == "verify-skeptic":
+        # R3 CLOSURE: this entry point signs a verdict file that the CALLER wrote.
+        # `wqb skeptic` runs the review inside Python; going through state_gov here
+        # re-opens the exact hole R3 closed, because the main agent can hand-write
+        # a "PASS" and have save_verdict stamp it with a genuine _hmac. The path is
+        # therefore gated behind the explicit offline switch (tests only).
+        _mock_env = "WQB_ALLOW_OFFLINE_SKEPTIC_MOCK"
+        if os.environ.get(_mock_env, "").strip() != "1":
+            print(
+                f"state verify-skeptic REFUSED: this path signs a caller-written "
+                f"verdict. Use `uv run wqb skeptic --alpha-id <ID> --campaign <dir>` "
+                f"so the review runs inside Python. (Tests only: set {_mock_env}=1.)",
+                file=sys.stderr,
+            )
+            return 2
         try:
             result = verify_skeptic(
                 args.alpha_id, args.verdict_file, args.campaign,
                 mode=getattr(args, "mode", "readiness"),
             )
+        except PermissionError as exc:
+            print(f"state verify-skeptic REFUSED: {exc}", file=sys.stderr)
+            return 2
         except (OSError, ValueError) as exc:
             print(f"state verify-skeptic FAILED: {exc}", file=sys.stderr)
             return 1
