@@ -205,7 +205,28 @@ def evaluate_explore_batch_diversity(
             errors.append("explore batch non-frequent operator ratio " + str(round(non_freq / n, 2)) + " < " + str(min_non_frequent_expr_ratio))
         needed = 1 if n < 4 else int(min_distinct_themes)
         if len(themes) < needed:
-            errors.append("explore batch covers " + str(len(themes)) + " themes < " + str(needed))
+            # A bare "covers 1 themes < 2" is unactionable: the theme table lives in
+            # this module, which the constitution forbids a mining agent from reading.
+            # Name what was found, what each expression contributed, and the cheapest
+            # fix - otherwise the only way forward is to bypass the gate entirely.
+            per_expr = []
+            for expr in expressions:
+                try:
+                    _ops, _ = extract_identifiers(str(expr or ""))
+                    _hit = sorted(
+                        name for name, ops in THEME_OPERATORS.items()
+                        if {str(o).lower() for o in _ops} & {o.lower() for o in ops}
+                    )
+                except Exception:  # noqa: BLE001
+                    _hit = []
+                per_expr.append(str(expr or "")[:40] + "=>" + (",".join(_hit) or "none"))
+            errors.append(
+                "explore batch covers " + str(len(themes)) + " themes < " + str(needed)
+                + " (covered: " + (",".join(sorted(themes)) or "none") + ")"
+                + "; per-expression: " + " | ".join(per_expr[:8])
+                + "; add a leg using another theme family, e.g. "
+                + ", ".join(sorted(set(THEME_OPERATORS) - themes)[:3])
+            )
 
     return {
         "ok": not errors,

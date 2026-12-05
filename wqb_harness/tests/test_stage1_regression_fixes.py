@@ -333,3 +333,57 @@ def test_brief_stale_hint_is_zero_network(tmp_path, monkeypatch):
     }
     lines = brief_mod.render_brief(blocks)
     assert any(line.startswith("stale=") for line in lines)
+
+# --- Defect from the knowledge audit: an unactionable batch gate ---
+
+THEME_FAMILIES = (
+    "A_conditional_freeze", "B_denoise_backfill", "C_tail_truncation",
+    "D_orthogonal_projection", "E_correlation_structure", "F_turnover_scale",
+)
+
+
+def test_theme_gate_error_names_what_is_missing():
+    """The theme table lives in core/, which a mining agent may not read.
+
+    A bare "covers 1 themes < 2" left exactly one way forward: switch to a mode
+    that skips the gate (the observed workaround was --mode probe, which bypasses
+    the whole exploration rule set while burning live quota). The error must name
+    the covered themes, what each expression contributed, and what to add.
+    """
+    from wqb_harness.core.optimization_guard import evaluate_explore_batch_diversity
+
+    plain = ["ts_delta(close, 5)", "ts_delta(volume, 5)", "zscore(cap)", "rank(vwap)"]
+    res = evaluate_explore_batch_diversity(plain, min_distinct_themes=2)
+    assert res["errors"], "a zero-theme batch must be rejected"
+    msg = res["errors"][0]
+    assert "covered: none" in msg
+    assert "per-expression:" in msg
+    assert any(family in msg for family in THEME_FAMILIES), msg
+
+
+def test_theme_gate_passes_once_two_families_are_present():
+    from wqb_harness.core.optimization_guard import evaluate_explore_batch_diversity
+
+    mixed = [
+        "trade_when(volume > 0, rank(close), -1)",
+        "group_neutralize(ts_delta(close, 5), sector)",
+    ]
+    res = evaluate_explore_batch_diversity(
+        mixed, min_distinct_themes=2, max_bucket_share=1.0, max_template_ratio=1.0,
+        min_non_frequent_expr_ratio=0.0,
+    )
+    assert not res["errors"], res["errors"]
+    assert len(res["themes"]) >= 2
+
+
+def test_batch_diversity_rulebook_is_agent_readable():
+    """The gate the agent CANNOT pass must be documented in the readable layer."""
+    from wqb_harness.core.kb_store import KBStore
+
+    books = KBStore().load_rulebooks()
+    names = {b["name"] for b in books}
+    assert "batch_diversity_gates" in names
+    body = next(b["content"] for b in books if b["name"] == "batch_diversity_gates")
+    for family in THEME_FAMILIES:
+        assert family in body, family
+    assert "--json" in body
