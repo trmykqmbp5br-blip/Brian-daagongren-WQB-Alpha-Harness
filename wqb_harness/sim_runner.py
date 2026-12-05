@@ -286,22 +286,26 @@ def run_sim(
 
     _token_consumed = False
 
+    def _consume_token() -> None:
+        """FIX(#1/#5): consume the one-time precheck token only after ALL gates
+        (budget/pack/slot) have passed and the real submit is about to run.
+        """
+        nonlocal _token_consumed
+        if precheck_token is None or not live or _token_consumed:
+            return
+        from wqb_harness.core.precheck_token import verify_token
+        _ok, _reason = verify_token(
+            precheck_token, str(draft_path), channel=token_channel,
+            mode=token_mode, consume=True,
+        )
+        if not _ok:
+            raise RuntimeError(f"precheck token rejected at submit time: {_reason}")
+        _token_consumed = True
+
     def _submit_chunk(chunk: list[str]) -> None:
         """Submit one chunk under ``_slots_needed`` semaphore slot(s)."""
-        # FIX(#1/#5): consume the one-time precheck token at the LAST possible
-        # moment — only after budget/pack/slot gates pass and right before the
-        # real network submission. A non-submit failure must not burn the token.
-        nonlocal _token_consumed
-        if (precheck_token is not None and live and not _token_consumed):
-            from wqb_harness.core.precheck_token import verify_token
-            _ok, _reason = verify_token(
-                precheck_token, str(draft_path), channel=token_channel,
-                mode=token_mode, consume=True,
-            )
-            if not _ok:
-                raise RuntimeError(f"precheck token rejected at submit time: {_reason}")
-            _token_consumed = True
         if _sem is None:
+            _consume_token()
             all_results.extend(adapter.submit_multi_simulation(chunk, settings))
             return
         # BUG-A: acquire all required slots atomically. Nested slot() contexts
@@ -312,6 +316,9 @@ def run_sim(
                     f"only {len(got)} of {_slots_needed} global sim slots free "
                     f"within {_slot_timeout_s}s"
                 )
+            # Token is consumed INSIDE the slot context: a slot timeout/denial
+            # must never burn the precheck token.
+            _consume_token()
             all_results.extend(adapter.submit_multi_simulation(chunk, settings))
 
     all_results: list[SimResult] = []

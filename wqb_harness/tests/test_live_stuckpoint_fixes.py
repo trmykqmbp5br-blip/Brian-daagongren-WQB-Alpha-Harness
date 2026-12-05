@@ -132,6 +132,20 @@ def test_sim_precheck_batch_errors_surfaced_and_token_preserved(tmp_path):
     assert ok is True
 
 
+
+def test_consume_token_is_inside_slot_block():
+    """Structural guard: _consume_token() must be called within _sem.slots()."""
+    import inspect
+    from wqb_harness import sim_runner
+
+    src = inspect.getsource(sim_runner.run_sim)
+    with_pos = src.find("with _sem.slots(")
+    consume_pos = src.find("_consume_token()", with_pos)
+    assert with_pos > 0 and consume_pos > with_pos, (
+        "precheck token consumption must happen inside the slot context"
+    )
+
+
 def test_corr_retry_on_empty_then_valid():
     """#8: first {} then valid payload -> retry succeeds."""
     from wqb_harness.core.brain_api import _poll_corr_endpoint
