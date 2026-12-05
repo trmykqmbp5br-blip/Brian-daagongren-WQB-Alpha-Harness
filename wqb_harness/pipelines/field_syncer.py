@@ -16,14 +16,6 @@ from wqb_harness.core.storage import StorageManager
 
 logger = logging.getLogger("wqb_harness.field_syncer")
 
-DEFAULT_SYNC_TARGETS: tuple[str, ...] = (
-    "DEU/1/TOP500",
-    "DEU/0/TOP500",
-    "EUR/1/TOP800",
-    "USA/1/TOP3000",
-)
-
-
 def _fetch_datafields_with_retry(adapter, *, region: str, delay: int, universe: str,
                                  dataset_id: str, cfg: dict[str, Any] | None = None,
                                  max_retries: int = 3) -> list[dict[str, Any]]:
@@ -211,7 +203,7 @@ def sync_target_fields(
 def sync_all_targets(
     adapter: Any,
     storage: StorageManager,
-    targets: Sequence[str] = DEFAULT_SYNC_TARGETS,
+    targets: Sequence[str],
     *,
     category: str = "",
     dataset_ids: Sequence[str] | None = None,
