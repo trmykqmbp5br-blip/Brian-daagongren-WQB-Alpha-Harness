@@ -1110,6 +1110,31 @@ def test_v10_force_pivot_freezes_the_axis_and_precheck_blocks_it(tmp_path):
     assert not any("axis FROZEN" in e for e in report2.batch_errors), report2.batch_errors
 
 
+def test_sim_atomic_batch_claim_and_write_lock(tmp_path):
+    """Batch numbers are O_EXCL-claimed (deleted files never reused)."""
+    import json
+    from wqb_harness.sim_runner import _campaign_write_lock, _claim_batch_no
+
+    batches = tmp_path / "batches"
+    assert _claim_batch_no(batches) == 1
+    assert _claim_batch_no(batches) == 2
+    # A genuinely completed batch 1 coexists with the IN_FLIGHT claim for it.
+    (batches / "batch_001_results.json").write_text("{}", encoding="utf-8")
+    assert _claim_batch_no(batches) == 3
+    # Claim files record the atomic IN_FLIGHT state written before any POST.
+    claim = json.loads((batches / "batch_003_claim.json").read_text(encoding="utf-8"))
+    assert claim == {"status": "IN_FLIGHT", "batch": 3}
+    # Deleting an old result must NOT make its number reusable.
+    (batches / "batch_002_claim.json").unlink()
+    assert _claim_batch_no(batches) == 4
+    # The lock is held only around budget/index writes; verify clean
+    # acquire/release for sequential (non-nested) use.
+    with _campaign_write_lock(tmp_path):
+        pass
+    with _campaign_write_lock(tmp_path):
+        pass
+
+
 def test_selfcorr_empty_region_verified_vs_unknown():
     """A verified-empty region gets PASS/0.0; an unsynced book stays UNKNOWN."""
     from wqb_harness.quality_gate import selfcorr
