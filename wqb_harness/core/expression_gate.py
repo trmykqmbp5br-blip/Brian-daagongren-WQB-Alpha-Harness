@@ -329,6 +329,52 @@ def check_expression(
         except Exception:
             pass
 
+    # BUGFIX: field validation used to require an injected storage, and the plain
+    # `wqb precheck` path never supplied one - so it was dead code. A typo'd field
+    # name (measured: EUR/D1 `mdl26_arm_score_change_30`) therefore sailed through
+    # precheck, burned a simulation slot, and only failed on the platform 30 min later.
+    # When a catalogue exists for this (region, delay, universe) it is authoritative;
+    # with no catalogue we stay silent rather than guess.
+    # NOTE: this runs for BOTH the storage-less and storage-injected paths. The
+    # original guard was gated on `storage is None`, so as soon as a caller passed
+    # a StorageManager (which `wqb sim --live` does, for MD5 history) the catalogue
+    # check silently switched off - measured by a GLB batch that used
+    # `anl69_ltg_dif_best_eeps_nxt_yr`, a field that exists in EUR but not GLB,
+    # passing precheck and then ERRORing on the platform with all siblings cancelled.
+    if gc.validate_fields and used_fields:
+        try:
+            from wqb_harness.core.storage import StorageManager as _SM
+
+            _sm = storage if storage is not None else _SM(config=cfg)
+            with _sm._connect() as _conn:
+                _rows = _conn.execute(
+                    "SELECT field_id FROM datafields_cache "
+                    "WHERE region = ? AND delay = ? AND universe = ? AND instrument_type = ?",
+                    (str(region).upper(), int(delay), str(universe or "").upper(),
+                     str(instrument_type).upper()),
+                ).fetchall()
+            catalogue = {str(r["field_id"]) for r in _rows}
+            # Only trust the catalogue when EVERY dataset in this scope was synced
+            # completely. A partial sync (still running, or one dataset that failed)
+            # would flag perfectly real fields as unknown - a false FAIL, which is
+            # exactly the kind of non-compensatory error that must never be invented.
+            with _sm._connect() as _conn:
+                _snap = _conn.execute(
+                    "SELECT COUNT(*) AS n, SUM(CASE WHEN is_complete = 1 THEN 1 ELSE 0 END) AS ok "
+                    "FROM dataset_snapshots WHERE region = ? AND delay = ? AND universe = ? "
+                    "AND instrument_type = ?",
+                    (str(region).upper(), int(delay), str(universe or "").upper(),
+                     str(instrument_type).upper()),
+                ).fetchone()
+            if _snap is None or int(_snap["n"] or 0) == 0 or int(_snap["ok"] or 0) != int(_snap["n"]):
+                catalogue = set()
+        except Exception:  # noqa: BLE001 - catalogue is an optional accelerator
+            catalogue = {}
+        if catalogue:
+            unknown = sorted(str(f) for f in used_fields if str(f) not in catalogue)
+            if unknown:
+                errors.append("fields not in the synced catalogue: " + ", ".join(unknown))
+
     if gc.validate_fields and storage is not None and used_fields:
         try:
             field_types = _cached_field_types(

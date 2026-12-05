@@ -23,7 +23,10 @@ simulation:
   max_batch_size: 10                   # 非 GLB 单区上限
   glb_max_batch_size: 5                # GLB 单独覆写：1 个任务占 2 个并发槽，禁止 10 条打满
   default_mode: "QUICK"                # 默认 QUICK 快速预筛（门槛宽松、check 用 warn、可就地升级 FULL）；QUICK 仍消耗仿真额度，可通过 --sim-mode QUICK|FULL 切换
-  poll_max_wait_seconds: 1800          # T02 长轮询总超时（秒）；超过抛 WQBPollTimeoutError
+  # T02 长轮询总超时（秒）。实测 EUR/D1 会长时间停在 progress 0.35（>30min）后再
+  # COMPLETE，1800s 会把本来能出货的任务取消掉。默认 3600s；超时路径仍会先做一次
+  # 只读 salvage（已完成则直接使用子任务），并且 IN_FLIGHT 批次可跨进程续跑。
+  poll_max_wait_seconds: 3600
   cancel_on_timeout: true              # Forum Post 45324233283863: 超时主动 DELETE 释放并发槽位
   result_fetch_workers: 4              # 每批内并行拉取子结果(child/PnL/yearly)的线程数；1=退回串行
   # 并发策略来自知识库，见 core/concurrency.py 顶部引用的三篇帖子：
@@ -113,7 +116,12 @@ regions:
     batch_size: 5                      # GLB 单批 4–5 条：1 个任务占 2 个并发槽
     margin_min_bps: 15.0
     max_trade: "OFF"
-    allowed_neutralizations: ["INDUSTRY", "SUBINDUSTRY", "COUNTRY", "SECTOR", "STATISTICAL"]
+    # BUGFIX: this list omitted COUNTRY and FAST even though the platform exposes
+    # both for GLB (sim_options snapshot: GLB allows COUNTRY) and the forum evidence
+    # is explicit that FAST is the single best EMEA fixer (43 wins / 3 losses at
+    # matched Sharpe) and that SUBINDUSTRY / CROWDING actively hurt EMEA.
+    # region_glb.md also states GLB is the only region supporting COUNTRY.
+    allowed_neutralizations: ["INDUSTRY", "SUBINDUSTRY", "COUNTRY", "SECTOR", "STATISTICAL", "FAST", "CROWDING", "REVERSION_AND_MOMENTUM"]
   IND:
     margin_min_bps: 20.0
     max_trade: "OFF"

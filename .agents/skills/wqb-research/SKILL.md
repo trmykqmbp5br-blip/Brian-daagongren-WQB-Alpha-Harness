@@ -25,6 +25,8 @@ uv run wqb kb get <item_id> --lines 1:80
   再 `uv run wqb kb sync --source-dir <本地语料目录>` 灌库（支持 .md/.json/.sqlite）。
 - Layer 1（`knowledge/canonical|templates`）始终可用，不依赖灌库。
 - 字段五要素：数据集、覆盖率、类型（MATRIX/VECTOR）、90 天禁用表、语义。
+- 本地 `datafields_cache` 查不到目标区字段时，先刷缓存再选字段：
+  `uv run wqb state sync-fields --targets <区>/<延迟>/<宇宙>`（7 天内已同步自动跳过，0 消耗）。
 - 自家先验优先：`knowledge/canonical/` 与 `wqb_harness/kb/rules/` 下的权威结论（精确路径见根 `AGENTS.md`）。
 
 ## 退出条件

@@ -8,7 +8,7 @@ per-region ``WHERE region = ?`` filter made a multi-region account believe it ha
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 _SLOT_KINDS = {"REGULAR", "SUPER"}
@@ -18,8 +18,35 @@ _SLOT_OUTCOMES = {"SUBMITTED", "AMBIGUOUS", "FAILED"}
 _CONSUMING_OUTCOMES = ("SUBMITTED", "AMBIGUOUS")
 
 
-def _utc_day() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+def _quota_day(cfg: dict[str, Any] | None = None) -> str:
+    """Current quota date under the configured reset timezone.
+
+    BUGFIX: this used to be plain UTC. The class docstring already said the ledger is
+    keyed by the "US-Eastern day", and `QuotaGuard.today()` (which `plan_slots` reads
+    the ledger with) uses settings -> quota.reset_timezone. Between 00:00 and ~13:00
+    Beijing time those disagree by a full day, so a submission recorded here was never
+    counted by the slot planner: measured as `used == 0` immediately after a write.
+    Falls back to UTC only when the quota config cannot be resolved.
+    """
+    try:
+        from wqb_harness.core.config import load_settings
+
+        cfg = cfg if isinstance(cfg, dict) and cfg else load_settings()
+        q = cfg.get("quota") or {}
+        tz_name = str(q.get("reset_timezone") or "America/New_York")
+        offset = int(q.get("reset_offset_hours", 0) or 0)
+        try:
+            from zoneinfo import ZoneInfo
+
+            tz = ZoneInfo(tz_name)
+        except Exception:  # noqa: BLE001 - bad tz name must not drop the write
+            return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        shifted = datetime.now(timezone.utc).astimezone(tz)
+        if offset:
+            shifted = shifted + timedelta(hours=offset)
+        return shifted.strftime("%Y-%m-%d")
+    except Exception:  # noqa: BLE001
+        return datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
 
 class SubmitLedgerMixin:
@@ -53,7 +80,7 @@ class SubmitLedgerMixin:
         norm_outcome = str(outcome or "SUBMITTED").strip().upper()
         if norm_outcome not in _SLOT_OUTCOMES:
             norm_outcome = "SUBMITTED"
-        day = str(quota_date or _utc_day())
+        day = str(quota_date or _quota_day(getattr(self, "cfg", None)))
         with self._connect() as conn:
             cur = conn.execute(
                 "INSERT INTO submit_ledger "
@@ -95,7 +122,7 @@ class SubmitLedgerMixin:
         ``region=None`` (the default) counts the WHOLE ACCOUNT, which is what the
         platform actually enforces. Pass an explicit region only for reporting.
         """
-        day = str(quota_date or _utc_day())
+        day = str(quota_date or _quota_day(getattr(self, "cfg", None)))
         clauses = ["quota_date = ?", "slot_kind = ?"]
         params: list[Any] = [day, str(slot_kind or "REGULAR").upper()]
         reg = str(region or "").strip().upper()

@@ -1,0 +1,6 @@
+alpha_id	expression	region	universe	delay	sharpe	fitness	turnover	margin_bps	rank_score	gate_status	prod_corr	end_gate	failure_reason
+GrQZ2N1J	rank(ts_rank(ts_delta(ts_backfill(anl69_ltg_dif_best_eeps_cur_yr, 66), 44), 378))	EUR	TOP800	1	0.37	0.13	0.0784	3.8	0.0481				
+9qGNe3ZV	ts_av_diff(ts_min_max_diff(ts_backfill(stddev_estimate_fxadj_targetprice_annual12_tribes, 252), 252), 252)	EUR	TOP800	1	-0.04	-0.01	0.0579	-1.44	0.0004				
+MPgJEnMr	ts_av_diff(ts_min_max_diff(divide(ts_backfill(stddev_estimate_targetprice_annual12_tribes, 60), ts_backfill(max_estimate_targetprice_annual12_tribes, 60)), 252), 126)	EUR	TOP800	1	-0.03	-0.0	0.0695	-0.39	0.0000				
+GrQZ2NPJ	group_zscore(subtract(ts_backfill(analyst_revision_primary_earnings_score, 252), ts_backfill(analyst_revision_revenue_score_d1, 252)), sector)	EUR	TOP800	1	0.25	0.07	0.0795	2.34	0.0175				
+O06lLjO7	rank(ts_quantile(ts_av_diff(divide(ts_backfill(fnd23_ebit, 60), ts_backfill(fnd23_tot_assets, 60)), 168), 56, driver='gaussian'))	EUR	TOP800	1	-0.17	-0.04	0.0469	-2.34	0.0068				

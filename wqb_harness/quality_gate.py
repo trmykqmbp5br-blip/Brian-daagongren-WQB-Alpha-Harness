@@ -29,6 +29,43 @@ from wqb_harness.core.models import SimResult
 
 VALID_CHANNELS = ("RA", "ATOM", "PPA")
 
+# BUGFIX: a QUICK (simulationMode=QUICK) report only carries the generic metrics.
+# The platform omits every region-split / correlation / ladder check, so evaluating
+# the returned list alone turns "not measured" into "passed". The one case that
+# silently leaks a GLB alpha past the funnel is the AMER/EMEA/APAC trio, and GLB
+# has no D0 fallback, so it is required unconditionally on a QUICK report.
+_GLB_REGION_CHECKS = (
+    "LOW_GLB_AMER_SHARPE",
+    "LOW_GLB_EMEA_SHARPE",
+    "LOW_GLB_APAC_SHARPE",
+)
+
+# The theme/pyramid multipliers are the entire point of a Theme or PPA run, and
+# they are reported ONLY on a FULL report. Without this guard a QUICK theme batch
+# produces a screen verdict that says nothing at all about theme eligibility.
+_THEME_CHECKS = ("MATCHES_THEMES", "MATCHES_PYRAMID")
+
+
+def _unverified_required_checks(sim: SimResult, channel: str) -> list[str]:
+    """Required checks a QUICK report cannot prove, so the verdict must be UNKNOWN."""
+    names = {
+        str((c or {}).get("name", "")).strip().upper()
+        for c in (sim.checks or [])
+        if isinstance(c, dict)
+    }
+    # Only a QUICK report has a defined-but-short check list. A FULL report is
+    # taken at face value: whatever the platform emitted is what was measured.
+    if str(getattr(sim.settings, "simulation_mode", "") or "").upper() != "QUICK":
+        return []
+    region = str(getattr(sim.settings, "region", "") or "").upper()
+    required: list[str] = []
+    if region == "GLB":
+        required.extend(_GLB_REGION_CHECKS)
+    if str(channel or "").upper() == "PPA":
+        # Theme eligibility is the deliverable on a PPA slot; never assume it.
+        required.extend(_THEME_CHECKS)
+    return [n for n in required if n not in names]
+
 
 def screen(
     sims: list[SimResult], *, cfg: dict[str, Any] | None = None,
@@ -43,6 +80,10 @@ def screen(
     rejected: list[dict[str, Any]] = []
     evidence: list[dict[str, Any]] = []
     missing = 0
+    # A real FAIL is a rejection; a check the mode never measured is merely
+    # unproven. Keeping them apart lets the batch verdict be UNKNOWN (not PASS,
+    # not REJECT) when nothing failed but something was never measured.
+    hard_failures = 0
     for sim in sims:
         flat, flat_reason = detect_step_flatline_pnl(
             sim.pnl_series, pnl_is_cumulative=True
@@ -51,6 +92,8 @@ def screen(
         fail_cnt, failed_names, diagnostics = evaluate_channel_checks(
             sim.checks or [], cfg, channel
         )
+        # A QUICK report that never measured a mandatory check is UNKNOWN, never PASS.
+        unverified = _unverified_required_checks(sim, channel)
         row = {
             "alpha_id": sim.alpha_id,
             "flatline": flat,
@@ -60,16 +103,26 @@ def screen(
             "fail_ra_count": fail_cnt,
             "failed_checks": failed_names,
             "diagnostic_checks": diagnostics,
+            "unverified_required_checks": unverified,
         }
         evidence.append(row)
-        if sim.pnl_series is None or sim.checks is None:
+        if sim.pnl_series is None or sim.checks is None or unverified:
             missing += 1
         if flat or dead or fail_cnt > 0:
+            hard_failures += 1
             rejected.append({"alpha_id": sim.alpha_id, "reasons": [flat_reason, dead_reason] + failed_names})
+        elif unverified:
+            # Not a rejection: the alpha is simply unproven. Keep it out of `kept`
+            # so no downstream stage can promote it on an absent measurement.
+            rejected.append({
+                "alpha_id": sim.alpha_id,
+                "reasons": ["UNVERIFIED_REQUIRED_CHECKS: " + ", ".join(unverified)],
+            })
         else:
             kept.append(str(sim.alpha_id))
-    # Fail closed: rejections dominate; otherwise any missing data -> UNKNOWN.
-    verdict = "REJECT" if rejected else ("UNKNOWN" if missing else "PASS")
+    # Fail closed: a real rejection dominates; otherwise anything unmeasured is
+    # UNKNOWN. UNKNOWN is never promotable, but it is not the same claim as REJECT.
+    verdict = "REJECT" if hard_failures else ("UNKNOWN" if missing else "PASS")
     return {
         "verdict": verdict,
         "channel": channel,
@@ -275,11 +328,37 @@ def evidence(sim: SimResult, *, self_corr: float | None = None,
              cfg: dict[str, Any] | None = None) -> dict[str, Any]:
     """Explicit evidence completeness (PENDING/missing -> UNKNOWN)."""
     cfg = cfg or load_settings()
-    verdict = evaluate_evidence_completeness(
+    # BUGFIX: fall back to the correlations the platform already attached to the
+    # alpha (`is.selfCorrelation` / `is.prodCorrelation`). Before this, a submitted
+    # alpha whose SC/PC were present in its own payload still reported UNKNOWN
+    # because only explicit CLI flags were consulted.
+    result = evaluate_evidence_completeness(
         checks=sim.checks, yearly_stats=sim.yearly_stats,
-        self_corr=self_corr, prod_corr=prod_corr, margin_bps=sim.margin_bps,
+        self_corr=self_corr if self_corr is not None else getattr(sim, "self_corr", None),
+        prod_corr=prod_corr if prod_corr is not None else getattr(sim, "prod_corr", None),
+        margin_bps=sim.margin_bps,
     )
-    return {**verdict, "evidence_rows": [verdict]}
+    # BUGFIX: evaluate_evidence_completeness reports `status` (COMPLETE /
+    # NEEDS_EVIDENCE) while the CLI and every sibling gate read `verdict`. Without
+    # this alias `wqb gate evidence` printed "verdict=None" and always exited 1,
+    # even on an alpha whose evidence was complete - an unreadable gate is as bad
+    # as a wrong one, because the operator cannot tell PASS from a broken command.
+    # The two documented states map straight onto the funnel's vocabulary; there is
+    # no third state to invent.
+    completeness = str(result.get("status") or "").upper()
+    verdict = {
+        "COMPLETE": "PASS",
+        "NEEDS_EVIDENCE": "UNKNOWN",
+    }.get(completeness, "UNKNOWN")
+    rows = [{**result, "verdict": verdict, "missing_count": len(result.get("missing") or [])}]
+    return {
+        "verdict": verdict,
+        "status": result.get("status"),
+        "complete": result.get("complete"),
+        "missing": result.get("missing") or [],
+        "missing_count": len(result.get("missing") or []),
+        "evidence_rows": rows,
+    }
 
 
 __all__ = ["screen", "prune", "end_gate", "pc_preflight", "selfcorr", "prodcorr", "evidence"]

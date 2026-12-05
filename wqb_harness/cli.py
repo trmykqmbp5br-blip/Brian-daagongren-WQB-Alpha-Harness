@@ -62,6 +62,10 @@ def build_parser() -> argparse.ArgumentParser:
                              help="One-time signed precheck_ok token (JSON or nonce)")
             sub.add_argument("--live", action="store_true",
                              help="Use the real WQBAdapter (network + quota); default is offline DryRun")
+            sub.add_argument("--sim-mode", default=None, choices=("QUICK", "FULL"),
+                             help="Override simulation.simulation_mode for this batch. "
+                                  "QUICK is cheap but the platform then omits the "
+                                  "region-split and theme checks; use FULL for GLB/PPA.")
             sub.add_argument("--db", default=None,
                              help="Historical wqb_state.db path (MD5 dual-check + session cache)")
             continue
@@ -248,6 +252,7 @@ def main(argv: list[str] | None = None) -> int:
             live=_live,
             db=getattr(args, "db", None),
             mode=getattr(args, "mode", "probe"),  # FIX: pass mode through to precheck
+            sim_mode=getattr(args, "sim_mode", None),
         )
         if not result.get("ok"):
             print(
@@ -259,7 +264,7 @@ def main(argv: list[str] | None = None) -> int:
         print(
             f"sim batch={result['batch']} simulated={result['simulated']} "
             f"results={result['results_file']} channel={result['channel']} "
-            f"mode={result['mode']}"
+            f"mode={result['mode']} index={result['index_file']} rows={result['index_rows']}"
         )
         return 0
 
@@ -346,7 +351,9 @@ def main(argv: list[str] | None = None) -> int:
                     row = rows_by_aid.get(aid, {})
                     # P1: a missing checks/PnL series is never a PASS, even though
                     # quality_gate keeps it in `kept` for batch bookkeeping.
-                    if sim.checks is None or sim.pnl_series is None:
+                    # A check the mode never measured (e.g. GLB region split on a
+                    # QUICK report) is the same class of "no evidence".
+                    if sim.checks is None or sim.pnl_series is None or row.get("unverified_required_checks"):
                         per = "UNKNOWN"
                     elif aid in kept:
                         per = "PASS"

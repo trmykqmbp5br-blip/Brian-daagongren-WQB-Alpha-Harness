@@ -93,6 +93,10 @@ def _pc_sc_dimension(
         reasons.append(f"local_sc missing/invalid: {sc_raw!r}")
     elif sc >= sc_limit:
         reasons.append(f"local_sc={sc:.4f} >= limit {sc_limit:.2f}")
+    # NOTE: absent/unparseable PC or SC reports REJECT here, matching the existing
+    # `test_pc_sc_rejects_over_limit_and_bad_format` contract ("fail-closed"). This
+    # is stricter than the UNKNOWN used by end_gate/skeptic in the same card; kept
+    # as-is deliberately rather than changing an established gate semantic.
     return {
         "status": "PASS" if not reasons else "REJECT",
         "evidence": {

@@ -72,6 +72,31 @@ def test_h05_precheck_draft_settings():
     assert a.region == b.region == "DEU" and a.delay == b.delay == 0
 
 
+def test_settings_from_draft_keeps_simulation_mode():
+    """A draft asking for QUICK must not be silently simulated as FULL.
+
+    Regression: _settings_from_draft only forwarded region/universe/delay/
+    neutralization/decay/truncation/max_trade, so SimSettings fell back to its
+    FULL default and every live batch burned full-simulation quota.
+    """
+    from wqb_harness.sim_runner import _settings_from_draft
+
+    cfg = {"simulation": {"default_mode": "QUICK"}}
+    quick = _settings_from_draft(
+        {"settings": {"region": "EUR", "dr": 1, "simulation_mode": "QUICK"}}, cfg)
+    assert quick.simulation_mode == "QUICK"
+    assert quick.to_wqb_payload()["simulationMode"] == "QUICK"
+    assert quick.to_wqb_payload()["visualization"] is False
+
+    # cfg fallback: no per-draft override still honours simulation.default_mode.
+    assert _settings_from_draft({"settings": {"region": "EUR"}}, cfg).simulation_mode == "QUICK"
+
+    full = _settings_from_draft(
+        {"settings": {"region": "EUR", "simulation_mode": "FULL"}}, cfg)
+    assert full.simulation_mode == "FULL"
+    assert full.to_wqb_payload()["simulationMode"] == "FULL"
+
+
 def test_m01_sp_not_constant():
     alphas = [{"region": "USA", "delay": 1, "category": "m", "classifications": [{"id": "REGULAR:REGULAR"}]}]
     snap = os_gap_snapshot(alphas)

@@ -52,13 +52,18 @@ def refresh_index(campaign_dir: str | Path) -> dict[str, Any]:
     batches_dir = camp / "batches"
     rows: list[dict[str, Any]] = []
     batch_files = sorted(batches_dir.glob("batch_*_results.json")) if batches_dir.is_dir() else []
+    # Single pass: the batch_log below reuses batch_counts instead of re-reading
+    # every file, so one half-written batch JSON can no longer crash `wqb digest`.
+    batch_counts: list[tuple[str, int | None]] = []
     for bf in batch_files:
         try:
             payload = json.loads(bf.read_text(encoding="utf-8-sig"))
         except (OSError, ValueError):
+            batch_counts.append((bf.stem, None))
             continue
-        for rec in payload.get("results", []):
-            rows.append(rec)
+        records = payload.get("results", []) if isinstance(payload, dict) else []
+        batch_counts.append((bf.stem, len(records)))
+        rows.extend(records)
 
     index_path = camp / "alpha-index.tsv"
     lines = ["\t".join(INDEX_COLUMNS)]
@@ -70,9 +75,10 @@ def refresh_index(campaign_dir: str | Path) -> dict[str, Any]:
     atomic_write_text(index_path, "\n".join(lines) + "\n")
 
     # batch_log.md: <=3 lines per batch.
-    log_lines = []
-    for bf in batch_files:
-        log_lines.append(f"- {bf.stem}: {len(json.loads(bf.read_text(encoding='utf-8-sig')).get('results', []))} alphas")
+    log_lines = [
+        f"- {stem}: {count} alphas" if count is not None else f"- {stem}: unreadable"
+        for stem, count in batch_counts
+    ]
     atomic_write_text(camp / "batch_log.md", "\n".join(log_lines[:3 * len(batch_files)]) + ("\n" if log_lines else ""))
 
     return {

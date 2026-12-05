@@ -49,6 +49,14 @@ class WQBPollTimeoutError(WQBHttpError):
     """Long-poll exceeded its total wait budget."""
 
 
+class WQBPollAborted(WQBPollTimeoutError):
+    """A batch aborted, so this poll stopped early on purpose.
+
+    Subclasses WQBPollTimeoutError so existing `except WQBPollTimeoutError`
+    cleanup paths (cancel sweep, slot release) keep working unchanged.
+    """
+
+
 @dataclass
 class RetryPolicy:
     max_attempts: int = 8
@@ -93,9 +101,18 @@ class BrainHttp:
         self.policy = policy
         self.cfg = cfg
         self._sleep = sleep_fn or time.sleep
+        # True when sleep is injected, so the poll loop uses it verbatim instead of
+        # the interruptible Event wait (keeps the test/fake seam working).
+        self._custom_sleep = sleep_fn is not None
         self._recorder = recorder
         self._session: Any = None  # lazily created on first request
         self._auth_lock = __import__("threading").Lock()
+        # Cooperative poll cancellation. A batch that aborts on one child's timeout
+        # must not leave sibling pollers sleeping out their full 30-minute budget:
+        # concurrent.futures joins every worker at interpreter shutdown, so the
+        # process used to hang AFTER printing the traceback (measured: main thread
+        # parked in _python_exit -> Thread.join, one child still in BrainHttp.poll).
+        self._poll_abort = __import__("threading").Event()
         self._auth_generation: int = 0  # bumped on each reauth for 401 storm dedup
         http_cfg = cfg.get("http", {})
         self._quota_markers = list(http_cfg.get(
@@ -259,6 +276,8 @@ class BrainHttp:
         elapsed = 0.0
         attempt = 0
         while True:
+            if self._poll_abort.is_set():
+                raise WQBPollAborted("Poll cancelled: " + str(url))
             resp = self.request("GET", url)
             if done(resp):
                 return resp
@@ -269,7 +288,15 @@ class BrainHttp:
                 raise WQBPollTimeoutError(
                     "Poll timed out after " + str(max_wait_s) + "s: " + str(url)
                 )
-            self._sleep(wait)
+            # Interruptible wait: a real poll sleeps on the abort Event so a sibling
+            # failure frees this thread immediately instead of parking it for the
+            # full budget. An injected sleep_fn keeps its role (tests / fakes).
+            if getattr(self, "_custom_sleep", False):
+                self._sleep(wait)
+                if self._poll_abort.is_set():
+                    raise WQBPollAborted("Poll cancelled: " + str(url))
+            elif self._poll_abort.wait(timeout=wait):
+                raise WQBPollAborted("Poll cancelled: " + str(url))
             attempt += 1
 
 

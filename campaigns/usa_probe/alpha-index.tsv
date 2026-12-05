@@ -1,0 +1,6 @@
+alpha_id	expression	region	universe	delay	sharpe	fitness	turnover	margin_bps	rank_score	gate_status	prod_corr	end_gate	failure_reason
+xAVA0Xwb	ts_av_diff(ts_min_max_diff(ts_backfill(img30d_return_bisection, 252), 252), 252)	USA	TOP3000	1	0.44	0.07	0.3523	0.56	0.0308				
+O0R0EKwd	rank(ts_rank(ts_backfill(anl15_bps_gr_12_m_1m_chg, 66), 252))	USA	TOP3000	1	-0.06	-0.01	0.1589	-0.31	0.0006				
+gJXJE7wO	rank(ts_quantile(ts_av_diff(divide(ts_backfill(accounts_payable_notes, 60), ts_backfill(accounts_payable_noncurrent, 60)), 168), 56, driver='gaussian'))	USA	TOP3000	1	0.3	0.08	0.0574	2.74	0.0240				
+MPdPo9q8	ts_av_diff(ts_min_max_diff(ts_backfill(announcement_effect_2, 252), 252), 252)	USA	TOP3000	1	-0.42	-0.12	0.0366	-5.65	0.0504				
+kqvq2ebK	add(ts_zscore(ts_backfill(anl15_bps_gr_12_m_1m_chg, 252), 252), ts_zscore(ts_backfill(anl15_bps_gr_12_m_3m_chg, 66), 66))	USA	TOP3000	1	0.15	0.03	0.1367	1.05	0.0045				

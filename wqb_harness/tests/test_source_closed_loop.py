@@ -274,7 +274,14 @@ def test_exhaustion_evidence_requires_nonempty_term_sets():
 
 
 def test_gate_cli_accepts_sim_batch_envelope(tmp_path):
-    """`wqb sim` writes a batch envelope; gate screen must consume it directly."""
+    """`wqb sim` writes a batch envelope; gate screen must consume it directly.
+
+    The default draft runs QUICK (settings simulation.default_mode), and a QUICK
+    PPA report cannot prove MATCHES_THEMES/MATCHES_PYRAMID, so the batch verdict
+    is UNKNOWN -> exit 1 (fail-closed). The regression here is that the envelope
+    is CONSUMED without a parse/validate crash and the verdict is surfaced.
+    A FULL-mode draft must still PASS end-to-end.
+    """
     import json
     from wqb_harness.cli import main
 
@@ -289,7 +296,22 @@ def test_gate_cli_accepts_sim_batch_envelope(tmp_path):
                  "--channel", "PPA",
                  "--fingerprint-db", str(tmp_path / "fp.sqlite")]) == 0
     batch = next((camp / "batches").glob("batch_*_results.json"))
+    # QUICK PPA: theme rows unmeasured -> UNKNOWN, which is exit 1 by contract.
     assert main(["gate", "screen", "--input", str(batch),
+                 "--channel", "PPA"]) == 1
+
+    # FULL-mode envelope -> PASS -> exit 0.
+    draft_full = tmp_path / "draft_full.json"
+    draft_full.write_text(
+        json.dumps({"expressions": ["ts_rank(close, 20)", "ts_rank(volume, 20)"],
+                    "settings": {"simulation_mode": "FULL"}}),
+        encoding="utf-8",
+    )
+    assert main(["sim", "--campaign", str(camp), "--draft", str(draft_full),
+                 "--channel", "PPA",
+                 "--fingerprint-db", str(tmp_path / "fp.sqlite")]) == 0
+    batch_full = sorted((camp / "batches").glob("batch_*_results.json"))[-1]
+    assert main(["gate", "screen", "--input", str(batch_full),
                  "--channel", "PPA"]) == 0
 
 

@@ -463,6 +463,12 @@ def register(subparsers: object) -> None:
     scp.add_argument("--note", required=True)
     vcp = ss.add_parser("verify-capsule", help="Fail-closed capsule verification")
     vcp.add_argument("--campaign", required=True)
+    sf = ss.add_parser("sync-fields", help="Bulk-sync datafields_cache (0 sim quota; stale targets only)")
+    sf.add_argument("--targets", required=True,
+                    help="Comma-separated REGION/DELAY/UNIVERSE (e.g. USA/1/TOP3000,ASI/1/MINVOL1M)")
+    sf.add_argument("--stale-days", type=int, default=None,
+                    help="Override datafields_cache.stale_days (default from settings.yaml)")
+    sf.add_argument("--dry-run", action="store_true", help="Plan only: touch nothing")
 
 
 def dispatch(args: object) -> int:
@@ -502,7 +508,14 @@ def dispatch(args: object) -> int:
     if cmd == "pack-skeptic":
         from wqb_harness.skeptic_gate import pack_skeptic
 
-        bundle = _read_json(Path(args.input))
+        # BUGFIX: _read_json sat OUTSIDE the try, so a wrong-shaped input (e.g. the
+        # array that `wqb gate` exports, or a dict-shaped SimResult bundle) dumped a
+        # raw ValueError traceback instead of the documented FAILED line.
+        try:
+            bundle = _read_json(Path(args.input))
+        except (OSError, ValueError) as exc:
+            print(f"state pack-skeptic FAILED: {exc}", file=sys.stderr)
+            return 1
         try:
             pack = pack_skeptic(
                 args.alpha_id,
@@ -569,5 +582,38 @@ def dispatch(args: object) -> int:
         result = verify_capsule(args.campaign)
         print(f"verify-capsule ok={result['ok']} reason={result.get('reason', '')}")
         return 0 if result["ok"] else 1
+    if cmd == "sync-fields":
+        from wqb_harness.core.auth import create_session_cached
+        from wqb_harness.core.config import load_settings
+        from wqb_harness.core.storage import StorageManager
+        from wqb_harness.core.wqb_adapter import WQBAdapter
+        from wqb_harness.pipelines.field_syncer import sync_all_targets
+
+        cfg = load_settings()
+        targets = [t for t in str(args.targets).split(",") if t.strip()]
+        stale_days = getattr(args, "stale_days", None)
+        dry_run = bool(getattr(args, "dry_run", False))
+        if dry_run:
+            # 0 network / 0 quota: no adapter or session is even constructed.
+            result = sync_all_targets(
+                adapter=object(), storage=None, targets=targets,
+                skip_fresh=True, stale_days=stale_days or 14, dry_run=True, cfg=cfg,
+            )
+        else:
+            session = create_session_cached(cfg)
+            adapter = WQBAdapter(config=cfg, session=session)
+            storage = StorageManager(config=cfg)
+            result = sync_all_targets(
+                adapter, storage, targets=targets,
+                skip_fresh=True, stale_days=stale_days or 14, dry_run=False, cfg=cfg,
+            )
+        print(
+            f"sync-fields targets={len(result['targets'])} "
+            f"synced={result['total_datasets_synced']} "
+            f"skipped_fresh={result['total_skipped_fresh']} "
+            f"fields={result['total_fields_upserted']} "
+            f"errors={len(result['errors'])}"
+        )
+        return 1 if result["errors"] else 0
     print(f"state: unknown or missing subcommand {cmd!r}", file=sys.stderr)
     return 2

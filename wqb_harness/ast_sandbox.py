@@ -354,8 +354,13 @@ def precheck_batch(
         for idx, expr in enumerate(expressions):
             errors: list[str] = []
             warnings: list[str] = []
+            # BUGFIX: `universe` was never forwarded, so the field-catalogue guard
+            # queried universe="" and always found an empty scope -> silently skipped.
+            # That is how a GLB batch using a EUR-only field (anl69_ltg_dif_*) passed
+            # precheck and then burned a simulation slot on a guaranteed ERROR.
             gate = check_expression(
                 expr, cfg=cfg, region=settings.region, delay=settings.delay,
+                universe=settings.universe,
                 enforce_lesson61=_channel_enforcement(
                     channel, allow_ppa_dual=allow_ppa_dual, delay=settings.delay
                 ),

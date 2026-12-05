@@ -425,6 +425,17 @@ def parse_prod_corr_payload(payload: Any) -> float:
     raise TypeError(f"Unsupported production correlation payload type: {type(payload).__name__}")
 
 
+def _as_float_or_none(value: Any) -> float | None:
+    """Coerce a platform numeric to float, or None when absent/non-numeric."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        out = float(value)
+    except (TypeError, ValueError):
+        return None
+    return out if out == out else None  # drop NaN
+
+
 def _parse_alpha_detail_to_sim_result(
     detail: dict[str, Any],
     fallback_expression: str,
@@ -455,6 +466,14 @@ def _parse_alpha_detail_to_sim_result(
         long_count=int(is_block["longCount"]) if is_block.get("longCount") is not None else None,
         short_count=int(is_block["shortCount"]) if is_block.get("shortCount") is not None else None,
         checks=list(is_block.get("checks") or []),
+        # BUGFIX: the platform reports resolved correlations directly on the alpha
+        # detail (is.selfCorrelation / is.prodCorrelation) for SUBMITTED alphas.
+        # Nothing in the codebase read them, so `gate evidence` and the confirmation
+        # card always saw a missing SC and reported UNKNOWN even though the value was
+        # already in the payload. Populated only when the platform computed them;
+        # unsubmitted alphas legitimately return None.
+        self_corr=_as_float_or_none(is_block.get("selfCorrelation")),
+        prod_corr=_as_float_or_none(is_block.get("prodCorrelation")),
         pnl_series=pnl_series,
         yearly_stats=yearly_stats,
         raw_error=raw_error,
@@ -772,6 +791,25 @@ class WQBAdapter:
                 fetch_pnl=fetch_pnl, fetch_yearly_stats=fetch_yearly_stats,
             )
 
+    def _salvage_children(self, location: str) -> list[str]:
+        """One best-effort read of a timed-out parent; [] when nothing is ready.
+
+        Never raises: a parent that is still running, gone (404/400), or answers a
+        malformed body all mean "nothing to salvage" and the caller keeps its
+        original cancel-and-raise behaviour.
+        """
+        if not location:
+            return []
+        try:
+            resp = self.http.request("GET", location)
+            payload = resp.json() or {}
+        except Exception as exc:  # noqa: BLE001 - salvage must never mask the timeout
+            logger.debug("[WQBAdapter] salvage read failed for %s: %s", location, exc)
+            return []
+        if not isinstance(payload, dict):
+            return []
+        return [str(c) for c in (payload.get("children") or [])]
+
     def _sync_pool_limit(self) -> None:
         """Push the controller's current concurrency into the in-process pool.
 
@@ -992,15 +1030,28 @@ class WQBAdapter:
         try:
             children = api_multisimulation_progress(self.http, location, max_wait_s=max_wait)
         except WQBPollTimeoutError as exc:
-            if cancel_on_timeout and location:
-                api_cancel_simulation(self.http, location)
-            if self.storage is not None:
-                self.storage.update_inflight_batch(
-                    batch_hash,
-                    status="CANCELLED_TIMEOUT",
-                    error_message=str(exc),
+            # BUGFIX: the parent may have completed ONE POLL after the budget expired.
+            # Measured on EUR: the task sat at progress 0.35 for ~30 min, then reported
+            # COMPLETE with its children and real alphas - while this handler had already
+            # DELETEed the parent, destroying work that had actually landed. Always spend
+            # one cheap read before cancelling; a cancel is irreversible.
+            salvaged = self._salvage_children(location)
+            if salvaged:
+                logger.warning(
+                    "[WQBAdapter] poll budget expired but %d children were already "
+                    "ready; using them instead of cancelling", len(salvaged),
                 )
-            raise
+                children = salvaged
+            else:
+                if cancel_on_timeout and location:
+                    api_cancel_simulation(self.http, location)
+                if self.storage is not None:
+                    self.storage.update_inflight_batch(
+                        batch_hash,
+                        status="CANCELLED_TIMEOUT",
+                        error_message=str(exc),
+                    )
+                raise
 
         if len(children) != len(expressions):
             if self.storage is not None:
@@ -1059,6 +1110,10 @@ class WQBAdapter:
         ordered_results: list[SimResult | None] = [None] * len(expressions)
         pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="wqb-child-fetch")
         aborted = False
+        # Clear any abort flag a previous batch left on a shared http client.
+        abort_event = getattr(self.http, "_poll_abort", None)
+        if abort_event is not None:
+            abort_event.clear()
         try:
             future_to_idx = {
                 pool.submit(_fetch_one, expr, child_url): idx
@@ -1070,6 +1125,12 @@ class WQBAdapter:
                 ordered_results[future_to_idx[fut]] = fut.result()
         except WQBPollTimeoutError as exc:
             aborted = True
+            # Release the sibling pollers BEFORE the cancel sweep so the pool can
+            # actually finish. Without this, `raise` unwinds while running workers
+            # are still polling, and concurrent.futures joins them at interpreter
+            # shutdown - the process hangs after the traceback with no way out.
+            if abort_event is not None:
+                abort_event.set()
             # Fire DELETEs WITHOUT waiting for slow siblings: the old `with` block
             # ran shutdown(wait=True) first, delaying BUG-08 slot release by up to
             # poll_max_wait_seconds. cancel_futures only stops PENDING work; RUNNING
@@ -1106,6 +1167,8 @@ class WQBAdapter:
             raise
         except Exception:
             aborted = True
+            if abort_event is not None:
+                abort_event.set()
             pool.shutdown(wait=False, cancel_futures=True)
             raise
         finally:

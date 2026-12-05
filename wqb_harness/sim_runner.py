@@ -14,6 +14,7 @@ from wqb_harness.core.batch_policy import batch_bounds, chunk_expressions
 from wqb_harness.core.config import load_settings
 from wqb_harness.core.models import SimSettings, SimResult
 from wqb_harness.core.task_exchange import atomic_write_text
+from wqb_harness.ledger_digest import refresh_index
 
 
 def _draft_expressions(draft: dict[str, Any]) -> list[str]:
@@ -29,6 +30,17 @@ def _draft_expressions(draft: dict[str, Any]) -> list[str]:
 def _settings_from_draft(draft: dict[str, Any], cfg: dict[str, Any]) -> SimSettings:
     sim = dict(cfg.get("simulation") or {})
     sim.update(draft.get("settings") or {})
+    # BUGFIX: `simulation_mode` used to be dropped here. A draft that asked for
+    # QUICK was silently simulated as FULL, burning ~10x the quota for the same
+    # candidate set. Only SimSettings' explicit kwargs survive, so read it from the
+    # merged mapping (cfg `simulation.default_mode` is the documented default) and
+    # pass it through. MD5 fingerprints intentionally exclude it (schema.py), so
+    # dedup behaviour is unchanged.
+    mode = str(
+        sim.get("simulation_mode")
+        or sim.get("default_mode")
+        or "QUICK"
+    ).strip().upper()
     return SimSettings(
         region=str(sim.get("region", "USA")),
         universe=str(sim.get("universe", "TOP3000")),
@@ -37,28 +49,9 @@ def _settings_from_draft(draft: dict[str, Any], cfg: dict[str, Any]) -> SimSetti
         decay=int(sim.get("decay", 0)),
         truncation=float(sim.get("truncation", 0.08)),
         max_trade=str(sim.get("max_trade", "OFF")),
+        simulation_mode=mode,
+        visualization=bool(sim.get("visualization", mode != "QUICK")),
     )
-
-
-def results_to_records(results: list[SimResult]) -> list[dict[str, Any]]:
-    """Strip heavy PnL series into compact index records (facts stay on disk)."""
-    out = []
-    for r in results:
-        out.append({
-            "alpha_id": r.alpha_id,
-            "expression": r.expression,
-            "region": r.settings.region,
-            "universe": r.settings.universe,
-            "delay": r.settings.delay,
-            "sharpe": r.sharpe,
-            "fitness": r.fitness,
-            "turnover": r.turnover,
-            "margin_bps": r.margin_bps,
-            "checks": r.checks,
-            "gate_status": "UNKNOWN",
-            "failure_reason": "DRY_RUN_NO_LIVE_METRICS",
-        })
-    return out
 
 
 def run_sim(
@@ -74,6 +67,8 @@ def run_sim(
     live: bool = False,
     db: str | Path | None = None,
     mode: str = "probe",  # FIX(ced11a4-audit): forward precheck mode
+    slot_token_dir: Path | None = None,  # live-only: override the shared slot dir
+    sim_mode: str | None = None,  # explicit QUICK|FULL override for this batch
 ) -> dict[str, Any]:
     """Run one campaign batch end-to-end and return a compact summary.
 
@@ -82,7 +77,12 @@ def run_sim(
     """
     cfg = cfg if cfg is not None else load_settings()
     camp = Path(campaign_dir)
-    if live and history_storage is None and db is not None:
+    if live and history_storage is None:
+        # BUGFIX: storage used to be created ONLY when --db was passed, so a default
+        # live run had no inflight-batches row and no MD5 history. A EUR batch that
+        # timed out at progress 0.35 could therefore never be resumed: the parent was
+        # cancelled and its completed children were lost. StorageManager already
+        # defaults to the standard state DB, so always wire it in live mode.
         from wqb_harness.core.storage import StorageManager
 
         history_storage = StorageManager(db_path=db, config=cfg)
@@ -91,6 +91,13 @@ def run_sim(
     draft = json.loads(Path(draft_path).read_text(encoding="utf-8-sig"))
     expressions = _draft_expressions(draft)
     settings = _settings_from_draft(draft, cfg)
+    if sim_mode is not None:
+        # The batch mode decides which checks the platform even reports, so this
+        # must be settled BEFORE the MD5/skeleton scope is computed below.
+        _m = str(sim_mode).strip().upper()
+        settings = settings.model_copy(
+            update={"simulation_mode": _m, "visualization": _m != "QUICK"}
+        )
 
     # Stage 1: deterministic precheck (fail-closed).
     report = precheck_batch(
@@ -134,9 +141,46 @@ def run_sim(
             "ok": False, "stage": "pack",
             "errors": [f"sub-minimum remainder cannot be simulated: {_remainder}"],
         }
+    # Live submissions take a cross-process slot first (GLB multi-sim counts as
+    # 2 slots, everything else 1). DryRun never touches the token dir.
+    _sem = None
+    if live:
+        from wqb_harness.core.sim_slot_semaphore import SimSlotSemaphore
+
+        _eg = cfg.get("expression_gate") or {}
+        _sem = SimSlotSemaphore(
+            max_slots=int(_eg.get("max_global_sim_slots", 8)),
+            stale_after_s=float(_eg.get("sim_slot_stale_after_s", 900.0)),
+            token_dir=slot_token_dir,
+        )
+    _slot_timeout_s = float((cfg.get("expression_gate") or {}).get("sim_slot_timeout_s", 120.0))
+    _slots_needed = 2 if settings.region.upper() == "GLB" else 1
+
+    def _submit_chunk(chunk: list[str]) -> None:
+        """Submit one chunk under ``_slots_needed`` semaphore slot(s)."""
+        if _sem is None:
+            all_results.extend(adapter.submit_multi_simulation(chunk, settings))
+            return
+        with _sem.slot(timeout_s=_slot_timeout_s) as got_first:
+            if not got_first:
+                raise TimeoutError(f"no global sim slot free within {_slot_timeout_s}s")
+            if _slots_needed <= 1:
+                all_results.extend(adapter.submit_multi_simulation(chunk, settings))
+                return
+            with _sem.slot(timeout_s=_slot_timeout_s) as got_second:
+                if not got_second:
+                    raise TimeoutError(
+                        f"only 1 of {_slots_needed} GLB slots free within {_slot_timeout_s}s"
+                    )
+                all_results.extend(adapter.submit_multi_simulation(chunk, settings))
+
     all_results: list[SimResult] = []
     for chunk in chunks:
-        all_results.extend(adapter.submit_multi_simulation(chunk, settings))
+        try:
+            _submit_chunk(chunk)
+        except TimeoutError as exc:
+            # Fail closed: no slot means no submission, never a silent queue-jump.
+            return {"ok": False, "stage": "slot", "errors": [str(exc)]}
 
     # Stage 3: persist facts on disk (raw JSON), compact summary to caller.
     batch_no = len(list(batches_dir.glob("batch_*_results.json"))) + 1
@@ -149,6 +193,11 @@ def run_sim(
         "results": [r.model_dump(mode="json") for r in all_results],
     }
     atomic_write_text(raw_path, json.dumps(payload, ensure_ascii=False, indent=2))
+
+    # Post-sim: refresh alpha-index.tsv at once, so the caller never has to pick
+    # between `wqb digest` and opening the (large) batch JSON just to read
+    # Sharpe/Fitness. Pure file -> file; no PnL enters the conversation.
+    index = refresh_index(camp)
 
     # Post-sim: persist fingerprints so later stages never re-burn quota.
     # FIX: only a REAL simulation may pollute the global fingerprint store.
@@ -166,9 +215,11 @@ def run_sim(
         "batch": batch_no,
         "simulated": len(all_results),
         "results_file": str(raw_path.relative_to(camp)),
+        "index_file": index["index_file"],
+        "index_rows": index["rows"],
         "channel": channel,
         "mode": type(adapter).__name__,
     }
 
 
-__all__ = ["run_sim", "results_to_records"]
+__all__ = ["run_sim"]

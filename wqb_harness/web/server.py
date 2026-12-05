@@ -71,6 +71,10 @@ class JobRegistry:
         self._lock = threading.Lock()
         self._jobs: dict[str, dict[str, Any]] = {}
         self._procs: dict[str, subprocess.Popen[str]] = {}
+        # Reader threads must be tracked: they hold the child pipe and call
+        # proc.wait(). A thread still alive after the child exits keeps a handle
+        # on the venv python.exe, so a later CreateProcess fails with WinError 5.
+        self._readers: dict[str, threading.Thread] = {}
         self._project_root = project_root or PACKAGE_ROOT.parent
 
     def start_cli_job(self, label: str, argv: list[str]) -> dict[str, Any]:
@@ -126,17 +130,57 @@ class JobRegistry:
                 record["status"] = "DONE" if rc == 0 else "ERROR"
                 record["finished_at"] = end_ts
                 self._procs.pop(job_id, None)
+                self._readers.pop(job_id, None)
 
-        threading.Thread(target=_reader, daemon=True).start()
+        reader = threading.Thread(target=_reader, daemon=True)
+        with self._lock:
+            self._readers[job_id] = reader
+        reader.start()
         return dict(record)
 
     def terminate_all(self) -> None:
-        """Terminate any subprocesses still running (called on server shutdown)."""
+        """Terminate + reap any subprocesses still running (called on server shutdown).
+
+        BUGFIX (Windows): the reader thread holds `proc.stdout` and calls `proc.wait()`.
+        Leaving a finished process un-reaped leaks its pipe/handle; a later
+        `subprocess.run` in the same interpreter then fails with
+        `PermissionError: [WinError 5]`. Measured as a full-suite-only failure of
+        test_doc_cli_contract::test_cli_streams_through_a_pipe. Terminate, WAIT for
+        reaping, and close the pipe so the handle is released deterministically.
+        """
         with self._lock:
             procs = list(self._procs.values())
+            readers = list(self._readers.values())
         for proc in procs:
-            if proc.poll() is None:
-                proc.terminate()
+            try:
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=5)
+                    except Exception:
+                        proc.kill()
+                        proc.wait(timeout=5)
+                else:
+                    proc.wait(timeout=5)  # reap an already-finished child
+            except Exception:
+                pass
+            finally:
+                try:
+                    if proc.stdout is not None:
+                        proc.stdout.close()
+                except Exception:
+                    pass
+        # Join the reader threads AFTER the children are reaped: a live reader still
+        # sits in `for line in proc.stdout`, holding the pipe. Joining before the
+        # kill would deadlock, so this ordering matters.
+        for th in readers:
+            try:
+                th.join(timeout=5)
+            except Exception:
+                pass
+        with self._lock:
+            self._procs.clear()
+            self._readers.clear()
 
     def list_jobs(self, limit: int = 15) -> list[dict[str, Any]]:
         with self._lock:

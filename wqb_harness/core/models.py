@@ -84,6 +84,10 @@ class SimResult(BaseModel):
     margin_bps: float | None = None
     long_count: int | None = None
     short_count: int | None = None
+    # Platform-computed correlations, read straight off `/alphas/{id}` -> is.* .
+    # Only submitted alphas carry them; unsubmitted ones legitimately stay None.
+    self_corr: float | None = None
+    prod_corr: float | None = None
     checks: list[dict[str, Any]] = Field(default_factory=list)
     pnl_series: dict[str, float] | None = None
     yearly_stats: list[dict[str, Any]] | None = None
