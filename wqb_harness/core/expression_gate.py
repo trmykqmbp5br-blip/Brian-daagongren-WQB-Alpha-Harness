@@ -325,6 +325,276 @@ def _check_constant_weight_and_offset(expr: str) -> list[str]:
     return errors
 
 
+# ----------------------------------------------------------------------
+# R: anti-blend / cross-frequency static gates (shared by precheck + sim).
+# Deterministic AST checks; never consult IS numbers and never guess from
+# partial metadata - an UNKNOWN scope simply contributes no evidence.
+# ----------------------------------------------------------------------
+_ADD_SUB_NAMES = frozenset({"add", "subtract"})
+_Z_FAMILY = frozenset({"zscore", "ts_zscore", "group_zscore", "normalize"})
+_R_FAMILY = frozenset({"rank", "ts_rank", "group_rank", "quantile"})
+_SLOW_FIELD_PREFIXES = ("fnd",)
+_DAILY_FIELD_NAMES = frozenset({
+    "returns", "close", "open", "high", "low", "volume", "vwap",
+    "adv", "adv5", "adv10", "adv20",
+})
+_DAILY_FIELD_PREFIXES = ("adv", "one_day_total_return", "daily_return")
+_SLOW_DESC_HINTS = ("quarter", "annual", "fiscal", "yearly", "季频", "年频")
+
+
+def _call_name(node):
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+        return str(node.func.id).lower()
+    return ""
+
+
+def _is_addsub(node):
+    return (
+        _call_name(node) in _ADD_SUB_NAMES
+        or (isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Sub)))
+    )
+
+
+def _addsub_operands(node):
+    if isinstance(node, ast.Call):
+        return [a for a in node.args if not isinstance(a, ast.keyword)]
+    if isinstance(node, ast.BinOp):
+        return [node.left, node.right]
+    return []
+
+
+def _contains_addsub(node):
+    return any(_is_addsub(n) for n in ast.walk(node))
+
+
+def _norm_family(node):
+    """Outermost normalisation family of one side of an add/subtract node."""
+    name = _call_name(node)
+    if name in _Z_FAMILY:
+        return "Z"
+    if name in _R_FAMILY:
+        return "R"
+    if _is_addsub(node):
+        fams = {_norm_family(op) for op in _addsub_operands(node)}
+        fams.discard("")
+        if len(fams) == 1:
+            return fams.pop()
+    return ""
+
+
+def _number_literal(node):
+    if isinstance(node, ast.Constant) and not isinstance(node.value, bool):
+        if isinstance(node.value, (int, float)):
+            return float(node.value)
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
+        inner = _number_literal(node.operand)
+        if inner is not None:
+            return -inner if isinstance(node.op, ast.USub) else inner
+    return None
+
+
+def _window_of(node):
+    kws = {str(k.arg).lower(): k.value for k in node.keywords if k.arg}
+    for key in ("d", "lookback", "window", "days"):
+        if key in kws:
+            val = _number_literal(kws[key])
+            if val is not None:
+                return val
+    if len(node.args) >= 3:
+        return _number_literal(node.args[2])
+    return None
+
+
+def _all_call_names(tree):
+    return {n for n in (_call_name(x) for x in ast.walk(tree)) if n}
+
+
+def _field_names_in(node, op_names):
+    return {
+        n.id for n in ast.walk(node)
+        if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)
+        and n.id not in op_names and n.id.lower() not in _BUILTIN_GROUP_FIELDS
+    }
+
+
+def _field_meta(storage, fields):
+    """field_id -> (dataset_id, category, description); empty when no catalogue."""
+    if storage is None or not fields:
+        return {}
+    try:
+        names = sorted(fields)
+        marks = ",".join("?" for _ in names)
+        with storage._connect() as conn:
+            rows = conn.execute(
+                "SELECT field_id, dataset_id, category, description FROM datafields_cache "
+                "WHERE field_id IN (" + marks + ")", names,
+            ).fetchall()
+        return {
+            str(r["field_id"]): (
+                str(r["dataset_id"] or ""), str(r["category"] or ""),
+                str(r["description"] or ""),
+            )
+            for r in rows
+        }
+    except Exception:  # noqa: BLE001 - catalogue is an optional accelerator
+        return {}
+
+
+def _is_slow_field(field, meta):
+    low = field.lower()
+    if low.startswith(_SLOW_FIELD_PREFIXES):
+        return True
+    ds, cat, desc = meta.get(field, ("", "", ""))
+    if cat.lower() == "fundamental" or ds.lower().startswith("fnd"):
+        return True
+    d = desc.lower()
+    return any(hint in d for hint in _SLOW_DESC_HINTS)
+
+
+def _is_daily_field(field, meta):
+    low = field.lower()
+    if low in _DAILY_FIELD_NAMES or low.startswith(_DAILY_FIELD_PREFIXES):
+        return True
+    ds, cat, _desc = meta.get(field, ("", "", ""))
+    return cat.lower() == "pv" or ds.lower().startswith("pv")
+
+
+def _raw_field_operand(node):
+    """Field id when 'node' is a raw field (optionally ts_backfill-wrapped)."""
+    cur = node
+    if _call_name(cur) == "ts_backfill" and cur.args:
+        cur = cur.args[0]
+    if isinstance(cur, ast.Name) and isinstance(cur.ctx, ast.Load):
+        return cur.id
+    return ""
+
+
+def _raw_diff_combo(nodes):
+    """True for (a_up - a_dn) + (b_up - b_dn): one add over raw subtract pairs."""
+    if not nodes or len(nodes) > 3:
+        return False
+    adds = [
+        n for n in nodes
+        if _call_name(n) == "add" or (isinstance(n, ast.BinOp) and isinstance(n.op, ast.Add))
+    ]
+    if not adds:
+        return False
+    # Only the OUTER combination node may hold nested legs; the inner legs
+    # themselves are raw-field subtracts.
+    for node in adds:
+        for operand in _addsub_operands(node):
+            if not _is_addsub(operand):
+                return False
+    if len(adds) == 1 and len(nodes) == 3:
+        subs = [n for n in nodes if not _is_addsub(n) or n not in adds]
+        return len(subs) == 2 and all(_is_addsub(op) for op in _addsub_operands(adds[0]))
+    return len(adds) == 1 and len(nodes) == 1
+
+
+def _check_cross_freq_short_corr(tree, op_names, storage):
+    meta = _field_meta(storage, _field_names_in(tree, op_names))
+    for node in ast.walk(tree):
+        if _call_name(node) not in ("ts_corr", "ts_covariance"):
+            continue
+        window = _window_of(node)
+        if window is None or window >= 126:
+            continue
+        if len(node.args) < 2:
+            continue
+        left = _field_names_in(node.args[0], op_names)
+        right = _field_names_in(node.args[1], op_names)
+        if ((any(_is_slow_field(f, meta) for f in left)
+             and any(_is_daily_field(f, meta) for f in right))
+                or (any(_is_daily_field(f, meta) for f in left)
+                    and any(_is_slow_field(f, meta) for f in right))):
+            return ["CROSS_FREQ_SHORT_CORR: slow fundamental vs daily price/return "
+                    "in short window d<126"]
+    return []
+
+
+def _check_anti_blend(expr, storage):
+    """ADD_BLEND_OVERFLOW / SCALE_MISMATCH_IN_ADD / CROSS_FREQ_SHORT_CORR."""
+    try:
+        from wqb_harness.core.ast_corrector import _parse_fastexpr
+
+        tree, _ = _parse_fastexpr(expr)
+    except Exception:  # noqa: BLE001 - unparsable input is rejected elsewhere
+        return []
+    op_names = _all_call_names(tree)
+    errors = _check_cross_freq_short_corr(tree, op_names, storage)
+
+    nodes = [n for n in ast.walk(tree) if _is_addsub(n)]
+    if not nodes:
+        return errors
+
+    all_fields = set()
+    for node in nodes:
+        all_fields |= _field_names_in(node, op_names)
+    meta = _field_meta(storage, all_fields)
+
+    def _bucket(field):
+        ds, _cat, _desc = meta.get(field, ("", "", ""))
+        if ds:
+            return ds
+        low = field.lower()
+        if low in _DAILY_FIELD_NAMES or low.startswith(_DAILY_FIELD_PREFIXES):
+            return "pv"
+        for stem in ("fnd", "anl", "est", "mdl", "oth", "nws", "snt"):
+            if low.startswith(stem):
+                return stem
+        return low.split("_")[0]
+
+    buckets = {_bucket(f) for f in all_fields}
+    cross_dataset = len(buckets) >= 2
+    same_dataset = bool(all_fields) and len(buckets) == 1
+    exception = same_dataset and _raw_diff_combo(nodes)
+
+    def _scale_safe(node):
+        """Operand is on a COMMON scale: a normalised signal, a raw field, or
+        a nested arithmetic basket of such terms. Only a normalisation WRAPPING
+        an add/subtract (zscore(add(...))) is NOT scale-safe: that stacks a
+        second normalisation over a blend, the exact casserole signature.
+        """
+        name = _call_name(node)
+        if name in (_Z_FAMILY | _R_FAMILY):
+            return not any(_is_addsub(c) for c in node.args)
+        if _is_addsub(node):
+            return all(_scale_safe(op) for op in _addsub_operands(node))
+        return True  # raw field
+
+    uniform = bool(nodes) and all(_scale_safe(op)
+                                  for n in nodes for op in _addsub_operands(n))
+    both_nested = any(
+        sum(1 for op in _addsub_operands(n) if _contains_addsub(op)) >= 2
+        for n in nodes
+    )
+    if both_nested and not uniform and not exception:
+        errors.append(
+            "ADD_BLEND_OVERFLOW: both sides of an add/subtract are nested "
+            "arithmetic branches (multi-leg blend)"
+        )
+    limit = 3 if exception else 2
+    if len(nodes) > limit and not uniform:
+        errors.append(
+            "ADD_BLEND_OVERFLOW: add/subtract count " + str(len(nodes)) + " > " + str(limit)
+        )
+    categories = {cat for _ds, cat, _desc in meta.values() if cat}
+    if len(categories) >= 3:
+        errors.append(
+            "ADD_BLEND_OVERFLOW: expression spans " + str(len(categories))
+            + " data categories (max 2)"
+        )
+
+    for node in nodes:
+        families = [_norm_family(op) for op in _addsub_operands(node)]
+        if "Z" in families and "R" in families:
+            errors.append(
+                "SCALE_MISMATCH_IN_ADD: cannot combine zscore-family with rank-family"
+            )
+            break
+    return errors
+
+
 def _normalize_lesson61_mode(value: "str | bool") -> str:
     """Map the public switch onto hard / warn / off (bool kept for back-compat)."""
     if isinstance(value, bool):
@@ -383,6 +653,9 @@ def check_expression(
 
     # P1-1: constant signal weights and micro NaN offsets (AST-level, deterministic).
     errors.extend(_check_constant_weight_and_offset(expr))
+
+    # R: anti-blend / cross-frequency gates -- shared by precheck and sim.
+    errors.extend(_check_anti_blend(expr, storage))
 
     repaired_for_fields = expr
     if gc.validate_ast:

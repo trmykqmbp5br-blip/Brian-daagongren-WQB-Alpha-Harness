@@ -23,6 +23,7 @@
 
 1. **开工**：`wqb brief --campaign <dir>` + `wqb state verify-current --campaign <dir>`（SHA256 不符即停）；
    只读 `alpha-index.tsv` 与 `batch_log.md` 接续。
+   **算子主题覆盖（≥2 主题）按整批 8 条合计计算；单条表达式只围绕 1 个清晰经济机制构造，严禁往单式内硬塞 `ts_corr` 或无关字段凑主题。**
 2. **四池**（`settings.yaml` 为准）：探索 `400` / 验证预留 `80`（仅 `--upgrade-full` 与 `--mode robust`）/
    单母本诊断 `8` / 单母本精修 `16`（严格 2 轮）。
 3. **五档机械流转**（读 `next_action`，禁临场改门槛）：`DROP_HARD`/`DROP_WEAK` 淘汰（单字段仅试 1–2

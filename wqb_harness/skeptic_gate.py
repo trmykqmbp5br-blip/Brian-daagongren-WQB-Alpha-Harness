@@ -455,6 +455,58 @@ def _grouping_axes_in_formula(expr: str) -> list[str]:
     return sorted(found)
 
 
+MULTI_LEG_ABLATION_HINT = (
+    "multi-leg/cross-dataset expression: verify each leg has an independent "
+    "economic role; reject if any leg is a filler or redundant "
+    "(require single-leg ablation)"
+)
+
+
+def _multi_leg_structure(expr: str) -> dict[str, Any]:
+    """Deterministic multi-leg / cross-dataset facts for the ablation hint.
+
+    Counts INDEPENDENT (non-nested) add/subtract branches and distinct field
+    categories. A same-dataset raw-difference pair is one leg, not two.
+    """
+    import ast as _ast
+
+    from wqb_harness.core.ast_corrector import extract_identifiers
+
+    out: dict[str, Any] = {"independent_legs": 0, "dataset_count": 0}
+    try:
+        from wqb_harness.core.ast_corrector import _parse_fastexpr as _parse
+
+        parsed = _parse(str(expr or ""))
+        tree = parsed[0] if isinstance(parsed, tuple) else parsed
+
+        def _is_addsub(node):
+            if isinstance(node, _ast.Call) and isinstance(node.func, _ast.Name):
+                return str(node.func.id).lower() in {"add", "subtract"}
+            return isinstance(node, _ast.BinOp) and isinstance(node.op, (_ast.Add, _ast.Sub))
+
+        def _operands(node):
+            if isinstance(node, _ast.Call):
+                return list(node.args)
+            if isinstance(node, _ast.BinOp):
+                return [node.left, node.right]
+            return []
+
+        addsubs = [n for n in _ast.walk(tree) if _is_addsub(n)]
+        nested = {id(c) for n in addsubs for c in _operands(n) if _is_addsub(c)}
+        tops = [n for n in addsubs if id(n) not in nested]
+        out["independent_legs"] = len(tops)
+
+        _ops, fields = extract_identifiers(str(expr or ""))
+        # Field-id prefix is a reliable dataset proxy (fnd6_, anl69_, pv87_...).
+        # Do NOT filter by a hardcoded prefix list: most dataset ids have no
+        # relation to the field stem (mean_, tm_, img_, ...). Any two distinct
+        # field stems are a cross-dataset signal for hint purposes.
+        out["dataset_count"] = len({str(f).split("_")[0] for f in fields})
+    except Exception:  # noqa: BLE001 - advisory context only
+        pass
+    return out
+
+
 def _ablation_hint(expr: str) -> dict[str, Any]:
     """R3: deterministic lossless-compression + redundancy hint for the reviewer.
 
@@ -499,6 +551,10 @@ def _ablation_hint(expr: str) -> dict[str, Any]:
     out["warning"] = (
         "stacked neutralization axes detected: " + ", ".join(axes)
     ) if len(axes) > 1 else None
+    structure = _multi_leg_structure(text)
+    out.update(structure)
+    if structure["independent_legs"] >= 2 or structure["dataset_count"] >= 2:
+        out["ablation_hint"] = MULTI_LEG_ABLATION_HINT
     return out
 
 

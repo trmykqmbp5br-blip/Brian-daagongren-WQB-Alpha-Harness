@@ -37,6 +37,8 @@
 | `E_correlation_structure` | `ts_corr`、`ts_covariance`、`ts_co_skewness`、`ts_co_kurtosis`、`ts_partial_corr`、`ts_triple_corr` |
 | `F_turnover_scale` | `scale`、`scale_down`、`ts_scale`、`ts_delta_limit`、`ts_target_tvr_decay`、`ts_target_tvr_delta_limit`、`ts_target_tvr_hump`、`one_side`、`rank_by_side`、`inst_tvr`、`inst_pnl` |
 
+**算子主题覆盖（≥2 主题）按整批 8 条合计计算；单条表达式只围绕 1 个清晰经济机制构造，严禁往单式内硬塞 `ts_corr` 或无关字段凑主题。禁止 `zscore`/`rank` 混加，禁止慢频财报与日频量价短窗（d<126）`ts_corr`。**
+
 **最省事的写法**：一条表达式用 `trade_when`（A），另一条用 `ts_backfill` + `winsorize`（B+C），
 第三条用 `group_neutralize`（D）——三族到手，其余 5 条随便发挥。
 
