@@ -130,6 +130,63 @@ def atomic_write_text(target_path: Path, content: str) -> None:
                 pass
 
 
+def write_signed_audit(path: Path, payload: dict[str, Any]) -> Path:
+    """T2.3: write canonical JSON audit with a local HMAC signature.
+
+    Reuses the same .state/precheck_secret as precheck_token (readonly secret).
+    The caller passes the full payload; _hmac is appended last. No network, no
+    new dependency; tampering with any byte of the canonical body invalidates it.
+    """
+    import hashlib
+    import hmac as _hmac_mod
+
+    from wqb_harness.core.precheck_token import _secret
+
+    body = dict(payload)
+    body.pop("_hmac", None)
+    canonical = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    sig = _hmac_mod.new(_secret(), canonical.encode("utf-8"), hashlib.sha256).hexdigest()
+    signed = dict(body)
+    signed["_hmac"] = sig
+    atomic_write_text(path, json.dumps(signed, ensure_ascii=False, indent=2))
+    return path
+
+
+def verify_signed_audit(path: Path) -> tuple[bool, dict[str, Any] | None, str]:
+    """Verify an audit written by write_signed_audit.
+
+    Returns (ok, payload_without_hmac, reason). Any parse error, missing signature
+    or mismatch => (False, None, "audit_hmac_mismatch").
+    """
+    import hashlib
+    import hmac as _hmac_mod
+
+    from wqb_harness.core.precheck_token import _secret
+
+    if not path.is_file():
+        return False, None, "audit_hmac_mismatch"
+    try:
+        signed = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return False, None, "audit_hmac_mismatch"
+    if not isinstance(signed, dict):
+        return False, None, "audit_hmac_mismatch"
+    sig = signed.pop("_hmac", None)
+    if not isinstance(sig, str):
+        return False, None, "audit_hmac_mismatch"
+    canonical = json.dumps(signed, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    expect = _hmac_mod.new(_secret(), canonical.encode("utf-8"), hashlib.sha256).hexdigest()
+    if not hmac_compare(sig, expect):
+        return False, None, "audit_hmac_mismatch"
+    return True, signed, "ok"
+
+
+def hmac_compare(a: str, b: str) -> bool:
+    """Constant-time compare, safe for HMAC digests."""
+    import hmac as _hmac_mod
+    return _hmac_mod.compare_digest(str(a), str(b))
+
+
 class TaskExchange:
     """File-based task mailbox coordinating zero-Key handoffs with any host coding agent."""
 

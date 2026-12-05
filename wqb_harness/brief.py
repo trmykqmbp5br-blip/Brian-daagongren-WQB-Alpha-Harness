@@ -85,6 +85,24 @@ def _campaign_block(campaign_dir: str | Path | None) -> dict[str, Any]:
     }
 
 
+def _memory_block(campaign_dir: str | Path | None) -> dict[str, Any]:
+    """T2.1: disk-derived Shinka reuse-decay view (no stale counters)."""
+    from wqb_harness.core.expr_shape import compute_memory_landscape
+
+    camp = Path(campaign_dir) if campaign_dir else _latest_campaign()
+    idx = (camp / "alpha-index.tsv") if camp else None
+    rows: list[dict[str, str]] = []
+    if idx and idx.is_file():
+        try:
+            lines = idx.read_text(encoding="utf-8-sig").splitlines()
+            if lines:
+                header = lines[0].split("\t")
+                rows = [dict(zip(header, line.split("\t"))) for line in lines[1:]]
+        except OSError:
+            rows = []
+    return compute_memory_landscape(rows)
+
+
 def _slot_block(region: str) -> dict[str, Any]:
     """Today remaining submit slots + ATOM recovery flag."""
     from wqb_harness.core.config import load_settings
@@ -118,6 +136,7 @@ def build_brief(*, campaign_dir=None, region: str = "USA") -> dict[str, Any]:
         "slots": _slot_block(region),
         "kb": kb_line,
         "knowledge_files": kb_files,
+        "memory": _memory_block(campaign_dir),
         "next": "按 wqb-research / wqb-generator 直接推进，无需阅读 .py 源码",
     }
 
@@ -142,6 +161,19 @@ def render_brief(brief: dict[str, Any], *, region: str = "USA") -> list[str]:
     files = brief.get("knowledge_files") or []
     if files:
         lines.append("knowledge=" + ", ".join(Path(f).name for f in files))
+    memory = brief.get("memory") or {}
+    top = memory.get("memory_top") or []
+    if top:
+        rendered = " ".join(
+            f"{d['bucket']}:{d['alpha_id']}(w={d['weight']:.3f})" for d in top[:3]
+        )
+        lines.append("memory_top=" + rendered)
+    gaps = memory.get("empty_buckets") or []
+    if gaps:
+        lines.append("explore_gaps=" + ", ".join(str(g) for g in gaps[:3]))
+    cooldown = memory.get("cooldown_buckets") or []
+    if cooldown:
+        lines.append("cooldown_buckets=" + ", ".join(str(c) for c in cooldown))
     lines.append("next=" + brief["next"])
     return lines
 

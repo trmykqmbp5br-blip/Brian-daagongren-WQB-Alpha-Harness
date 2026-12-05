@@ -7,6 +7,7 @@ from pathlib import Path
 from wqb_harness import confirmation_desk as cd
 from wqb_harness.core.precheck_token import issue_token, verify_token
 from wqb_harness.core.storage import StorageManager
+from wqb_harness.core.task_exchange import write_signed_audit
 from wqb_harness.migrate import migrate_expression, migrate_settings
 from wqb_harness.pipelines.alpha_submitter import pure_ppa_cap_blocked
 
@@ -39,11 +40,35 @@ def test_bare_nonce_token_accepted(tmp_path, monkeypatch):
 
 
 def test_kb_append_skeletons_not_4kb_limited(tmp_path, monkeypatch):
+    """T2.4: promotion needs a signed, submit-enabled health card (no 4KB cap)."""
     from wqb_harness import state_gov as sg
+    from wqb_harness.confirmation_desk import build_health_card  # noqa: F401
+
     dest = tmp_path / "verified_skeletons.md"
     dest.write_text("x" * 5000, encoding="utf-8")
     monkeypatch.setattr(sg, "SKELETONS_FILE", dest)
-    assert sg.kb_append("verified-skeletons", {"fail_count": 0, "pc": 0.4, "note": "S7"}) == 0
+    camp = tmp_path / "camp"
+    audits = camp / "audits"
+    audits.mkdir(parents=True)
+    base = {"alpha_id": "A1", "verdict": "PASS", "max_corr": 0.31,
+            "prod_corr": 0.30, "missing_count": 0}
+    for name in ("screen_A1.json", "end-gate_A1.json", "selfcorr_A1.json",
+                 "prodcorr_A1.json", "robust_A1.json"):
+        write_signed_audit(audits / name, dict(base))
+    (camp / "alpha-index.tsv").write_text(
+        "alpha_id\tgate_status\tprod_corr\tlocal_sc\tend_gate\n"
+        "A1\tPASS\t0.30\t0.31\tPASS\n", encoding="utf-8",
+    )
+    (audits / "skeptic_pack_A1.json").write_text(
+        json.dumps({"alpha_id": "A1", "pack_sha256": "xyz"}), encoding="utf-8")
+    (audits / "skeptic_verdict_A1.json").write_text(
+        json.dumps({"alpha_id": "A1", "pack_sha256": "xyz", "verdict": "PASS",
+                    "signed_by": "VALIDATE_VERDICT"}), encoding="utf-8")
+    assert build_health_card("A1", camp)["submit_enabled"] is True
+    rec = {"alpha_id": "A1", "campaign_dir": str(camp),
+           "expression": "rank(close)", "note": "S7"}
+    assert sg.kb_append("verified-skeletons", rec) == 0
+    assert dest.stat().st_size > 5000
 
 
 def test_robustness_cross_sectional_not_rejected(tmp_path):
@@ -77,10 +102,10 @@ def test_confirmation_reads_gate_sidecars(tmp_path):
     audits.mkdir(parents=True)
     (camp / "alpha-index.tsv").write_text(
         "alpha_id\tgate_status\tprod_corr\tend_gate\nA1\tUNKNOWN\t\t\n", encoding="utf-8")
-    (audits / "prodcorr_A1.json").write_text(json.dumps({"prod_corr": 0.3}), encoding="utf-8")
-    (audits / "end-gate_A1.json").write_text(json.dumps({"verdict": "PASS"}), encoding="utf-8")
-    (audits / "screen_A1.json").write_text(json.dumps({"verdict": "PASS"}), encoding="utf-8")
-    (audits / "selfcorr_A1.json").write_text(json.dumps({"max_corr": 0.2}), encoding="utf-8")
+    write_signed_audit(audits / "prodcorr_A1.json", {"alpha_id": "A1", "prod_corr": 0.3})
+    write_signed_audit(audits / "end-gate_A1.json", {"alpha_id": "A1", "verdict": "PASS"})
+    write_signed_audit(audits / "screen_A1.json", {"alpha_id": "A1", "verdict": "PASS"})
+    write_signed_audit(audits / "selfcorr_A1.json", {"alpha_id": "A1", "max_corr": 0.2})
     card = cd.build_health_card("A1", camp)
     assert card["dimensions"]["base_gate"]["status"] == "PASS"
     assert card["dimensions"]["end_gate"]["status"] == "PASS"

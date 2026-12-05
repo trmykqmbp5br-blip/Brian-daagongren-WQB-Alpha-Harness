@@ -191,6 +191,7 @@ def check_expression(
     cfg: dict[str, Any] | None = None,
     gate_cfg: GateConfig | None = None,
     enforce_lesson61: str | bool = "hard",
+    strict_catalogue: bool = False,
 ) -> GateResult:
     """Fail-closed validation of one expression. Pure validation, no submission.
 
@@ -376,17 +377,33 @@ def check_expression(
             unknown = sorted(str(f) for f in used_fields if str(f) not in catalogue)
             if unknown:
                 errors.append("fields not in the synced catalogue: " + ", ".join(unknown))
+        elif not catalogue:
+            # FIX(V3): a missing/partial catalogue is no longer a silent pass.
+            scope = f"{region}/{delay}/{universe or ''}"
+            msg = "field catalogue not synced for " + scope + "; run 'uv run wqb state sync-fields' first"
+            if strict_catalogue:
+                errors.append(msg)
+            else:
+                warnings.append(msg + " [catalogue check SKIPPED]")
 
-        # Preserve the original contract: the field-types / VECTOR / ban check
-        # only runs when a storage was explicitly injected by the caller.
-        if storage is not None:
+        # FIX(V2): the field-types / bare-VECTOR / 90-day ban checks must run on
+        # BOTH main paths (wqb precheck and wqb sim). _sm is always resolved above
+        # (injected storage or a fresh StorageManager); gate on _sm, not on the
+        # caller having injected storage.
+        if _sm is not None:
             try:
                 field_types = _cached_field_types(
                     _sm, region, delay, used_fields, universe=universe, instrument_type=instrument_type
                 )
                 missing = sorted(used_fields - set(field_types.keys()))
                 if missing:
-                    errors.append("fields not in datafields_cache: " + ", ".join(missing))
+                    # A missing field-types cache is an UNKNOWN scope, not a proven
+                    # invalid field: fail-closed only on an explicitly synced
+                    # catalogue or when strict_catalogue was requested.
+                    if strict_catalogue:
+                        errors.append("fields not in datafields_cache: " + ", ".join(missing))
+                    else:
+                        warnings.append("fields not in datafields_cache: " + ", ".join(missing))
                 if gc.forbid_bare_vector:
                     vector_fields = {f for f, ft in field_types.items() if ft.upper() == "VECTOR"}
                     if vector_fields:

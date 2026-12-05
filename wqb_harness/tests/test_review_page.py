@@ -36,7 +36,8 @@ def test_review_flow(tmp_path: Path) -> None:
     db = tmp_path / "wqb_dry_run_state.db"
     st = StorageManager(db_path=db, config=cfg)
     settings = SimSettings(region="USA", universe="TOP3000", delay=1, neutralization="SUBINDUSTRY")
-    from wqb_harness.confirmation_desk import build_health_card
+    from wqb_harness.confirmation_desk import build_health_card  # noqa: F401
+    from wqb_harness.core.task_exchange import write_signed_audit
     from wqb_harness.skeptic_gate import pack_skeptic, save_verdict, validate_verdict
 
     for aid in ["R1", "R2"]:
@@ -53,9 +54,12 @@ def test_review_flow(tmp_path: Path) -> None:
             f"alpha_id\tgate_status\tprod_corr\tlocal_sc\tend_gate\n"
             f"{aid}\tPASS\t0.42\t0.30\tPASS\n", encoding="utf-8",
         )
-        (audits / f"robust_{aid}.json").write_text(
-            json.dumps({"verdict": "PASS", "missing_count": 0}), encoding="utf-8"
-        )
+        base = {"alpha_id": aid, "verdict": "PASS", "max_corr": 0.30,
+                "prod_corr": 0.42, "missing_count": 0}
+        for name in (f"screen_{aid}.json", f"end-gate_{aid}.json",
+                     f"selfcorr_{aid}.json", f"prodcorr_{aid}.json",
+                     f"robust_{aid}.json"):
+            write_signed_audit(audits / name, dict(base))
         pack = pack_skeptic(aid, campaign_dir=camp,
                             checks=[{"name": "LOW_SHARPE", "result": "PASS"}],
                             pnl_verdict={"yearly_stats": [{"year": 2024, "pnl": 1.0}]},

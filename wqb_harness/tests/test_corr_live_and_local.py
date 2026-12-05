@@ -10,6 +10,7 @@ from wqb_harness.core.brain_api import (
     get_alpha_daily_pnl, get_power_pool_corr, get_self_corr,
 )
 from wqb_harness.core.local_corr import compute_local_self_corr_stats
+from wqb_harness.core.task_exchange import write_signed_audit
 
 
 class _Resp:
@@ -54,9 +55,10 @@ def test_confirmation_card_reads_corr_sidecars_and_routes(tmp_path):
         "alpha_id\tgate_status\tprod_corr\tlocal_sc\tend_gate\n"
         "A1\tPASS\t0.42\t\tPASS\n", encoding="utf-8",
     )
-    (camp / "audits" / "selfcorr_A1.json").write_text(
-        json.dumps({"verdict": "PASS", "max_corr": 0.31}), encoding="utf-8",
-    )
+    write_signed_audit(camp / "audits" / "screen_A1.json",
+                       {"alpha_id": "A1", "verdict": "PASS"})
+    write_signed_audit(camp / "audits" / "selfcorr_A1.json",
+                       {"verdict": "PASS", "max_corr": 0.31})
     card = build_health_card("A1", camp)
     assert card["dimensions"]["pc_sc"]["status"] == "PASS"
     assert card["next_cmd"] in (None, "READY_FOR_HUMAN_CONFIRM_DESK") or "robust" in card["next_cmd"]

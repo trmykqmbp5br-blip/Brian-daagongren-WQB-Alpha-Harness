@@ -41,7 +41,7 @@
 | :--- | :--- | :--- | :--- |
 | 恢复会话 / 开工 / 冻结交接 | `wqb-orchestrator` | `campaigns/<id>/CURRENT.json` + SHA256 校验 | 快照校验通过并给出接续点 |
 | 选数据集 / 字段核实 / 经济假说 | `wqb-research` | KB 摘要表（Top-7 + 3 探索）+ 字段五要素 | 假说 Spec（≤30 行）+ 证伪规则 |
-| 起草 8 式批（模板≥5 + 原创≥3） | `wqb-generator` | 假说 Spec + `knowledge/templates/verified_skeletons.md` | 8 条表达式过 lint/dedup |
+| 起草 8 式批（模板≤4/AST 实测≤50% + 原创/空桶≥4） | `wqb-generator` | 假说 Spec + `knowledge/templates/verified_skeletons.md` | 8 条表达式过 lint/dedup + AST 多样性门 |
 | 表达式落盘前 | `wqb-precheck` | `batch_draft.json` + `--channel` | exit 0（否则修结构，不微调） |
 | 症状诊断 / 单变量手术 | `wqb-repair` | `wqb gate screen/end-gate --campaign` 输出 + `prescription_id` | 单轴 diff 复核 + `wqb precheck --mode repair` 通过 |
 | PC 前 / PC 后稳健审计 | `wqb-robustness` | `end-gate` + `robust` 证据 | 八项审计带 `evidence_rows` |

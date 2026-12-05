@@ -11,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 DEFAULT_PC_HARD_MAX = 0.70
+DEFAULT_PPAC_HARD_MAX = 0.50  # T1.5: Power Pool correlation ceiling
 DEFAULT_PC_IDEAL_MAX = 0.55
 DEFAULT_PC_ACCEPTABLE_MAX = 0.60
 DEFAULT_SELF_CORR_HARD_MAX = 0.50
@@ -31,6 +32,15 @@ def pc_hard_max(cfg: dict[str, Any] | None) -> float:
     return float(
         _family_cfg(cfg).get(
             "pc_hard_max", _corr_cfg(cfg).get("prod_corr_max", DEFAULT_PC_HARD_MAX)
+        )
+    )
+
+
+def ppac_hard_max(cfg: dict[str, Any] | None) -> float:
+    """T1.5: Power Pool/ATOM correlation ceiling for the PPA channel."""
+    return float(
+        _family_cfg(cfg).get(
+            "ppac_hard_max", _corr_cfg(cfg).get("power_pool_corr_max", DEFAULT_PPAC_HARD_MAX)
         )
     )
 

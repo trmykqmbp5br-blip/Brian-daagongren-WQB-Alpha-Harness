@@ -13,6 +13,7 @@ from wqb_harness.core.operator_contracts import (
     load_contracts,
     validate_operator_contracts,
 )
+from wqb_harness.core.task_exchange import write_signed_audit
 from wqb_harness.skeptic_gate import (
     pack_skeptic,
     save_verdict,
@@ -41,6 +42,19 @@ def _save_signed(camp, pack, alpha="A1"):
     save_verdict(alpha, v, campaign_dir=camp)
 
 
+def _sign_gate_audits(camp, alpha="A1", *, prod_corr=0.30, local_sc=0.31,
+                      end_gate="PASS"):
+    """Write the five HMAC-signed audits required by the confirmation desk."""
+    audits = camp / "audits"
+    audits.mkdir(parents=True, exist_ok=True)
+    base = {"alpha_id": alpha, "verdict": "PASS", "max_corr": local_sc,
+            "prod_corr": prod_corr, "missing_count": 0}
+    for name in (f"screen_{alpha}.json", f"end-gate_{alpha}.json",
+                 f"selfcorr_{alpha}.json", f"prodcorr_{alpha}.json",
+                 f"robust_{alpha}.json"):
+        write_signed_audit(audits / name, dict(base))
+
+
 # --- Task 1: confirmation desk false positives -----------------------------
 
 def test_index_row_matches_by_header_not_first_cell(tmp_path):
@@ -52,9 +66,7 @@ def test_index_row_matches_by_header_not_first_cell(tmp_path):
         "PASS\t0.42\t0.30\tPASS\tTARGET\n",
         encoding="utf-8",
     )
-    (camp / "audits" / "robust_TARGET.json").write_text(
-        json.dumps({"verdict": "PASS", "missing_count": 0}), encoding="utf-8"
-    )
+    _sign_gate_audits(camp, "TARGET")
     pack = _signed_pack(camp, alpha="TARGET")
     _save_signed(camp, pack, "TARGET")
     card = build_health_card("TARGET", camp)
@@ -96,9 +108,7 @@ def test_end_gate_uses_real_verdict_not_robust(tmp_path):
         "alpha_id\tgate_status\tprod_corr\tlocal_sc\tend_gate\n"
         "A1\tPASS\t0.42\t0.30\tCLOSE\n", encoding="utf-8",
     )
-    (audits / "robust_A1.json").write_text(
-        json.dumps({"verdict": "PASS", "missing_count": 0}), encoding="utf-8"
-    )
+    _sign_gate_audits(camp)
     card = build_health_card("A1", camp)
     assert card["dimensions"]["end_gate"]["status"] == "UNKNOWN"
     assert card["dimensions"]["robust"]["status"] == "PASS"
@@ -107,9 +117,7 @@ def test_end_gate_uses_real_verdict_not_robust(tmp_path):
         "alpha_id\tgate_status\tprod_corr\tlocal_sc\n"
         "A1\tPASS\t0.42\t0.30\n", encoding="utf-8",
     )
-    (audits / "pnl_verdict_A1.json").write_text(
-        json.dumps({"verdict": "PASS"}), encoding="utf-8"
-    )
+    write_signed_audit(audits / "pnl_verdict_A1.json", {"verdict": "PASS"})
     assert build_health_card("A1", camp)["dimensions"]["end_gate"]["status"] == "PASS"
 
 
@@ -492,8 +500,32 @@ def test_kb_append_rejects_tech_fail_and_hit_count(tmp_path, monkeypatch):
     sk = tmp_path / "skeletons.md"
     sk.write_text("header\n", encoding="utf-8")
     monkeypatch.setattr(sg, "SKELETONS_FILE", sk)
+    # T2.4: hit_count telemetry is banned; verified-skeletons promotion now
+    # requires alpha_id + campaign_dir + expression and a signed health card.
+    camp = tmp_path / "camp"
+    audits = camp / "audits"
+    audits.mkdir(parents=True)
+    base = {"alpha_id": "A1", "verdict": "PASS", "max_corr": 0.31,
+            "prod_corr": 0.30, "missing_count": 0}
+    for name in ("screen_A1.json", "end-gate_A1.json", "selfcorr_A1.json",
+                 "prodcorr_A1.json", "robust_A1.json"):
+        write_signed_audit(audits / name, dict(base))
+    (camp / "alpha-index.tsv").write_text(
+        "alpha_id\tgate_status\tprod_corr\tlocal_sc\tend_gate\n"
+        "A1\tPASS\t0.30\t0.31\tPASS\n", encoding="utf-8",
+    )
+    (audits / "skeptic_pack_A1.json").write_text(
+        json.dumps({"alpha_id": "A1", "pack_sha256": "xyz"}), encoding="utf-8")
+    (audits / "skeptic_verdict_A1.json").write_text(
+        json.dumps({"alpha_id": "A1", "pack_sha256": "xyz", "verdict": "PASS",
+                    "signed_by": "VALIDATE_VERDICT"}), encoding="utf-8")
+    assert build_health_card("A1", camp)["submit_enabled"] is True
+    rec = {"alpha_id": "A1", "campaign_dir": str(camp),
+           "expression": "rank(close)", "note": "S1"}
     assert sg.kb_append("verified-skeletons", {"hit_count": 10, "note": "x"}) == 1
-    assert sg.kb_append("verified-skeletons", {"fail_count": 0, "pc": 0.5, "note": "S1"}) == 0
+    assert sk.read_text(encoding="utf-8") == "header\n"
+    assert sg.kb_append("verified-skeletons", rec) == 0
+    assert "alpha_id=A1" in sk.read_text(encoding="utf-8")
 
 
 def test_kb_get_slice_and_search_summary(tmp_path):

@@ -76,6 +76,45 @@ def pack_skeptic(
     return pack
 
 
+
+
+def pack_from_disk(alpha_id: str, campaign_dir: str | Path) -> dict[str, Any]:
+    """T2.3(V9): build a readiness pack ONLY from HMAC-signed audits + index.
+
+    No hand-filled checks/SC/PC values are accepted; the CLI state pack-skeptic
+    path uses this so the main agent cannot self-sign a fake evidence bundle.
+    """
+    from wqb_harness.core.task_exchange import verify_signed_audit
+
+    camp = Path(campaign_dir)
+    audits = camp / "audits"
+
+    def _signed(name: str) -> dict[str, Any]:
+        ok, payload, _ = verify_signed_audit(audits / name)
+        return payload or {}
+
+    screen = _signed(f"screen_{alpha_id}.json")
+    end_gate = _signed(f"end-gate_{alpha_id}.json")
+    selfcorr = _signed(f"selfcorr_{alpha_id}.json")
+    prodcorr = _signed(f"prodcorr_{alpha_id}.json")
+    robust = _signed(f"robust_{alpha_id}.json")
+
+    checks = list(screen.get("evidence_rows") or [])
+    pnl_verdict = {
+        "yearly_stats": end_gate.get("yearly_stats") or {},
+        "verdict": end_gate.get("verdict"),
+    }
+    return pack_skeptic(
+        alpha_id,
+        checks=checks or None,
+        pnl_verdict=pnl_verdict,
+        robust_audit=robust or None,
+        self_corr=selfcorr.get("max_corr", selfcorr.get("self_corr")),
+        prod_corr=prodcorr.get("prod_corr"),
+        margin_bps=screen.get("margin_bps"),
+        campaign_dir=camp,
+    )
+
 def _overlap_ratio(terms_a: Any, terms_b: Any) -> float:
     """Jaccard-style overlap of positive/negative evidence term sets."""
     def _norm(seq: Any) -> set[str]:

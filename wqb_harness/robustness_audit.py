@@ -18,7 +18,7 @@ from wqb_harness.core.gates import (
     build_rank_sign_variants,
     evaluate_rank_sign_test,
 )
-from wqb_harness.core.task_exchange import atomic_write_text
+from wqb_harness.core.task_exchange import write_signed_audit
 
 DECAY_GRID = (0, 3, 9, 20)
 
@@ -137,10 +137,8 @@ def audit(
         ],
         "missing_count": missing_count,
     }
-    atomic_write_text(
-        audits / f"robust_{alpha_id}.json",
-        json.dumps(payload, ensure_ascii=False, indent=2),
-    )
+    # T2.3: robustness verdict is HMAC-signed like the gate audits.
+    write_signed_audit(audits / f"robust_{alpha_id}.json", payload)
     return {
         "verdict": verdict,
         "alpha_id": alpha_id,

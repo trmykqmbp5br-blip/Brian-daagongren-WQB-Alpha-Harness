@@ -338,6 +338,7 @@ def verify_resume_readiness(campaign_dir):
 CANONICAL_DIR = REPO_ROOT / "knowledge" / "canonical"
 CANONICAL_MAX_BYTES = 4096
 SKELETONS_FILE = REPO_ROOT / "knowledge" / "templates" / "verified_skeletons.md"
+SKELETONS_MAX_BYTES = 24 * 1024  # T2.4: hard byte cap on the verified-skeleton playbook
 DEAD_PATHS_FILE = REPO_ROOT / ".agents" / "skills" / "wqb-repair" / "references" / "dead-paths.md"
 DEAD_PATHS_REQUIRED = ("batch_id", "fail_label", "fail_basis", "sample_n")
 
@@ -361,11 +362,59 @@ def check_kb() -> int:
                 ok = False
     for label, path in (("verified_skeletons", SKELETONS_FILE), ("dead-paths", DEAD_PATHS_FILE)):
         status = "OK" if path.is_file() else "MISSING"
-        print(f"{label}: {status}")
-        if not path.is_file():
-            ok = False
+        if path.is_file() and label == "verified_skeletons":
+            size = path.stat().st_size
+            if size > SKELETONS_MAX_BYTES:
+                status = "OVER"
+                ok = False
+            print(f"{label}: {status} {size}/{SKELETONS_MAX_BYTES}B")
+        else:
+            print(f"{label}: {status}")
+            if not path.is_file():
+                ok = False
     return 0 if ok else 1
 
+
+
+
+def _exhaustion_from_index(campaign_dir: str | Path) -> dict[str, Any]:
+    """T2.3(V9): exhaustion coverage counts derived from the on-disk index only."""
+    idx = Path(campaign_dir) / "alpha-index.tsv"
+    datasets: set[str] = set()
+    operators: set[str] = set()
+    buckets: set[str] = set()
+    legs = 0
+    if idx.is_file():
+        try:
+            lines = idx.read_text(encoding="utf-8-sig").splitlines()
+            if lines:
+                header = lines[0].split("\t")
+                for line in lines[1:]:
+                    row = dict(zip(header, line.split("\t")))
+                    legs += 1
+                    if row.get("universe"):
+                        datasets.add(str(row["universe"]))
+                    expr = str(row.get("expression") or "")
+                    try:
+                        from wqb_harness.core.expr_shape import expression_shape
+                        buckets.add(str(expression_shape(expr).get("bucket") or "unparsed"))
+                    except Exception:
+                        pass
+                    try:
+                        from wqb_harness.core.ast_corrector import extract_identifiers
+                        ops, _ = extract_identifiers(expr)
+                        operators.update(str(o) for o in ops)
+                    except Exception:
+                        pass
+        except OSError:
+            pass
+    return {
+        "dataset_count": len(datasets),
+        "operator_set": sorted(operators),
+        "shape_bucket_count": len(buckets),
+        "total_legs": legs,
+        "source": "alpha-index.tsv (disk-derived, not AI self-filled)",
+    }
 
 def kb_append(target: str, record: dict[str, Any], *, human_review: str = "",
               cfg: dict[str, Any] | None = None) -> int:
@@ -395,28 +444,59 @@ def kb_append(target: str, record: dict[str, Any], *, human_review: str = "",
         return 0
     if target in ("verified-skeletons", "canonical"):
         ban_hit_count = any(k in record for k in ("hit_count", "rule_usage", "win_rate"))
-        hard_ok = (int(record.get("fail_count", 1)) == 0
-                   and record.get("pc") is not None
-                   and float(record["pc"]) < 0.70)
-        human_ok = bool(human_review.strip())
-        if ban_hit_count or not (hard_ok or human_ok):
-            print("kb-append FAILED: need 0-FAIL + PC<0.70 or --human-review; hit-count banned",
-                  file=sys.stderr)
-            return 1
-        # FIX(ced11a4-audit): allow a path-validated filename, and refuse appends
-        # that would break the 4096-byte canonical hard lock BEFORE writing.
         if target == "verified-skeletons":
+            # T2.4(V6): no hand-filled fail_count/pc, no arbitrary --human-review.
+            # Only a HMAC-signed five-dimension health card with submit_enabled
+            # True authorises a skeleton promotion.
+            aid = str(record.get("alpha_id") or "")
+            camp = record.get("campaign_dir")
+            if not aid or not camp:
+                print("kb-append verified-skeletons FAILED: alpha_id + campaign_dir required",
+                      file=sys.stderr)
+                return 1
+            from wqb_harness.confirmation_desk import build_health_card
+            card = build_health_card(aid, camp)
+            if card.get("submit_enabled") is not True:
+                print("kb-append verified-skeletons FAILED: health card submit_enabled is False",
+                      file=sys.stderr)
+                return 1
+            expr = str(record.get("expression") or "")
+            if not expr:
+                print("kb-append verified-skeletons FAILED: expression required", file=sys.stderr)
+                return 1
+            from wqb_harness.core.optimization_guard import expression_structural_skeleton
+            from wqb_harness.core.expr_shape import expression_shape
+            skel = expression_structural_skeleton(expr)
+            bucket = str(expression_shape(expr).get("bucket") or "unparsed")
             dest = SKELETONS_FILE
+            body = dest.read_text(encoding="utf-8") if dest.is_file() else ""
+            if skel in body:
+                print("kb-append verified-skeletons FAILED: duplicate skeleton already recorded",
+                      file=sys.stderr)
+                return 1
+            line = "\n" + "- " + str(record.get("note", ""))
+            # Store the full skeleton as a stable token so the substring dedup
+            # check is reliable (truncation can cut inside quotes/escapes).
+            line += f" | alpha_id={aid} | bucket={bucket} | skeleton={skel}\n"
         else:
+            hard_ok = (int(record.get("fail_count", 1)) == 0
+                       and record.get("pc") is not None
+                       and float(record["pc"]) < 0.70)
+            human_ok = bool(human_review.strip())
+            if ban_hit_count or not (hard_ok or human_ok):
+                print("kb-append FAILED: need 0-FAIL + PC<0.70 or --human-review; hit-count banned",
+                      file=sys.stderr)
+                return 1
             name = str(record.get("filename") or "extra.md")
             if Path(name).name != name or not name.endswith(".md"):
                 print("kb-append canonical FAILED: invalid filename", file=sys.stderr)
                 return 1
             dest = CANONICAL_DIR / name
-        line = "\n" + "- " + str(record.get("note", "approved entry")) + "\n"
+            line = "\n" + "- " + str(record.get("note", "approved entry")) + "\n"
         existing = dest.stat().st_size if dest.is_file() else 0
-        if target == "canonical" and existing + len(line.encode("utf-8")) > CANONICAL_MAX_BYTES:
-            print(f"kb-append {target} FAILED: would exceed {CANONICAL_MAX_BYTES} bytes",
+        cap = SKELETONS_MAX_BYTES if target == "verified-skeletons" else CANONICAL_MAX_BYTES
+        if existing + len(line.encode("utf-8")) > cap:
+            print(f"kb-append {target} FAILED: would exceed {cap} bytes",
                   file=sys.stderr)
             return 1
         with dest.open("a", encoding="utf-8") as fh:
@@ -444,8 +524,10 @@ def register(subparsers: object) -> None:
     rc.add_argument("--campaign", required=True)
     pk = ss.add_parser("pack-skeptic", help="Build a <=8KB read-only skeptic task pack")
     pk.add_argument("--alpha-id", required=True)
-    pk.add_argument("--input", required=True, help="JSON file: evidence bundle")
+    pk.add_argument("--input", default=None,
+                    help="Optional JSON evidence bundle (readiness uses signed audits when omitted)")
     pk.add_argument("--campaign", default=None)
+    pk.add_argument("--mode", default="readiness", choices=("readiness", "exhaustion"))
     vs = ss.add_parser("verify-skeptic", help="Validate + sign a skeptic verdict against its pack")
     vs.add_argument("--alpha-id", required=True)
     vs.add_argument("--verdict-file", required=True)
@@ -506,28 +588,41 @@ def dispatch(args: object) -> int:
         print(f"resume-check ok={r['ok']} current={r['current_ok']} capsule={r['capsule_ok']} hash_linked={r['hash_linked']} stop={r['stop']}")
         return 0 if r["ok"] else 1
     if cmd == "pack-skeptic":
-        from wqb_harness.skeptic_gate import pack_skeptic
+        from wqb_harness.skeptic_gate import pack_from_disk, pack_skeptic
 
-        # BUGFIX: _read_json sat OUTSIDE the try, so a wrong-shaped input (e.g. the
-        # array that `wqb gate` exports, or a dict-shaped SimResult bundle) dumped a
-        # raw ValueError traceback instead of the documented FAILED line.
+        _mode = getattr(args, "mode", "readiness")
         try:
-            bundle = _read_json(Path(args.input))
+            if getattr(args, "input", None):
+                bundle = _read_json(Path(args.input))
+                if not isinstance(bundle, dict):
+                    raise ValueError("evidence bundle must be a JSON object")
+                if _mode == "exhaustion":
+                    bundle["exhaustion_evidence"] = bundle.get("exhaustion_evidence") or {}
+                pack = pack_skeptic(
+                    args.alpha_id,
+                    checks=bundle.get("checks"),
+                    pnl_verdict=bundle.get("pnl_verdict"),
+                    robust_audit=bundle.get("robust_audit"),
+                    self_corr=bundle.get("self_corr"),
+                    prod_corr=bundle.get("prod_corr"),
+                    margin_bps=bundle.get("margin_bps"),
+                    campaign_dir=args.campaign,
+                    exhaustion_evidence=bundle.get("exhaustion_evidence"),
+                )
+            else:
+                # T2.3(V9): no hand-filled evidence — derive from signed audits.
+                if not getattr(args, "campaign", None):
+                    raise ValueError("--campaign is required when --input is omitted")
+                if _mode == "readiness":
+                    pack = pack_from_disk(args.alpha_id, args.campaign)
+                else:
+                    pack = pack_skeptic(
+                        args.alpha_id, campaign_dir=args.campaign,
+                        exhaustion_evidence=_exhaustion_from_index(args.campaign),
+                    )
         except (OSError, ValueError) as exc:
             print(f"state pack-skeptic FAILED: {exc}", file=sys.stderr)
             return 1
-        try:
-            pack = pack_skeptic(
-                args.alpha_id,
-                checks=bundle.get("checks"),
-                pnl_verdict=bundle.get("pnl_verdict"),
-                robust_audit=bundle.get("robust_audit"),
-                self_corr=bundle.get("self_corr"),
-                prod_corr=bundle.get("prod_corr"),
-                margin_bps=bundle.get("margin_bps"),
-                campaign_dir=args.campaign,
-                exhaustion_evidence=bundle.get("exhaustion_evidence"),
-            )
         except ValueError as exc:
             print(f"state pack-skeptic FAILED: {exc}", file=sys.stderr)
             return 1

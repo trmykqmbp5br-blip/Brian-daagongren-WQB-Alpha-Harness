@@ -63,6 +63,52 @@ def _write_budget(camp: Path, budget: dict[str, int]) -> None:
     doc["sha256"] = hashlib.sha256(body.encode("utf-8")).hexdigest()
     atomic_write_text(path, json.dumps(doc, ensure_ascii=False, sort_keys=True, indent=2))
 
+def _enforce_track_budget(
+    camp: Path, incoming_legs: int, *, max_legs: int | None,
+    cfg: dict[str, Any],
+) -> dict[str, Any]:
+    """FIX(V5): single budget gate — default cap, no escalation, polish cap.
+
+    Returns either {"ok": True, "budget": ..., "max_legs": ..., "used_legs": ...}
+    or {"ok": False, "stage": "budget", "code": ...}.
+    """
+    sim_cfg = cfg.get("simulation") or {}
+    default_cap = int(sim_cfg.get("default_track_max_legs", 40))
+    default_polish = int(sim_cfg.get("default_max_polish_legs_per_seed", 8))
+    budget = _read_budget(camp)
+    existing = int(budget.get("max_legs", 0) or 0)
+    requested = int(max_legs) if max_legs is not None else default_cap
+    if requested <= 0:
+        requested = default_cap
+
+    if existing > 0:
+        # Only an EXPLICIT larger --max-legs is an escalation attempt; when the
+        # caller omits max_legs we simply honour the already-initialized budget.
+        if max_legs is not None and requested > existing:
+            return {
+                "ok": False, "stage": "budget", "code": "BUDGET_ESCALATION_FORBIDDEN",
+                "used_legs": int(budget.get("used_legs", 0) or 0),
+                "max_legs": existing, "requested_max_legs": requested,
+            }
+        effective = min(requested, existing)
+    else:
+        effective = min(requested, default_cap)
+    budget["max_legs"] = effective
+    budget.setdefault("max_polish_legs_per_seed", default_polish)
+    budget.setdefault("used_legs", 0)
+    _write_budget(camp, budget)
+    used = int(budget.get("used_legs", 0) or 0)
+    if used + int(incoming_legs) > effective:
+        return {
+            "ok": False, "stage": "budget", "code": TRACK_BUDGET_EXHAUSTED,
+            "next_action": "CLOSE_TRACK_AND_REPORT",
+            "used_legs": used, "max_legs": effective, "batch_legs": int(incoming_legs),
+        }
+    return {
+        "ok": True, "budget": budget, "max_legs": effective, "used_legs": used,
+    }
+
+
 
 def _draft_expressions(draft: dict[str, Any]) -> list[str]:
     raw = draft.get("expressions")
@@ -138,23 +184,20 @@ def run_sim(
     batches_dir.mkdir(parents=True, exist_ok=True)
     draft = json.loads(Path(draft_path).read_text(encoding="utf-8-sig"))
     expressions = _draft_expressions(draft)
-    # P1 §3.2: early fail-closed budget check, BEFORE precheck/network.
-    # len(expressions) is a safe upper bound; the post-precheck check uses the
-    # exact accepted count if the draft size changes under repair.
-    budget = _read_budget(camp)
-    if max_legs is not None:
-        budget["max_legs"] = int(max_legs)
-        budget.setdefault("max_polish_legs_per_seed", 8)
-        budget.setdefault("used_legs", 0)
-        _write_budget(camp, budget)
-    _max_legs = int(budget.get("max_legs", 0) or 0)
-    _used_legs = int(budget.get("used_legs", 0) or 0)
-    if live and _max_legs > 0 and _used_legs + len(expressions) > _max_legs:
-        return {
-            "ok": False, "stage": "budget", "code": TRACK_BUDGET_EXHAUSTED,
-            "next_action": "CLOSE_TRACK_AND_REPORT",
-            "used_legs": _used_legs, "max_legs": _max_legs, "batch_legs": len(expressions),
-        }
+    # P1 §3.2 / V5: single fail-closed budget gate, BEFORE precheck/network.
+    # In repair mode the incoming leg count must also respect the per-parent
+    # polish cap; the helper enforces the track-level ceiling and no-escalation.
+    _bg = _enforce_track_budget(camp, len(expressions), max_legs=max_legs, cfg=cfg)
+    if not _bg["ok"]:
+        return _bg
+    if mode == "repair":
+        _polish_cap = int(_bg["budget"].get("max_polish_legs_per_seed", 8))
+        if len(expressions) > _polish_cap:
+            return {
+                "ok": False, "stage": "budget", "code": "POLISH_LEGS_PER_SEED_EXCEEDED",
+                "used_legs": _bg["used_legs"], "max_legs": _bg["max_legs"],
+                "batch_legs": len(expressions), "polish_cap": _polish_cap,
+            }
     settings = _settings_from_draft(draft, cfg)
     if sim_mode is not None:
         # The batch mode decides which checks the platform even reports, so this
@@ -168,6 +211,7 @@ def run_sim(
     report = precheck_batch(
         draft, channel=channel, cfg=cfg, allow_ppa_dual=allow_ppa_dual,
         fingerprint_db=fingerprint_db, history_storage=history_storage, mode=mode,
+        strict_catalogue=bool(live), campaign_dir=camp,
     )
     if not report.ok:
         return {
@@ -219,13 +263,11 @@ def run_sim(
             token_dir=slot_token_dir,
         )
 
-    # P1 §3.2: fail-closed budget check BEFORE any network request.
-    # FIX(68ee2fa): the max_legs normalization + _write_budget already ran at the
-    # top of run_sim; re-reading here only refreshes in-memory state. Do NOT write
-    # CURRENT.json again (one batch must produce a single budget write).
+    # P1 §3.2: re-check with the EXACT accepted count after precheck/prune.
+    # Read-only: one batch writes CURRENT.json exactly once (in _bg above).
     budget = _read_budget(camp)
-    _max_legs = int(budget.get("max_legs", 0) or 0)
-    _used_legs = int(budget.get("used_legs", 0) or 0)
+    _max_legs = int(budget.get("max_legs", _bg["max_legs"]) or _bg["max_legs"])
+    _used_legs = int(budget.get("used_legs", _bg["used_legs"]) or 0)
     if live and _max_legs > 0 and _used_legs + len(accepted) > _max_legs:
         return {
             "ok": False, "stage": "budget", "code": TRACK_BUDGET_EXHAUSTED,

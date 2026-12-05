@@ -45,8 +45,12 @@ def build_parser() -> argparse.ArgumentParser:
             sub.add_argument("--allow-ppa-dual", action="store_true",
                              help="Exempt [Power Pool + ATOM] single-field Pure ATOM from forced-route padding")
             sub.add_argument("--fingerprint-db", default=None, help="Fingerprint SQLite path")
+            sub.add_argument("--campaign", default=None,
+                             help="Campaign dir (required for --mode repair round/gap checks)")
             sub.add_argument("--mode", default="probe", choices=("probe", "explore", "repair"),
-                             help="explore=5+3 quota + skeleton hard-block; repair=near-gate polish")
+                             help="explore=diversity quota + skeleton hard-block; repair=near-gate polish")
+            sub.add_argument("--strict-catalogue", action="store_true",
+                             help="Fail-closed when the field catalogue is not fully synced")
             sub.add_argument("--json", action="store_true", help="Emit full JSON report")
             continue
         if name == "sim":
@@ -207,10 +211,19 @@ def main(argv: list[str] | None = None) -> int:
 
         from wqb_harness.ast_sandbox import precheck_from_file
 
+        _pmode = getattr(args, "mode", "probe")
+        # T1.4: repair mode must know which campaign to audit for round/gap limits.
+        if _pmode == "repair" and not getattr(args, "campaign", None):
+            print("precheck FAILED: --mode repair requires --campaign", file=sys.stderr)
+            return 2
+        # T1.2: explore/repair default to fail-closed catalogue; probe stays lenient
+        # unless the operator explicitly opts in with --strict-catalogue.
+        _strict = bool(getattr(args, "strict_catalogue", False)) or _pmode in {"explore", "repair"}
         report = precheck_from_file(
             args.draft, channel=args.channel,
             allow_ppa_dual=getattr(args, "allow_ppa_dual", False),
-            fingerprint_db=args.fingerprint_db, mode=getattr(args, "mode", "probe"),
+            fingerprint_db=args.fingerprint_db, mode=_pmode,
+            strict_catalogue=_strict, campaign_dir=getattr(args, "campaign", None),
         )
         from wqb_harness.core.config import load_settings as _load_cfg
         from wqb_harness.core.precheck_token import issue_token
@@ -229,6 +242,10 @@ def main(argv: list[str] | None = None) -> int:
             for item in report.items:
                 if not item.ok:
                     print(f"REJECT #{item.index}: {'; '.join(item.errors)}")
+            # T1.1: make a probe-mode multi-sim token visibly non-actionable.
+            if _pmode == "probe" and report.total > 2:
+                print("WARN: probe token cannot be used for live multi-sim (>2 exprs); "
+                      "use --mode explore|repair")
             print(
                 f"precheck channel={report.channel} total={report.total} "
                 f"passed={report.passed} rejected={report.rejected} ok={report.ok}"
@@ -242,6 +259,27 @@ def main(argv: list[str] | None = None) -> int:
 
         _tok = getattr(args, "precheck_token", None)
         _live = getattr(args, "live", False)
+        _smode = getattr(args, "mode", "probe")
+        # T1.1(V1): live probe is a single-point canary only (>2 exprs needs a
+        # real explore/repair token), otherwise the whole exploration quota and
+        # skeleton-dedup gate can be bypassed with the default mode.
+        if _live and _smode == "probe":
+            import json as _json_probe
+            try:
+                _d = _json_probe.loads(Path(args.draft).read_text(encoding="utf-8-sig"))
+                _raw = _d.get("expressions")
+                if _raw is None:
+                    _raw = [
+                        it.get("expression", "") if isinstance(it, dict) else str(it)
+                        for it in (_d.get("batch") or [])
+                    ]
+                _n = len(_raw or [])
+            except (OSError, ValueError):
+                _n = 0
+            if _n > 2:
+                print("sim FAILED stage=mode: live simulation with >2 expressions "
+                      "requires --mode explore or --mode repair", file=sys.stderr)
+                return 1
         # FIX(ced11a4-audit): live mode must NEVER run without a valid token.
         if _live and not _tok:
             print("sim FAILED stage=precheck_token reason=live mode requires --precheck-token",
@@ -468,7 +506,7 @@ def main(argv: list[str] | None = None) -> int:
         # alphas, and never let a batch-level REJECT infect a kept alpha.
         camp_arg = getattr(args, "campaign", None)
         if camp_arg:
-            from wqb_harness.core.task_exchange import atomic_write_text
+            from wqb_harness.core.task_exchange import write_signed_audit
             audits = Path(camp_arg) / "audits"
             audits.mkdir(parents=True, exist_ok=True)
             rows_by_aid = {
@@ -511,10 +549,9 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 payloads.append((aid, {**dict(result), "alpha_id": aid, "gate_cmd": cmd}))
             for aid, payload in payloads:
-                atomic_write_text(
-                    audits / f"{cmd}_{aid}.json",
-                    _json.dumps(payload, ensure_ascii=False, indent=2),
-                )
+                # T2.3: every gate verdict is HMAC-signed; hand-edited JSON is
+                # rejected by the confirmation desk.
+                write_signed_audit(audits / f"{cmd}_{aid}.json", payload)
         print(
             f"gate {cmd} verdict={result.get('verdict')} "
             f"evidence_rows={len(result.get('evidence_rows', []))} "

@@ -107,6 +107,100 @@ FREQUENT_OPERATORS: set[str] = {
 _HARD_DISQUALIFYING_CHECKS: set[str] = {"CONCENTRATED_WEIGHT", "UNITS"}
 
 
+def evaluate_explore_batch_diversity(
+    expressions: list[str],
+    *,
+    delay: int = 1,
+    known_template_skeletons: set[str] | None = None,
+    cooldown_buckets: set[str] | None = None,
+    hot_skeleton_counts: dict[str, int] | None = None,
+    max_template_ratio: float = 0.50,
+    max_bucket_share: float = 0.50,
+    min_non_frequent_expr_ratio: float = 0.30,
+    min_distinct_themes: int = 2,
+    max_skeleton_recent_reuse: int = 4,
+) -> dict[str, Any]:
+    """T2.2(V10): deterministic AST diversity + local novelty rejection gate.
+
+    Only meaningful for explore mode. The template ratio is judged by comparing
+    AST skeletons to known_template_skeletons (never the AI-authored source
+    field), and Shinka-style local novelty rejects cooldown buckets and
+    over-reused skeletons outright.
+    """
+    from wqb_harness.core.expr_shape import expression_shape
+
+    n = len(expressions)
+    errors: list[str] = []
+    skeletons: list[str] = []
+    buckets: list[str] = []
+    themes: set[str] = set()
+    non_freq = 0
+    templates = 0
+
+    known = known_template_skeletons or set()
+    cooldown = cooldown_buckets or set()
+    hot = hot_skeleton_counts or {}
+
+    for expr in expressions:
+        text = str(expr or "")
+        try:
+            sk = expression_structural_skeleton(text)
+        except Exception:
+            sk = ""
+        skeletons.append(sk)
+        if sk in known:
+            templates += 1
+        try:
+            bucket = str(expression_shape(text, delay=int(delay)).get("bucket") or "unparsed")
+        except Exception:
+            bucket = "unparsed"
+        buckets.append(bucket)
+        if bucket in cooldown:
+            errors.append("explore expression rejected: bucket " + bucket + " is in cooldown")
+        reuse = int(hot.get(sk, 0) or 0)
+        if reuse >= int(max_skeleton_recent_reuse):
+            errors.append("explore expression rejected: skeleton reused " + str(reuse) + " times recently")
+        try:
+            from wqb_harness.core.ast_corrector import extract_identifiers
+            ops, _fields = extract_identifiers(text)
+            op_set = {str(o).lower() for o in ops}
+        except Exception:
+            op_set = set()
+        if any(o not in FREQUENT_OPERATORS for o in op_set):
+            non_freq += 1
+        for theme, op_names in THEME_OPERATORS.items():
+            if op_set & {o.lower() for o in op_names}:
+                themes.add(theme)
+
+    if n:
+        tpl_ratio = templates / n
+        if tpl_ratio > float(max_template_ratio):
+            errors.append("explore batch template skeleton ratio " + str(round(tpl_ratio, 2)) + " > " + str(max_template_ratio))
+        counts: dict[str, int] = {}
+        for b in buckets:
+            counts[b] = counts.get(b, 0) + 1
+        for b, c in counts.items():
+            if c / n > float(max_bucket_share):
+                errors.append("explore bucket " + b + " share " + str(round(c / n, 2)) + " > " + str(max_bucket_share))
+        if non_freq / n < float(min_non_frequent_expr_ratio):
+            errors.append("explore batch non-frequent operator ratio " + str(round(non_freq / n, 2)) + " < " + str(min_non_frequent_expr_ratio))
+        needed = 1 if n < 4 else int(min_distinct_themes)
+        if len(themes) < needed:
+            errors.append("explore batch covers " + str(len(themes)) + " themes < " + str(needed))
+
+    return {
+        "ok": not errors,
+        "errors": errors,
+        "passed": not errors,
+        "template_ratio": (templates / n) if n else 0.0,
+        "bucket_counts": {b: buckets.count(b) for b in set(buckets)},
+        "themes": sorted(themes),
+        "non_frequent_ratio": (non_freq / n) if n else 0.0,
+        "rejected_buckets": sorted(cooldown & set(buckets)),
+    }
+
+
+
 class _NumericMasker(ast.NodeTransformer):
     """Replace numeric constants with a canonical placeholder to compare structural AST skeletons."""
 

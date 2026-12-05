@@ -2,6 +2,7 @@
 import json
 
 from wqb_harness.confirmation_desk import build_health_card
+from wqb_harness.core.task_exchange import write_signed_audit
 from wqb_harness.daemon_scheduler import build_goal, plan_slots, stop_requested
 
 
@@ -47,9 +48,11 @@ def test_confirmation_desk_enabled_only_when_all_pass(tmp_path):
         "A1\tPASS\t\t0.42\t0.30\tPASS\n",
         encoding="utf-8",
     )
-    (audits / "robust_A1.json").write_text(
-        json.dumps({"verdict": "PASS", "missing_count": 0}), encoding="utf-8"
-    )
+    base = {"alpha_id": "A1", "verdict": "PASS", "max_corr": 0.31,
+            "prod_corr": 0.30, "missing_count": 0}
+    for name in ("screen_A1.json", "end-gate_A1.json", "selfcorr_A1.json",
+                 "prodcorr_A1.json", "robust_A1.json"):
+        write_signed_audit(audits / name, dict(base))
     bundle = {
         "checks": [{"name": "LOW_SHARPE", "result": "PASS"}],
         "pnl_verdict": {"yearly_stats": [{"year": 2024, "pnl": 1.0}]},

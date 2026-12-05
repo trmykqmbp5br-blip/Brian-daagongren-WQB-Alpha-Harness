@@ -240,30 +240,31 @@ def _atom_contamination(expr: str, cfg: dict) -> list[str]:
     return [f"PURE_ATOM implicit pv1 contamination: {h}" for h in hits]
 
 
-def _batch_quota_errors(items: list[dict], cfg: dict, *, mode: str) -> list[str]:
-    """Gap 3: 5 templates + >=3 originals and >=4 distinct skeletons in explore mode."""
+def _batch_quota_errors(
+    items: list[dict], cfg: dict, *, mode: str,
+    known_template_skeletons: set[str] | None = None,
+    cooldown_buckets: set[str] | None = None,
+    hot_skeleton_counts: dict[str, int] | None = None,
+) -> list[str]:
+    """T2.2(V10): AST-based deterministic explore diversity (no AI source trust)."""
     if str(mode) != "explore":
         return []
+    from wqb_harness.core.optimization_guard import evaluate_explore_batch_diversity
+
     eg = cfg.get("expression_gate") or {}
-    min_tpl = int(eg.get("precheck_explore_min_templates", 5))
-    min_orig = int(eg.get("precheck_explore_min_originals", 3))
-    min_skel = int(eg.get("precheck_explore_min_skeletons", 4))
-    n_tpl = sum(1 for it in items if str(it.get("source", "template")).lower() == "template")
-    n_orig = sum(1 for it in items if str(it.get("source", "")).lower() == "original")
-    errors: list[str] = []
-    if n_tpl < min_tpl:
-        errors.append(f"explore batch needs >= {min_tpl} templates (got {n_tpl})")
-    if n_orig < min_orig:
-        errors.append(f"explore batch needs >= {min_orig} originals (got {n_orig})")
-    skeletons = set()
-    for it in items:
-        try:
-            skeletons.add(expression_structural_skeleton(str(it.get("expression", ""))))
-        except Exception:
-            pass
-    if len(skeletons) < min_skel:
-        errors.append(f"explore batch needs >= {min_skel} distinct skeletons (got {len(skeletons)})")
-    return errors
+    expressions = [str(it.get("expression", "")) for it in items]
+    res = evaluate_explore_batch_diversity(
+        expressions,
+        known_template_skeletons=known_template_skeletons,
+        cooldown_buckets=cooldown_buckets,
+        hot_skeleton_counts=hot_skeleton_counts,
+        max_template_ratio=float(eg.get("precheck_explore_max_template_ratio", 0.50)),
+        max_bucket_share=float(eg.get("precheck_explore_max_bucket_share", 0.50)),
+        min_non_frequent_expr_ratio=float(eg.get("precheck_explore_min_non_frequent_ratio", 0.30)),
+        min_distinct_themes=int(eg.get("precheck_explore_min_distinct_themes", 2)),
+        max_skeleton_recent_reuse=int(eg.get("precheck_explore_max_skeleton_reuse", 4)),
+    )
+    return list(res["errors"])
 
 
 def _same_skeleton_window_flood(items: list[dict], cfg: dict) -> bool:
@@ -289,6 +290,61 @@ def _same_skeleton_window_flood(items: list[dict], cfg: dict) -> bool:
         groups[key] = groups.get(key, 0) + 1
     return any(n > max_same for n in groups.values())
 
+def _repair_mode_errors(
+    draft: dict[str, Any], cfg: dict[str, Any],
+    campaign_dir: str | Path | None,
+) -> list[str]:
+    """FIX(V4): enforce repair round cap + near-gate gap from settings.yaml."""
+    eg = cfg.get("expression_gate") or {}
+    max_rounds = int(eg.get("precheck_repair_max_rounds", 3))
+    max_gap_pct = float(eg.get("precheck_repair_max_gap_pct", 10.0))
+    errors: list[str] = []
+    parent = str(draft.get("parent_alpha_id") or "")
+    if not campaign_dir or not parent:
+        return errors
+    idx = Path(campaign_dir) / "alpha-index.tsv"
+    if not idx.is_file():
+        return errors
+    try:
+        lines = idx.read_text(encoding="utf-8-sig").splitlines()
+    except OSError:
+        return errors
+    if not lines:
+        return errors
+    header = lines[0].split("\t")
+    rounds = 0
+    parent_rows: list[dict[str, str]] = []
+    for line in lines[1:]:
+        row = dict(zip(header, line.split("\t")))
+        if row.get("alpha_id") == parent or str(row.get("parent_alpha_id") or "") == parent:
+            parent_rows.append(row)
+            if str(row.get("mode") or row.get("gate_mode") or "").lower() == "repair":
+                rounds += 1
+    if rounds >= max_rounds:
+        errors.append(
+            f"repair round cap for parent {parent}: {rounds} >= {max_rounds}"
+        )
+    # Near-gate gap: if the parent's Sharpe sits far below the promotion line,
+    # repair is not the right tool — force the batch back to explore.
+    for row in parent_rows:
+        raw = row.get("sharpe")
+        if raw in (None, ""):
+            continue
+        try:
+            sharpe = float(raw)
+        except (TypeError, ValueError):
+            continue
+        qm = cfg.get("quick_mode") or {}
+        gate = float(qm.get("promote_ra_min_sharpe", 1.25))
+        if gate > 0 and (gate - sharpe) / gate * 100.0 > max_gap_pct:
+            errors.append(
+                f"repair near-gate gap for parent {parent}: "
+                f"sharpe={sharpe:.3f} is >{max_gap_pct:.0f}% below {gate:.2f}; use --mode explore"
+            )
+        break
+    return errors
+
+
 def precheck_batch(
     draft: dict[str, Any],
     *,
@@ -299,6 +355,8 @@ def precheck_batch(
     persist: bool = False,
     allow_ppa_dual: bool = False,
     mode: str = "probe",
+    strict_catalogue: bool = False,
+    campaign_dir: str | Path | None = None,
 ) -> PrecheckReport:
     """Precheck every expression in a draft batch. Pure and offline.
 
@@ -360,7 +418,8 @@ def precheck_batch(
             # precheck and then burned a simulation slot on a guaranteed ERROR.
             gate = check_expression(
                 expr, cfg=cfg, region=settings.region, delay=settings.delay,
-                universe=settings.universe,
+                universe=settings.universe, storage=history_storage,
+                strict_catalogue=strict_catalogue,
                 enforce_lesson61=_channel_enforcement(
                     channel, allow_ppa_dual=allow_ppa_dual, delay=settings.delay
                 ),
@@ -423,9 +482,40 @@ def precheck_batch(
     raw_items = draft.get("batch") or draft.get("expressions") or []
     item_metas = [it if isinstance(it, dict) else {"expression": str(it)} for it in raw_items]
     if str(mode) == "explore":
-        batch_errors.extend(_batch_quota_errors(item_metas, cfg, mode=mode))
+        # T2.1/T2.2: derive reusable-bucket/cooldown/hot-skeleton facts from the
+        # on-disk ledger; no AI-authored source field is trusted.
+        _known: set[str] = set()
+        _cooldown: set[str] = set()
+        _hot: dict[str, int] = {}
+        if campaign_dir:
+            try:
+                from wqb_harness.core.expr_shape import compute_memory_landscape
+                _idx = Path(campaign_dir) / "alpha-index.tsv"
+                _rows: list[dict[str, str]] = []
+                if _idx.is_file():
+                    _lines = _idx.read_text(encoding="utf-8-sig").splitlines()
+                    if _lines:
+                        _hdr = _lines[0].split("\t")
+                        _rows = [dict(zip(_hdr, ln.split("\t"))) for ln in _lines[1:]]
+                _land = compute_memory_landscape(_rows)
+                _cooldown = set(_land.get("cooldown_buckets") or [])
+                _hot = dict(_land.get("hot_skeletons") or {})
+                from wqb_harness.core.optimization_guard import expression_structural_skeleton
+                _known = {
+                    expression_structural_skeleton(str(r.get("expression") or ""))
+                    for r in _rows
+                }
+            except Exception:
+                pass
+        batch_errors.extend(_batch_quota_errors(
+            item_metas, cfg, mode=mode,
+            known_template_skeletons=_known, cooldown_buckets=_cooldown,
+            hot_skeleton_counts=_hot,
+        ))
         if _same_skeleton_window_flood(item_metas, cfg):
             batch_errors.append("explore batch rejected: >2 same-field same-skeleton window-only variants")
+    elif str(mode) == "repair":
+        batch_errors.extend(_repair_mode_errors(draft, cfg, campaign_dir))
     return PrecheckReport(
         channel=channel, total=len(items), passed=passed,
         rejected=len(items) - passed, items=items, batch_errors=batch_errors,
@@ -441,12 +531,15 @@ def precheck_from_file(
     history_storage: Any | None = None,
     allow_ppa_dual: bool = False,
     mode: str = "probe",
+    strict_catalogue: bool = False,
+    campaign_dir: str | Path | None = None,
 ) -> PrecheckReport:
     """Load a draft JSON file and precheck it."""
     draft = json.loads(Path(path).read_text(encoding="utf-8-sig"))
     return precheck_batch(
         draft, channel=channel, cfg=cfg, allow_ppa_dual=allow_ppa_dual,
         fingerprint_db=fingerprint_db, history_storage=history_storage, mode=mode,
+        strict_catalogue=strict_catalogue, campaign_dir=campaign_dir,
     )
 
 

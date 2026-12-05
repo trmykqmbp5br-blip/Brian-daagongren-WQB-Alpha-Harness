@@ -9,6 +9,7 @@ from pathlib import Path
 
 from wqb_harness.confirmation_desk import DIMENSIONS
 from wqb_harness.core.config import PACKAGE_ROOT
+from wqb_harness.core.task_exchange import write_signed_audit
 from wqb_harness.skeptic_gate import pack_skeptic, save_verdict, validate_verdict
 from wqb_harness.web.server import HarnessAppContext, create_server
 
@@ -23,9 +24,12 @@ def _green_campaign(root: Path, alpha_id: str = "A1") -> Path:
         f"{alpha_id}\tPASS\t\t0.42\t0.30\tPASS\n",
         encoding="utf-8",
     )
-    (audits / f"robust_{alpha_id}.json").write_text(
-        json.dumps({"verdict": "PASS", "missing_count": 0}), encoding="utf-8"
-    )
+    base = {"alpha_id": alpha_id, "verdict": "PASS", "max_corr": 0.30,
+            "prod_corr": 0.30, "missing_count": 0}
+    for name in (f"screen_{alpha_id}.json", f"end-gate_{alpha_id}.json",
+                 f"selfcorr_{alpha_id}.json", f"prodcorr_{alpha_id}.json",
+                 f"robust_{alpha_id}.json"):
+        write_signed_audit(audits / name, dict(base))
     pack = pack_skeptic(alpha_id, campaign_dir=camp,
                         checks=[{"name": "LOW_SHARPE", "result": "PASS"}],
                         pnl_verdict={"yearly_stats": [{"year": 2024, "pnl": 1.0}]},

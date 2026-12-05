@@ -95,14 +95,15 @@ def test_duplicate_md5_and_pure_finetune(tmp_path):
 def test_explore_quota_and_skeleton_flood(tmp_path):
     from wqb_harness.ast_sandbox import precheck_batch
     fp = _fp(tmp_path, "quota")
-    # A probe batch of 2 near-identical expressions must fail in explore mode.
+    # T2.2: a 2-expression all-high-frequency batch now fails the AST diversity
+    # gate (bucket share + non-frequent operator ratio), not the old 5+3 quota.
     report = precheck_batch(
         {"expressions": ["ts_rank(close, 20)", "ts_rank(close, 21)"]},
         channel="PPA", cfg={}, fingerprint_db=fp, mode="explore",
     )
     assert report.ok is False
-    assert any("templates" in e for e in report.batch_errors)
-    assert any("originals" in e for e in report.batch_errors)
+    assert any(("bucket" in e or "non-frequent" in e or "themes" in e)
+               for e in report.batch_errors)
 
 
 def test_atom_pv1_contamination_blocked(tmp_path):

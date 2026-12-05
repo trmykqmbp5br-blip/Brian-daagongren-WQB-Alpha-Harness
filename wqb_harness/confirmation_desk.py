@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from wqb_harness.core.config import load_settings
-from wqb_harness.core.corr_policy import pc_hard_max, self_corr_hard_max
+from wqb_harness.core.corr_policy import pc_hard_max, ppac_hard_max, self_corr_hard_max
 
 DIMENSIONS = ("base_gate", "end_gate", "pc_sc", "robust", "skeptic")
 
@@ -26,6 +26,14 @@ def _read_json(path: Path) -> dict[str, Any] | None:
     except (OSError, ValueError):
         return None
     return data if isinstance(data, dict) else None
+
+
+def _signed_json(path: Path) -> dict[str, Any] | None:
+    """T2.3(V7): read an audit only if its HMAC signature is intact."""
+    from wqb_harness.core.task_exchange import verify_signed_audit
+
+    ok, payload, _reason = verify_signed_audit(path)
+    return payload if ok else None
 
 
 def _index_row(index: Path, alpha_id: str) -> dict[str, str]:
@@ -66,20 +74,29 @@ def _pc_sc_dimension(
 ) -> dict[str, Any]:
     """Numeric PC/SC comparison against settings.yaml, fail-closed."""
     cfg = load_settings()
-    pc_limit = pc_hard_max(cfg)
+    # T1.5(V8): the PPA channel is held to the Power Pool correlation ceiling.
+    side_pc = _signed_json(campaign_dir / "audits" / f"prodcorr_{alpha_id}.json")
+    side_screen = _signed_json(campaign_dir / "audits" / f"screen_{alpha_id}.json")
+    channel = str(
+        (side_pc or {}).get("channel")
+        or row.get("channel")
+        or (side_screen or {}).get("channel")
+        or "RA"
+    ).upper()
+    pc_limit = ppac_hard_max(cfg) if channel == "PPA" else pc_hard_max(cfg)
     sc_limit = self_corr_hard_max(cfg)
 
     # H1: prod_corr sidecar from `wqb gate prodcorr --campaign`.
-    pc_raw = row.get("prod_corr")
+    # V7: prefer the signed prodcorr sidecar; an unsigned index cell is only
+    # consulted when no signed sidecar exists AND never alone for a PASS.
+    pc_raw = (side_pc or {}).get("prod_corr")
     if pc_raw is None or str(pc_raw).strip() == "":
-        side_pc = _read_json(campaign_dir / "audits" / f"prodcorr_{alpha_id}.json")
-        if side_pc is not None:
-            pc_raw = side_pc.get("prod_corr")
+        pc_raw = row.get("prod_corr")
     pc = _as_number(pc_raw)
     # local_self_corr may live in the index row or in a sidecar JSON file.
     sc_raw = row.get("local_sc") or row.get("self_corr")
     if sc_raw is None:
-        side = _read_json(campaign_dir / "audits" / f"selfcorr_{alpha_id}.json")
+        side = _signed_json(campaign_dir / "audits" / f"selfcorr_{alpha_id}.json")
         if side is not None:
             sc_raw = side.get("max_corr", side.get("self_corr"))
     sc = _as_number(sc_raw)
@@ -117,7 +134,7 @@ def _end_gate_dimension(
     source = "alpha-index.tsv:end_gate"
     if not verdict:
         # H1: `wqb gate end-gate --campaign` writes audits/end-gate_<id>.json.
-        gate = _read_json(campaign_dir / "audits" / f"end-gate_{alpha_id}.json")
+        gate = _signed_json(campaign_dir / "audits" / f"end-gate_{alpha_id}.json")
         if gate is not None:
             verdict = str(gate.get("verdict", ""))
             source = f"audits/end-gate_{alpha_id}.json"
@@ -190,15 +207,15 @@ def build_health_card(alpha_id: str, campaign_dir: str | Path) -> dict[str, Any]
     camp = Path(campaign_dir)
     audits = camp / "audits"
     row = _index_row(camp / "alpha-index.tsv", alpha_id)
-    robust = _read_json(audits / f"robust_{alpha_id}.json")
+    robust = _signed_json(audits / f"robust_{alpha_id}.json")
 
     dims: dict[str, dict[str, Any]] = {
         "base_gate": {
-            "status": "PASS" if row.get("gate_status") == "PASS" else (
-                "PASS" if str((_read_json(audits / f"screen_{alpha_id}.json") or {}).get("verdict", "")).upper() == "PASS"
-                else "UNKNOWN"
-            ),
-            "evidence": row.get("failure_reason", "no index row"),
+            # V7: the unsigned alpha-index.tsv alone can never enable submit;
+            # only a HMAC-signed screen audit carries a trustworthy PASS.
+            "status": "PASS" if str((_signed_json(audits / f"screen_{alpha_id}.json") or {}).get("verdict", "")).upper() == "PASS"
+                else "UNKNOWN",
+            "evidence": row.get("failure_reason", "no signed screen audit"),
         },
         "end_gate": _end_gate_dimension(row, alpha_id, camp),
         "pc_sc": _pc_sc_dimension(row, alpha_id, camp),

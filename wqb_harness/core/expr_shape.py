@@ -129,4 +129,103 @@ def expression_shape(expr: str, *, delay: int = 1) -> dict[str, Any]:
     }
 
 
-__all__ = ["expression_shape"]
+
+
+def compute_memory_landscape(
+    index_rows: list[dict[str, str]],
+    *,
+    window_rows: int = 80,
+    max_per_bucket: int = 2,
+    cooldown_zero_batches: int = 3,
+    expected_buckets: tuple[str, ...] = (
+        "1f/flat/raw",
+        "2-3f/ts/xsec",
+        "2-3f/ts/grp+xsec",
+        "4-5f/flat/grp",
+        "4-5f/ts/grp+xsec",
+    ),
+) -> dict[str, Any]:
+    """Derive a Shinka-style reuse-decay view from alpha-index rows.
+
+    Weight w_i = s_i / (1 + N_W(P_i)) — the more a structural bucket has been
+    reused in the recent window, the less its historical score counts.
+    Everything is a stateless function of the on-disk ledger (no vector DB, no
+    LLM judge, no multi-table state machine).
+    """
+    recent = list(index_rows[-int(window_rows):]) if window_rows > 0 else list(index_rows)
+    bucket_counts: dict[str, int] = {}
+    hot: dict[str, int] = {}
+    by_bucket: dict[str, list[tuple[float, str, str]]] = {}
+
+    def _score(row: dict[str, str]) -> float:
+        raw = row.get("rank_score")
+        if raw in (None, ""):
+            try:
+                raw = float(row.get("sharpe") or 0) * float(row.get("fitness") or 0)
+            except (TypeError, ValueError):
+                raw = 0.0
+        try:
+            return float(raw)
+        except (TypeError, ValueError):
+            return 0.0
+
+    for row in recent:
+        expr = str(row.get("expression") or "")
+        try:
+            shape = expression_shape(expr)
+            bucket = str(shape.get("bucket") or "unparsed")
+        except Exception:
+            bucket = "unparsed"
+        bucket_counts[bucket] = bucket_counts.get(bucket, 0) + 1
+        hot[bucket] = hot.get(bucket, 0) + 1
+        sk = bucket
+        by_bucket.setdefault(bucket, []).append((_score(row), str(row.get("alpha_id") or ""), sk))
+
+    memory_top: list[dict[str, Any]] = []
+    for bucket, items in by_bucket.items():
+        n = bucket_counts.get(bucket, 0)
+        scored = sorted(
+            ({"bucket": bucket, "alpha_id": aid, "score": s, "reuse": n,
+              "weight": s / (1.0 + n)} for s, aid, _ in items),
+            key=lambda d: d["weight"], reverse=True,
+        )
+        memory_top.extend(scored[:int(max_per_bucket)])
+    memory_top.sort(key=lambda d: d["weight"], reverse=True)
+
+    empty = [b for b in expected_buckets if bucket_counts.get(b, 0) == 0]
+    # Thin buckets first, then completely absent ones.
+    empty.sort(key=lambda b: bucket_counts.get(b, 0))
+    # Cooldown: buckets with zero PASS rows across the last N batches. Bucket
+    # membership "batches" are approximated by slicing the window into N chunks.
+    cooldown: list[str] = []
+    if cooldown_zero_batches > 0 and recent:
+        chunk = max(1, len(recent) // int(cooldown_zero_batches))
+        for bucket in expected_buckets:
+            absent_chunks = 0
+            for ci in range(int(cooldown_zero_batches)):
+                part = recent[ci * chunk:(ci + 1) * chunk]
+                hits = 0
+                for row in part:
+                    try:
+                        b = expression_shape(str(row.get("expression") or "")).get("bucket")
+                    except Exception:
+                        b = "unparsed"
+                    if b == bucket and str(row.get("gate_status") or "").upper() in {
+                        "PASS", "PROCEED", "OPEN"
+                    }:
+                        hits += 1
+                if hits == 0:
+                    absent_chunks += 1
+            if absent_chunks >= int(cooldown_zero_batches):
+                cooldown.append(bucket)
+
+    return {
+        "memory_top": memory_top,
+        "bucket_counts": bucket_counts,
+        "empty_buckets": empty[:3],
+        "cooldown_buckets": cooldown,
+        "hot_skeletons": hot,
+    }
+
+
+__all__ = ["expression_shape", "compute_memory_landscape"]
