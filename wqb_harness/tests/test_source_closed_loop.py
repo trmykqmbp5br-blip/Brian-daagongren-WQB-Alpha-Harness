@@ -345,6 +345,42 @@ def test_gate_prune_cli_on_sim_batch(tmp_path):
     assert main(["gate", "prune", "--input", str(batch)]) == 0
 
 
+
+def test_exhaustion_ai_input_cannot_override_disk_stats(tmp_path):
+    """FIX: --input exhaustion_evidence must not override alpha-index.tsv stats."""
+    from wqb_harness.cli import main
+
+    camp = tmp_path / "camp"
+    camp.mkdir()
+    # Give the campaign a real index with a known leg count.
+    (camp / "alpha-index.tsv").write_text(
+        "alpha_id\texpression\tuniverse\n"
+        "A1\trank(close)\tUSA\n"
+        "A2\trank(volume)\tUSA\n", encoding="utf-8",
+    )
+    bundle = {
+        "exhaustion_evidence": {
+            "total_legs": 9999,        # AI tries to inflate
+            "dataset_count": 999,      # AI tries to inflate
+            "operator_set": ["fake_op"],
+            "supplementary_note": "AI prose is allowed",
+        },
+    }
+    bf = tmp_path / "bundle.json"
+    bf.write_text(json.dumps(bundle), encoding="utf-8")
+    assert main(["state", "pack-skeptic", "--alpha-id", "E4",
+                 "--mode", "exhaustion", "--input", str(bf),
+                 "--campaign", str(camp)]) == 0
+    pack = json.loads((camp / "audits" / "skeptic_pack_E4.json").read_text(encoding="utf-8"))
+    ev = pack["exhaustion_evidence"]
+    # Disk-derived core stats win.
+    assert ev["total_legs"] == 2
+    assert ev["dataset_count"] == 1
+    assert "fake_op" not in ev["operator_set"]
+    # Supplementary prose survives.
+    assert ev["supplementary_note"] == "AI prose is allowed"
+
+
 def test_cli_pack_and_verify_skeptic_exhaustion(tmp_path):
     """End-to-end: state pack-skeptic -> verify-skeptic --mode exhaustion."""
     from wqb_harness.cli import main

@@ -604,8 +604,10 @@ def dispatch(args: object) -> int:
                 bundle = _read_json(Path(args.input))
                 if not isinstance(bundle, dict):
                     raise ValueError("evidence bundle must be a JSON object")
-                evidence = _exhaustion_from_index(args.campaign)
-                evidence.update(bundle.get("exhaustion_evidence") or {})
+                # FIX: disk stats are written LAST so the AI hand-filled
+                # --input can never override the authoritative alpha-index facts.
+                evidence = dict(bundle.get("exhaustion_evidence") or {})
+                evidence.update(_exhaustion_from_index(args.campaign))
                 evidence["source"] = "alpha-index.tsv (disk-derived, not AI self-filled)"
                 pack = pack_skeptic(
                     args.alpha_id, campaign_dir=args.campaign,
