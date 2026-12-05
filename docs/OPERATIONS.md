@@ -51,3 +51,5 @@
 - 快照 / 胶囊由 `state_gov.py` 管理：`freeze-handoff / save-current / verify-current /
   save-capsule / verify-capsule / rollover-round / confirm-dead`。
 - `do_not_reload` 列表中的内容在上下文压缩后不复原。
+
+Git 分支、Issue/PR 门禁与发版流程见 docs/GIT_WORKFLOW.md。

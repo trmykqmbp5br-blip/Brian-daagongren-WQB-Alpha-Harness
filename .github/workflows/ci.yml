@@ -1,0 +1,43 @@
+name: WQB Harness CI
+
+on:
+  pull_request:
+    branches: [main, master]
+  push:
+    branches: [main, master]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup uv & Python 3.12
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: uv sync --dev
+
+      - name: Static syntax check
+        run: uv run python -m compileall -q wqb_harness
+
+      - name: Constitution & submission redline guard
+        run: |
+          uv run wqb state check-constitution
+          uv run python - << 'EOF'
+          import pathlib, sys
+          for fn in ("wqb_harness/cli.py", "wqb_harness/sim_runner.py",
+                     "wqb_harness/daemon_scheduler.py", "wqb_harness/migrate.py"):
+              p = pathlib.Path(fn)
+              if p.exists():
+                  txt = p.read_text(encoding="utf-8")
+                  if "submit_authorized_alphas" in txt or "/submit" in txt:
+                      print(f"REDLINE VIOLATION in {fn}", file=sys.stderr)
+                      sys.exit(1)
+          print("submission redline OK")
+          EOF
+
+      - name: Run pytest
+        run: uv run pytest -q
