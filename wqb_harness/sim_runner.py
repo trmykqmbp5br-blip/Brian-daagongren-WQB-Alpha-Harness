@@ -220,12 +220,10 @@ def run_sim(
         )
 
     # P1 §3.2: fail-closed budget check BEFORE any network request.
+    # FIX(68ee2fa): the max_legs normalization + _write_budget already ran at the
+    # top of run_sim; re-reading here only refreshes in-memory state. Do NOT write
+    # CURRENT.json again (one batch must produce a single budget write).
     budget = _read_budget(camp)
-    if max_legs is not None:
-        budget["max_legs"] = int(max_legs)
-        budget.setdefault("max_polish_legs_per_seed", 8)
-        budget.setdefault("used_legs", 0)
-        _write_budget(camp, budget)
     _max_legs = int(budget.get("max_legs", 0) or 0)
     _used_legs = int(budget.get("used_legs", 0) or 0)
     if live and _max_legs > 0 and _used_legs + len(accepted) > _max_legs:

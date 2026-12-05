@@ -322,6 +322,17 @@ def main(argv: list[str] | None = None) -> int:
         from wqb_harness import quality_gate as qg
 
         cmd = args.gate_cmd
+        from wqb_harness.core.corr_policy import self_corr_hard_max
+
+        _load_cfg = None
+
+        def _cfg():
+            nonlocal _load_cfg
+            if _load_cfg is None:
+                from wqb_harness.core.config import load_settings as _ls
+                _load_cfg = _ls()
+            return _load_cfg
+
         # P0 §2.2: selfcorr/prodcorr accept --alpha-id without --input.
         _no_input = cmd in {"selfcorr", "prodcorr"} and bool(getattr(args, "alpha_id", None))
         sims: list[SimResult] = []
@@ -333,6 +344,26 @@ def main(argv: list[str] | None = None) -> int:
                 raw = raw["results"]
             items = raw if isinstance(raw, list) else [raw]
             sims = [SimResult.model_validate(i) for i in items]
+        # FIX(68ee2fa): selfcorr with only --alpha-id (no --input/--live) must
+        # resolve the SimResult from the campaign's batch_*_results.json instead
+        # of blowing up on sims[0] with IndexError.
+        if (not sims and cmd == "selfcorr" and not getattr(args, "live", False)
+                and getattr(args, "alpha_id", None) and getattr(args, "campaign", None)):
+            _want = str(args.alpha_id)
+            _hits: list[SimResult] = []
+            for _bf in sorted((Path(args.campaign) / "batches").glob("batch_*_results.json")):
+                try:
+                    _payload = _json.loads(_bf.read_text(encoding="utf-8-sig"))
+                except (OSError, ValueError):
+                    continue
+                for _rec in (_payload.get("results", []) if isinstance(_payload, dict) else []):
+                    if str(_rec.get("alpha_id")) == _want:
+                        _hits.append(SimResult.model_validate(_rec))
+            if _hits:
+                sims = _hits[:1]
+            else:
+                print(f"gate: alpha_id={_want} not found in campaign batches", file=sys.stderr)
+                return 2
         if not sims and not _no_input:
             print("gate: empty input", file=sys.stderr)
             return 2
@@ -353,16 +384,17 @@ def main(argv: list[str] | None = None) -> int:
             if getattr(args, "live", False) and alpha_id:
                 # --live with no local sample: query platform /correlations/self.
                 from wqb_harness.core.auth import create_session_cached
-                from wqb_harness.core.config import load_settings as _ls
                 from wqb_harness.core.wqb_adapter import WQBAdapter
 
-                _cfg = _ls()
+                _cfg = _cfg()  # FIX(68ee2fa): single config source for the SC ceiling.
                 adapter = WQBAdapter(config=_cfg, session=create_session_cached(_cfg))
                 self_corr_val = adapter.check_self_correlation(alpha_id)
                 source = "platform_live"
+                sc_max = self_corr_hard_max(_cfg)
                 result = {
-                    "verdict": "PASS" if self_corr_val < 0.50 else "REJECT",
+                    "verdict": "PASS" if self_corr_val < sc_max else "REJECT",
                     "max_corr": self_corr_val, "self_corr": self_corr_val,
+                    "limit": sc_max,
                     "source": source, "evidence_rows": [], "missing_count": 0,
                 }
             else:
@@ -384,19 +416,22 @@ def main(argv: list[str] | None = None) -> int:
             ppac_val: float | None = None
             if getattr(args, "live", False) and alpha_id:
                 from wqb_harness.core.auth import create_session_cached
-                from wqb_harness.core.config import load_settings as _ls
                 from wqb_harness.core.wqb_adapter import WQBAdapter
 
                 # P0 §2.2: preflight = SC sidecar check + pc_preflight.
+                _cfg = _cfg()  # FIX(68ee2fa): single config source for every ceiling.
+                _sc_max = self_corr_hard_max(_cfg)
                 camp_arg = getattr(args, "campaign", None)
                 if camp_arg:
                     _side = Path(camp_arg) / "audits" / f"selfcorr_{alpha_id}.json"
                     _sc = _json.loads(_side.read_text(encoding="utf-8-sig")) if _side.is_file() else {}
-                    if float(_sc.get("max_corr", 1.0)) >= 0.50:
-                        print("gate prodcorr FAILED: selfcorr >= 0.50; refusing PC quota",
+                    # FIX(68ee2fa): compat both sidecar key names; a missing value
+                    # defaults to 1.0 so UNKNOWN can never be mistaken for a pass.
+                    _sc_val = _sc.get("max_corr", _sc.get("self_corr", 1.0))
+                    if float(_sc_val) >= _sc_max:
+                        print(f"gate prodcorr FAILED: selfcorr={_sc_val} >= {_sc_max}; refusing PC quota",
                               file=sys.stderr)
                         return 1
-                _cfg = _ls()
                 adapter = WQBAdapter(config=_cfg, session=create_session_cached(_cfg))
                 prod_corr_val = adapter.check_prod_correlation(alpha_id)
                 if str(getattr(args, "channel", "RA")).upper() == "PPA":
@@ -406,6 +441,18 @@ def main(argv: list[str] | None = None) -> int:
             ), prod_corr=prod_corr_val)
             result["power_pool_corr"] = ppac_val
             result["source"] = "platform_live" if getattr(args, "live", False) else "explicit"
+            # FIX(68ee2fa): PPA channel must ENFORCE the power-pool correlation,
+            # not merely record it. >= 0.50 -> REJECT; missing -> UNKNOWN.
+            if (getattr(args, "live", False)
+                    and str(getattr(args, "channel", "RA")).upper() == "PPA"):
+                _ppac_max = 0.50
+                result["ppac_limit"] = _ppac_max
+                if ppac_val is None:
+                    # Missing evidence is UNKNOWN, never a fabricated PASS (§1.1.3).
+                    result["verdict"] = "UNKNOWN"
+                    result["missing_count"] = int(result.get("missing_count") or 0) + 1
+                elif float(ppac_val) >= _ppac_max:
+                    result["verdict"] = "REJECT"
         elif cmd == "pc-preflight":
             # FIX(ced11a4-audit): wired cluster + triangle wheels, zero platform quota.
             os_pnls = _json.loads(Path(args.os_pnls).read_text(encoding="utf-8-sig")) if args.os_pnls else {}

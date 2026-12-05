@@ -781,13 +781,14 @@ def evaluate_income_quality(sim: SimResult, cfg: dict[str, Any] | None = None) -
     drawdown = getattr(sim, "drawdown", None)
     turnover = sim.turnover
     margin_bps = sim.margin_bps
+    low_margin_product = False  # FIX(68ee2fa): fallback margin*turnover below floor
     if returns is not None:
         try:
             effective = float(returns)
         except (TypeError, ValueError):
             effective = None
     else:
-        # Fallback proxy: Returns ~= margin(bp) * turnover(%) / 10000.
+        # Fallback proxy: Returns ~= margin(bp) * turnover(%) / 2000.
         # margin_tvr_product >= 100 <=> Returns >= 0.05.
         effective = None
         if margin_bps is not None and turnover is not None:
@@ -796,6 +797,10 @@ def evaluate_income_quality(sim: SimResult, cfg: dict[str, Any] | None = None) -
                 effective = product / 2000.0 if product > 0 else 0.0
                 # KB: margin(bp) * turnover(%) >= 100 <=> Returns >= 5%,
                 # so the proxy is product / 2000 (100/2000 = 0.05).
+                # FIX(68ee2fa): min_margin_tvr_product must actually gate. Check
+                # the raw product directly so a low-product alpha is rejected even
+                # when its (rounded) effective proxy happens to clear min_returns.
+                low_margin_product = product < min_product
             except (TypeError, ValueError):
                 effective = None
 
@@ -813,7 +818,7 @@ def evaluate_income_quality(sim: SimResult, cfg: dict[str, Any] | None = None) -
         # Missing evidence is UNKNOWN, never a fabricated REJECT (§1.1.3).
         # The caller increments missing_count; no hard reason is emitted.
         pass
-    elif effective < min_returns:
+    elif effective < min_returns or low_margin_product:
         hard.append("LOW_RETURNS")
         zombie = True
     elif (turnover is not None and float(turnover) < warn_below
