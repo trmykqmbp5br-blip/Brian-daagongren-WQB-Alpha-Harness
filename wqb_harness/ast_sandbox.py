@@ -71,6 +71,10 @@ class PrecheckReport:
     rejected: int
     items: list[PrecheckItem]
     batch_errors: list[str] = field(default_factory=list)
+    # V3: batch-level NOTES that do not block. A forced repair (declared symptom,
+    # gap above the near-gate band) has to leave a trace; otherwise it is
+    # indistinguishable from an ungated bypass when the batch is audited later.
+    batch_warnings: list[str] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
@@ -85,6 +89,7 @@ class PrecheckReport:
             "ok": self.ok,
             "items": [i.as_dict() for i in self.items],
             "batch_errors": self.batch_errors,
+            "batch_warnings": self.batch_warnings,
         }
 
 
@@ -468,11 +473,22 @@ def _same_skeleton_window_flood(items: list[dict], cfg: dict) -> bool:
 def _repair_mode_errors(
     draft: dict[str, Any], cfg: dict[str, Any],
     campaign_dir: str | Path | None,
+    warnings: list[str] | None = None,
 ) -> list[str]:
-    """FIX(V4): enforce repair round cap + near-gate gap from settings.yaml."""
+    """FIX(V4): enforce repair round cap + near-gate gap from settings.yaml.
+
+    V3: the gap is a WARNING, not a wall, when the caller explicitly declares a
+    symptom (--force-repair). Refusing outright meant a parent at 1.04 against
+    the 1.25 RA line - 16.8% short, i.e. exactly the near-gate seed repair exists
+    for - could never be operated on, so the only remaining move was to bypass the
+    gate with --mode probe and burn a slot unguarded. A forced repair is still
+    capped by the round limit and is reported as an audit warning.
+    """
     eg = cfg.get("expression_gate") or {}
     max_rounds = int(eg.get("precheck_repair_max_rounds", 3))
-    max_gap_pct = float(eg.get("precheck_repair_max_gap_pct", 10.0))
+    max_gap_pct = float(eg.get("precheck_repair_max_gap_pct", 25.0))
+    force = bool(draft.get("force_repair")) or str(draft.get("symptom") or "").strip() != ""
+    warn_box = warnings if warnings is not None else []
     errors: list[str] = []
     parent = str(draft.get("parent_alpha_id") or "")
     if not campaign_dir or not parent:
@@ -521,11 +537,21 @@ def _repair_mode_errors(
             gate = float(qm.get("promote_ppa_min_sharpe", 1.15))
         else:
             gate = float(qm.get("promote_ra_min_sharpe", 1.25))
-        if gate > 0 and (gate - sharpe) / gate * 100.0 > max_gap_pct:
-            errors.append(
-                f"repair near-gate gap for parent {parent}: "
-                f"sharpe={sharpe:.3f} is >{max_gap_pct:.0f}% below {gate:.2f}; use --mode explore"
-            )
+        gap_pct = ((gate - sharpe) / gate * 100.0) if gate > 0 else 0.0
+        if gap_pct > max_gap_pct:
+            if force:
+                # A declared symptom turns the gap into an auditable warning: the
+                # round cap still applies, so this cannot become infinite polish.
+                warn_box.append(
+                    f"FORCED_REPAIR_GAP: parent {parent} is {gap_pct:.1f}% below "
+                    f"{gate:.2f} (> {max_gap_pct:.0f}%); proceeding on the declared symptom"
+                )
+            else:
+                errors.append(
+                    f"repair near-gate gap for parent {parent}: "
+                    f"sharpe={sharpe:.3f} is >{max_gap_pct:.0f}% below {gate:.2f}; "
+                    "use --mode explore, or --force-repair with an explicit --symptom"
+                )
         break
     return errors
 
@@ -910,6 +936,7 @@ def precheck_batch(
 
     passed = sum(1 for i in items if i.ok)
     batch_errors: list[str] = []
+    batch_warnings: list[str] = []
     raw_items = draft.get("batch") or draft.get("expressions") or []
     item_metas = [it if isinstance(it, dict) else {"expression": str(it)} for it in raw_items]
     if str(mode) == "explore":
@@ -963,7 +990,9 @@ def precheck_batch(
         if _same_skeleton_window_flood(item_metas, cfg):
             batch_errors.append("explore batch rejected: >2 same-field same-skeleton window-only variants")
     elif str(mode) == "repair":
-        batch_errors.extend(_repair_mode_errors(draft, cfg, campaign_dir))
+        batch_errors.extend(
+            _repair_mode_errors(draft, cfg, campaign_dir, warnings=batch_warnings)
+        )
     elif str(mode) == "diagnose":
         batch_errors.extend(_diagnose_mode_errors(draft, cfg, campaign_dir))
     elif str(mode) == "robust":
@@ -971,6 +1000,7 @@ def precheck_batch(
     return PrecheckReport(
         channel=channel, total=len(items), passed=passed,
         rejected=len(items) - passed, items=items, batch_errors=batch_errors,
+        batch_warnings=batch_warnings,
     )
 
 

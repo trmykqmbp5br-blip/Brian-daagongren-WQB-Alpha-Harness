@@ -33,9 +33,11 @@ def test_verified_skeletons_operators_in_registry():
         pytest.skip("verified_skeletons.md not present")
     text_all = skel.read_text(encoding="utf-8-sig")
     # Non-registry tokens that legitimately appear in the skeleton document:
-    #   * "compare" - synthetic token this repo emits for comparison operators;
     #   * "combo_a" - the KB's documented pseudo-alias wrapper, not a platform op.
-    synthetic = {"compare", "combo_a"}
+    # The old set also carried "compare", a synthetic token the repo used to emit
+    # for comparison operators. That token was a bug (it is not a registry name and
+    # made every trade_when gate look hallucinated), so it is gone from both sides.
+    synthetic = {"combo_a"}
     # Local aliases are DEFINED in the document (combo_a = ...) and merely called
     # later; they are not operators.
     local_aliases = {

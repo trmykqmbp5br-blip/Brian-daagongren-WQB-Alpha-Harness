@@ -199,6 +199,95 @@ def _stale_block() -> dict[str, Any]:
     }
 
 
+def _next_action_tally(campaign_dir) -> dict[str, int]:
+    """Count the 5-tier routing verdicts already recorded in alpha-index.tsv."""
+    from wqb_harness.brief import resolve_campaign as _rc
+
+    camp, _ambiguous = _rc(campaign_dir)
+    if camp is None:
+        return {}
+    idx = Path(camp) / "alpha-index.tsv"
+    if not idx.is_file():
+        return {}
+    try:
+        lines = idx.read_text(encoding="utf-8-sig").splitlines()
+    except OSError:
+        return {}
+    if not lines:
+        return {}
+    header = lines[0].split("\t")
+    if "next_action" not in header:
+        return {}
+    col = header.index("next_action")
+    tally: dict[str, int] = {}
+    for line in lines[1:]:
+        cells = line.split("\t")
+        if col >= len(cells):
+            continue
+        val = cells[col].strip()
+        if not val:
+            continue
+        tally[val] = tally.get(val, 0) + 1
+    return tally
+
+
+def _pending_drafts(campaign_dir) -> list[str]:
+    """Drafts sitting in the campaign that no batch ever ran.
+
+    A written `batch_draft_b7.json` that was never simulated used to be invisible:
+    the next session read CURRENT.json, saw a spent budget, and concluded the batch
+    had run - or simply never noticed it. Listing them here costs one glob and
+    turns a silent orphan into an explicit next command.
+    """
+    from wqb_harness.brief import resolve_campaign as _rc  # self-import safe: read-only
+
+    camp, _ambiguous = _rc(campaign_dir)
+    if camp is None or not Path(camp).is_dir():
+        return []
+    drafts = sorted(Path(camp).glob("batch_draft_*.json"))
+    if not drafts:
+        return []
+    # A draft counts as consumed only when some batch record NAMES it. Falling
+    # back to matching the file name pattern is wrong: batches are numbered
+    # globally (batch_007_results.json), so "draft b7" and "batch 7" are unrelated.
+    consumed: set[str] = set()
+    batch_exprs: list[set[str]] = []
+    for res_file in Path(camp).glob("batches/batch_*_results.json"):
+        try:
+            payload = json.loads(res_file.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(payload, dict):
+            continue
+        name = str(payload.get("draft_file") or "")
+        if name:
+            consumed.add(name)
+        batch_exprs.append({
+            str(r.get("expression") or "") for r in (payload.get("results") or [])
+            if isinstance(r, dict)
+        })
+    pending: list[str] = []
+    for draft in drafts:
+        if draft.name in consumed:
+            continue
+        # Legacy batches wrote no draft_file. For those, a draft is consumed when
+        # every expression it declares already appears in one batch record.
+        try:
+            doc = json.loads(draft.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            pending.append(draft.name)
+            continue
+        exprs = [
+            str(it.get("expression") if isinstance(it, dict) else it or "")
+            for it in (doc.get("batch") or doc.get("expressions") or [])
+        ]
+        live = {e for e in exprs if e and not e.startswith("#")}
+        if live and any(live <= s for s in batch_exprs):
+            continue
+        pending.append(draft.name)
+    return pending
+
+
 def _slot_block(region: str) -> dict[str, Any]:
     """Today remaining submit slots + ATOM recovery flag."""
     from wqb_harness.core.config import load_settings
@@ -234,6 +323,8 @@ def build_brief(*, campaign_dir=None, region: str = "USA") -> dict[str, Any]:
         "knowledge_files": kb_files,
         "memory": _memory_block(campaign_dir),
         "stale": _stale_block(),
+        "pending_drafts": _pending_drafts(campaign_dir),
+        "next_actions": _next_action_tally(campaign_dir),
         "next": "按 wqb-research / wqb-generator 直接推进，无需阅读 .py 源码",
     }
 
@@ -264,6 +355,13 @@ def render_brief(brief: dict[str, Any], *, region: str = "USA") -> list[str]:
         )
     if camp.get("directives"):
         lines.append("escape=" + ",".join(str(d) for d in camp["directives"]))
+    pending = brief.get("pending_drafts") or []
+    if pending:
+        lines.append(
+            "pending_drafts=" + ",".join(pending[:3])
+            + " -> uv run wqb sim --campaign <dir> --draft campaigns/<dir>/"
+            + pending[0]
+        )
     if not camp["sha256_ok"] and camp.get("reason"):
         lines.append("campaign_check=FAIL " + str(camp["reason"]))
     files = brief.get("knowledge_files") or []
@@ -279,6 +377,15 @@ def render_brief(brief: dict[str, Any], *, region: str = "USA") -> list[str]:
     gaps = memory.get("empty_buckets") or []
     if gaps:
         lines.append("explore_gaps=" + ", ".join(str(g) for g in gaps[:3]))
+    # V2: the routing tally. Without it the operator sees raw Sharpes and has to
+    # re-derive which of the five tiers each candidate belongs to - which is exactly
+    # how four modules ended up disagreeing about the same seed.
+    gate_tally = brief.get("next_actions") or {}
+    if gate_tally:
+        lines.append(
+            "next_actions="
+            + " ".join(k + ":" + str(v) for k, v in sorted(gate_tally.items()))
+        )
     cooldown = memory.get("cooldown_buckets") or []
     if cooldown:
         lines.append("cooldown_buckets=" + ", ".join(str(c) for c in cooldown))

@@ -26,6 +26,22 @@ from wqb_harness.core.task_exchange import TaskExchange
 logger = logging.getLogger(__name__)
 
 
+def _mock_quick_sharpe_line() -> float:
+    """The QUICK candidate line, read from config (never a literal in a prompt).
+
+    A mock response is still a template that a real session may copy, so it must not
+    carry a frozen threshold: the shipped value moved 1.25 -> 0.80 and every doc or
+    prompt that restated it silently went stale.
+    """
+    try:
+        from wqb_harness.core.config import load_settings
+
+        return float((load_settings().get("quick_mode") or {}).get(
+            "candidate_min_sharpe", 0.80))
+    except Exception:  # noqa: BLE001 - a mock must never crash on config load
+        return 0.80
+
+
 def _mock_slots(
     *,
     expected_conv: int,
@@ -203,7 +219,14 @@ def build_dry_run_mock_handler(exchange: TaskExchange) -> Any:
                 "spec_name": f"mock_{payload.get('dataset_id', 'ds')}",
                 "slot_type": "PURE_ATOM",
                 "economic_thesis": "Relative value and momentum dislocation across clean dataset signals.",
-                "falsification_rule": "Reject if Quick Sharpe < 1.25 or negative control outperforms.",
+                # V5: the threshold comes from settings, never restated here. The old
+                # hard-coded 1.25 was copied verbatim out of this mock into a real
+                # hypothesis card, and it no longer matches candidate_min_sharpe.
+                "falsification_rule": (
+                    "Reject if Quick Sharpe < "
+                    + str(_mock_quick_sharpe_line())
+                    + " or negative control outperforms."
+                ),
                 "kb_citations": ["DT-WQR-001"],
                 "rationale": "Grounded in Pyramid KB Level 1-4 rules using normalized ts_rank and zscore.",
                 "pillars": {"p1": p1, "p2": p2},

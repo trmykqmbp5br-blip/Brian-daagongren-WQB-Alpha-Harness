@@ -229,6 +229,12 @@ def preflight_check_alpha(
             # Bug 4 fix: omitting this fell back to the 0.70 default, so the submitter
             # silently accepted anything the ranker had already rejected at 0.50.
             self_corr_hard_max=self_corr_ceiling,
+            # V5: the fee cushion is per REGION and per CHANNEL. Without these the
+            # gate compared a DEU alpha against a USA floor and could not tell a
+            # PPA tag decision from a submission veto.
+            region=str(row_dict.get("region") or "USA"),
+            channel=str(row_dict.get("channel") or "RA"),
+            cfg=cfg,
         )
         row_dict["genius_net_impact"] = genius_res
         if not genius_res.get("passed", True):

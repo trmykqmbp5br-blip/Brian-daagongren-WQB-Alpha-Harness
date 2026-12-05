@@ -104,6 +104,8 @@ def test_fastexpr_ternary_logic_and_multistatement_local_vars() -> None:
     ops, fields = extract_identifiers(repaired)
     # P1-5: comparison / boolean operators are counted too (they were previously
     # invisible, which under-reported operator diversity for ternary expressions).
-    assert ops == {"rank", "ts_mean", "compare", "and"}
+    # BUG: the comparison must map onto a REAL registry name ("greater"), not the
+    # synthetic token "compare" that made every trade_when gate look hallucinated.
+    assert ops == {"rank", "ts_mean", "greater", "and"}
     # Local variables x and y must NOT be flagged as fields
     assert fields == {"close", "volume"}

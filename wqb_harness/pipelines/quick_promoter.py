@@ -107,8 +107,8 @@ def translate_quick_to_full_readiness(
             cm = measure_expression_complexity(expr, delay=1)
             # PPA admission is the UNIQUE-operator cap, not the call count.
             if cm.genius_distinct_ops <= 8 and cm.field_count <= 3:
-                min_ppa_sh = float(qcfg.get("promote_ppa_min_sharpe", 1.25))
-                min_ppa_fit = float(qcfg.get("promote_ppa_min_fitness", 0.70))
+                min_ppa_sh = float(qcfg.get("promote_ppa_min_sharpe", 1.15))
+                min_ppa_fit = float(qcfg.get("promote_ppa_min_fitness", 0.60))
                 min_ppa_mgn = max(5.0, float(min_margin) * 0.5)
                 if sharpe >= min_ppa_sh and fitness >= min_ppa_fit and margin_bps >= min_ppa_mgn:
                     return True, "ppa_eligible"
@@ -117,14 +117,14 @@ def translate_quick_to_full_readiness(
             pass
 
     base_sh = float(
-        qcfg.get("promote_d0_ra_min_sharpe", 1.80)
+        qcfg.get("promote_d0_ra_min_sharpe", 1.55)
         if int(cand_delay) == 0
-        else qcfg.get("promote_ra_min_sharpe", 1.50)
+        else qcfg.get("promote_ra_min_sharpe", 1.25)
     )
     base_fit = float(
-        qcfg.get("promote_d0_ra_min_fitness", 1.30)
+        qcfg.get("promote_d0_ra_min_fitness", 1.00)
         if int(cand_delay) == 0
-        else qcfg.get("promote_ra_min_fitness", 1.00)
+        else qcfg.get("promote_ra_min_fitness", 0.75)
     )
     if margin_bps < float(min_margin) or sharpe < base_sh or fitness < base_fit:
         return False, "ra_or_margin"
@@ -133,7 +133,7 @@ def translate_quick_to_full_readiness(
         return True, "ra_strict"
 
     translatable = {"LOW_SHARPE", "LOW_FITNESS", "LOW_2Y_SHARPE", "IS_LADDER_SHARPE"}
-    min_2y = float(qcfg.get("promote_min_2y_sharpe", 0.70))
+    min_2y = float(qcfg.get("promote_min_2y_sharpe", 0.50))
     disc = float(
         qcfg.get("promote_ra_atom_limit_discount", 0.68)
         if is_single_dataset
@@ -232,12 +232,12 @@ def promote_quick_candidates(
     reg_cfg = get_region_config(full_cfg, reg)
 
     query_min_sh = min(
-        float(qcfg.get("promote_ppa_min_sharpe", 1.25)),
-        float(qcfg.get("promote_ra_min_sharpe", 1.50)),
+        float(qcfg.get("promote_ppa_min_sharpe", 1.15)),
+        float(qcfg.get("promote_ra_min_sharpe", 1.25)),
     )
     query_min_fit = min(
-        float(qcfg.get("promote_ppa_min_fitness", 0.70)),
-        float(qcfg.get("promote_ra_min_fitness", 1.00)),
+        float(qcfg.get("promote_ppa_min_fitness", 0.60)),
+        float(qcfg.get("promote_ra_min_fitness", 0.75)),
     )
     min_margin = float(reg_cfg.get("margin_min_bps", 15.0))
     dedup_corr = float(qcfg.get("dedup_vs_existing_corr", 0.80))

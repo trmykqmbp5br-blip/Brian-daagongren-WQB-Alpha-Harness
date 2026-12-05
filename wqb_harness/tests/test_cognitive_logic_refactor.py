@@ -256,20 +256,28 @@ def test_end_gate_uses_mean_not_every_year():
     s = SimSettings(region="USA", universe="TOP3000", delay=1)
 
     def _sim(sharpes):
+        # V5: min_valid_years=5, so the fixture spans 5 years. The RULE under test is
+        # the recent-3Y MEAN, not the year count - a 3-year fixture would now trip
+        # SHORT_HISTORY_REJECT before the mean rule was ever evaluated.
         return SimResult(
             alpha_id="X", expression="rank(close)", settings=s,
             yearly_stats=[
-                {"year": 2022 + i, "sharpe": sh, "pnl": 0.01}
+                {"year": 2020 + i, "sharpe": sh, "pnl": 0.01}
                 for i, sh in enumerate(sharpes)
             ],
         )
 
     # Ordinary annual noise around a genuine 2.0 signal: PASS.
-    ok = end_gate(_sim([2.3, 1.25, 2.1]), channel="RA")
+    ok = end_gate(_sim([2.2, 2.4, 2.3, 1.25, 2.1]), channel="RA")
     assert ok["verdict"] == "PASS", ok["end_segment_health"]["reasons"]
     # A genuinely losing recent year: CLOSE.
-    bad = end_gate(_sim([2.3, -0.3, 1.8]), channel="RA")
+    bad = end_gate(_sim([2.2, 2.4, 2.3, -0.3, 1.8]), channel="RA")
     assert bad["verdict"] == "CLOSE"
+    # V5: fewer than min_valid_years real years cannot support a submission claim,
+    # however good they look.
+    short = end_gate(_sim([2.3, 1.25, 2.1]), channel="RA")
+    assert short["verdict"] == "CLOSE"
+    assert short["end_segment_health"]["short_history"] is True
 
 
 def test_decay_grid_never_forces_zero_for_slow_factors():

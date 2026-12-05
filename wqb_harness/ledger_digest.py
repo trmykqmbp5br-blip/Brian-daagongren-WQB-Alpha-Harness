@@ -27,6 +27,10 @@ INDEX_COLUMNS = (
     # P1-4: repair-mode lineage. Without these the repair-round cap and the per-parent
     # polish budget had nothing to count, so both limits were silently inert.
     "parent_alpha_id", "mode", "channel",
+    # V2: the 5-tier routing verdict. It lived only inside gate output, so the
+    # ledger showed a raw Sharpe with no statement about what the next round is
+    # allowed to do with it - and every reader re-derived a different answer.
+    "next_action",
 )
 
 
@@ -39,6 +43,29 @@ def _cell(record: dict[str, Any], col: str) -> str:
             val = settings.get(col)
     text = "" if val is None else str(val)
     return text.replace("\t", " ").replace("\r", " ").replace("\n", " ")
+
+
+def _next_action_cell(record: dict[str, Any]) -> str:
+    """V2: the 5-tier routing verdict for this record (empty when unknowable).
+
+    Derived from the record's own numbers so the ledger and the gate can never
+    disagree, and so a later reader does not have to re-derive a threshold.
+    """
+    from wqb_harness.core.gates import classify_next_round_action
+    from wqb_harness.core.models import SimResult
+
+    try:
+        sim = SimResult.model_validate(record)
+    except Exception:  # noqa: BLE001 - a half-written record is simply unlabelled
+        return ""
+    try:
+        verdict = classify_next_round_action(
+            sim,
+            channel=str(record.get("channel") or "RA"),
+        )
+    except Exception:  # noqa: BLE001
+        return ""
+    return str(verdict.get("next_action") or "")
 
 
 def _rank_score(record: dict[str, Any]) -> str:
@@ -172,6 +199,12 @@ def refresh_index(campaign_dir: str | Path) -> dict[str, Any]:
         base = []
         for c in INDEX_COLUMNS:
             if c == "rank_score":
+                continue
+            if c == "next_action":
+                val = _cell(rec, c) or _next_action_cell(rec)
+                if not val and fill.get(c):
+                    val = fill[c]
+                base.append(val)
                 continue
             val = _cell(rec, c)
             # Never overwrite a real batch value with an empty audit cell.

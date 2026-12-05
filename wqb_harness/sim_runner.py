@@ -103,7 +103,14 @@ def _enforce_track_budget(
                 "max_legs": existing, "requested_max_legs": requested,
                 "pool": "audit" if use_audit else "discovery",
             }
-        effective = min(requested, existing)
+        # BUG: this used to be ``effective = min(requested, existing)`` and then
+        # WRITE ``effective`` back into CURRENT.json. Passing --max-legs 8 once -
+        # a per-batch guard rail, not a track decision - permanently shrank the
+        # track cap from 100 to 8, and every later attempt to restore it hit
+        # BUDGET_ESCALATION_FORBIDDEN, i.e. the track locked itself out. An
+        # already-initialised cap is now the ONLY authority; --max-legs below it
+        # is treated purely as this batch's ceiling and never persisted.
+        effective = existing
     else:
         effective = min(requested, default_for_pool)
     budget[cap_key] = effective
@@ -118,6 +125,19 @@ def _enforce_track_budget(
     if not dry_run:
         _write_budget(camp, budget)
     used = int(budget.get(used_key, 0) or 0)
+    # The per-batch guard rail: --max-legs still caps THIS BATCH (incoming legs),
+    # even though it never rewrites the track cap. Comparing it against the
+    # cumulative ``used`` instead would make any track already past that number
+    # permanently unusable, which is the bug this guard exists to avoid.
+    batch_ceiling = min(effective, requested)
+    if int(incoming_legs) > batch_ceiling:
+        return {
+            "ok": False, "stage": "budget", "code": "BATCH_CEILING_EXCEEDED",
+            "used_legs": used, "max_legs": effective, "batch_legs": int(incoming_legs),
+            "batch_ceiling": batch_ceiling,
+            "next_action": f"split the batch to <= {batch_ceiling} legs",
+            "pool": "audit" if use_audit else "discovery",
+        }
     if used + int(incoming_legs) > effective:
         return {
             "ok": False, "stage": "budget", "code": TRACK_BUDGET_EXHAUSTED,
@@ -526,6 +546,11 @@ def run_sim(
             "channel": channel,
             "mode": type(adapter).__name__,
             "precheck_mode": str(mode),
+            # WHICH draft produced this batch. Without it a written-but-never-run
+            # batch_draft_*.json is indistinguishable from a consumed one, so the
+            # briefing either nagged about a finished draft or stayed silent about
+            # an orphan that had already been paid for.
+            "draft_file": Path(draft_path).name,
             "parent_alpha_id": _parent or None,
             "settings": settings.model_dump(mode="json"),
             "partial": partial,

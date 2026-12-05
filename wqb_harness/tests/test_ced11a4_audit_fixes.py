@@ -45,10 +45,13 @@ def test_h03_no_hardcoded_year_stale():
     dates = [f"2023-01-{d+1:02d}" for d in range(30)]
     sim = SimResult(alpha_id="A1", expression="rank(close)",
                     settings=SimResult.model_fields["settings"].annotation(),
-                    yearly_stats=[{"year": 2023, "sharpe": 2.0}],
+                    # V5: 5 real years, because a shorter history is now its OWN
+                    # rejection (SHORT_HISTORY_REJECT). The rule under test here is
+                    # that the tail is judged by FLAT DAYS, not by "2026 - last_year".
+                    yearly_stats=[{"year": y, "sharpe": 2.0} for y in range(2019, 2024)],
                     pnl_series={d: float(i) for i, d in enumerate(dates)})
     out = end_gate(sim)
-    assert out["verdict"] != "CLOSE"  # 2023 IS table must not be killed
+    assert out["verdict"] != "CLOSE"  # the 2023 IS table must not be killed
 
 
 def test_h04_token_replay_and_live(monkeypatch, tmp_path):

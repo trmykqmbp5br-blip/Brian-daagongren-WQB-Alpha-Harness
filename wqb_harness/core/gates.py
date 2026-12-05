@@ -626,6 +626,24 @@ def evaluate_evidence_completeness(
     }
 
 
+def _region_margin_floors(
+    cfg: dict[str, Any] | None, *, region: str, delay: int, channel: str,
+) -> tuple[float, float]:
+    """Return ``(hard_margin_floor_bps, ppa_tag_floor_bps)`` for one region.
+
+    V5: the submission gate used two hard-coded literals (8.0 / 12.0) for every
+    region, so a DEU alpha (floor 15) could pass the fee-cushion check at 9 bps and
+    a USA alpha (floor 8) was vetoed at 9.7. Both numbers now come from
+    ``settings.yaml -> regions.<R>.margin_min_bps``, and the PPA tag floor is the
+    documented half-of-region rule (never below 5 bps).
+    """
+    cfg = cfg if cfg is not None else load_settings()
+    region_cfg = get_region_config(cfg, str(region or "USA"))
+    hard = float(region_cfg.get("margin_min_bps", 15.0))
+    ppa_tag = max(5.0, hard * 0.5)
+    return (hard, ppa_tag)
+
+
 def evaluate_genius_net_impact(
     expression: str,
     *,
@@ -636,6 +654,11 @@ def evaluate_genius_net_impact(
     self_corr: float | None = None,
     pc_hard_max: float = 0.70,
     self_corr_hard_max: float = 0.70,
+    # V5: the fee cushion is a REGION fact. Callers that know which market the
+    # alpha belongs to must say so; the defaults keep older callers working.
+    region: str = "USA",
+    channel: str = "RA",
+    cfg: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Genius Net-Impact pre-submit quantitative gate & effective op/field counter (Post 45271583845783).
 
@@ -651,6 +674,10 @@ def evaluate_genius_net_impact(
     The previous implementation walked only ``ast.Call`` nodes and counted *calls*, which
     under-counted infix arithmetic and over-counted repeated operators.
     """
+    # Resolve the config ONCE: the region floor, the turnover ceiling and the PPA tag
+    # floor all read settings.yaml, and a None here silently disabled every one of
+    # them (the previous literals needed no config, so the miss never showed).
+    cfg = cfg if cfg is not None else load_settings()
     eff_ops = 0
     eff_field_cnt = 0
     eff_calls = 0
@@ -675,13 +702,45 @@ def evaluate_genius_net_impact(
         t_val = float(turnover)
         tvr_frac = t_val / 100.0 if t_val > 2.0 else t_val
 
-    if int(delay) == 1 and margin_bps is not None:
+    # V5: the fee floor is a REGION fact, not a constant. The old 8.0 / 12.0 literals
+    # told a EUR alpha (floor 10) that 8 bps was fine and a DEU alpha (floor 15) the
+    # same, so the gate either waved through an expensive-market alpha or vetoed a
+    # cheap-market one. Read regions.<R>.margin_min_bps, defaulting to the strictest
+    # shipped floor when the region is unknown.
+    if margin_bps is not None:
         m_val = float(margin_bps)
-        if m_val < 8.0 and not (tvr_frac is not None and tvr_frac <= 0.06 and m_val >= 6.0):
-            vetoes.append(f"LOW_FEE_CUSHION: D1 margin {m_val:.1f} bps < 8.0 bps")
+        margin_floor, erosion_floor = _region_margin_floors(cfg, region=region,
+                                                           delay=int(delay),
+                                                           channel=channel)
+        # On a PPA slot a thin margin is NOT a death sentence: the alpha can still be
+        # submitted, it just must not carry PowerPoolSelected. Vetoing it threw away
+        # submittable alphas, which is the whole reason PPA has a lower margin line.
+        # The PPA line is the documented half-of-region rule (never below 5 bps).
+        floor_for_channel = erosion_floor if channel == "PPA" else margin_floor
+        below = m_val < floor_for_channel and not (
+            tvr_frac is not None and tvr_frac <= 0.06
+            and m_val >= floor_for_channel * 0.75
+        )
+        if below and channel == "PPA":
+            warnings.append(
+                "SUBMIT_WITHOUT_PPA_TAG_RECOMMENDED: margin "
+                + format(m_val, ".1f") + " bps < " + format(floor_for_channel, ".1f")
+                + " bps (PPA tag floor, " + str(region).upper() + ")"
+            )
+        elif below:
+            vetoes.append(
+                "LOW_FEE_CUSHION: margin " + format(m_val, ".1f") + " bps < "
+                + format(floor_for_channel, ".1f") + " bps ("
+                + str(region).upper() + " " + str(channel).upper() + ")"
+            )
 
     if tvr_frac is not None:
-        if tvr_frac > 0.45 or (tvr_frac > 0.30 and margin_bps is not None and float(margin_bps) < 12.0):
+        _tvr_hard = float((cfg.get("anti_overfit_and_dedup") or {}).get("max_turnover", 0.45))
+        _margin_for_tvr = float((cfg.get("anti_overfit_and_dedup") or {}).get(
+            "high_turnover_margin_floor_bps", 12.0))
+        if tvr_frac > _tvr_hard or (
+            tvr_frac > 0.30 and margin_bps is not None and float(margin_bps) < _margin_for_tvr
+        ):
             vetoes.append(f"HIGH_TURNOVER_EROSION: turnover={tvr_frac:.1%}, margin={margin_bps}")
 
     # P1-3: the veto thresholds come from family_strategy (via corr_policy), so editing
@@ -756,6 +815,204 @@ def largest_remainder_allocate(
 INCOME_QUALITY_PRESCRIPTION = (
     "SWITCH_NEUTRALIZATION_OR_REMOVE_TRADE_WHEN_NEG1_DO_NOT_INCREASE_DECAY"
 )
+
+
+# ---------------------------------------------------------------------------
+# V2/V5: the ONE deterministic answer to "what happens to this alpha next?"
+# ---------------------------------------------------------------------------
+# Before this, four separate places each had their own opinion (quick_promoter,
+# simulate_candidates, symptom_optimizer, the repair near-gate check) and they
+# disagreed. An alpha at Sharpe 0.80 was simultaneously "promotable" to one
+# module and "not a candidate" to another, so the same seed was retried, dropped
+# or promoted depending on which code path happened to see it last.
+NEXT_ACTIONS = (
+    "DROP_HARD",           # structurally dead: flatline / UNITS / zombie / extreme concentration
+    "DROP_WEAK",           # no signal at all - and only once >=4 operator families agree
+    "NEXT_ROUND_DIAGNOSE", # alive but under-powered: settings sweep, then re-measure
+    "NEXT_ROUND_REPAIR",   # near the line: symptom surgery, <=3 rounds, <=8 legs
+    "PROMOTE_FULL",        # cleared the QUICK line: spend the audit reserve on FULL
+)
+
+# Structural defects no repair can fix. Mirrors _HARD_DISQUALIFYING_CHECKS minus
+# the concentration case, which needs the measured share to decide.
+_HARD_UNFIXABLE_CHECKS = frozenset({"UNITS"})
+# Weight concentration above this share is not a fixable tilt: the alpha is one
+# position wearing a portfolio costume (Post 29878528858135).
+CONCENTRATION_FATAL_SHARE = 0.50
+
+
+def _channel_promote_line(cfg: dict[str, Any], channel: str, delay: int) -> tuple[float, float]:
+    """Return ``(min_sharpe, min_fitness)`` for the FULL promotion line.
+
+    Read entirely from settings.yaml; ATOM applies the documented discount, and the
+    two product lines (RA vs PPA) never share a number because the platform quota
+    they consume is not the same.
+    """
+    qm = cfg.get("quick_mode") or {}
+    ch = str(channel or "RA").upper()
+    if int(delay or 0) == 0:
+        return (float(qm.get("promote_d0_ra_min_sharpe", 1.55)),
+                float(qm.get("promote_d0_ra_min_fitness", 1.00)))
+    if ch == "PPA":
+        return (float(qm.get("promote_ppa_min_sharpe", 1.15)),
+                float(qm.get("promote_ppa_min_fitness", 0.60)))
+    sh = float(qm.get("promote_ra_min_sharpe", 1.25))
+    fit = float(qm.get("promote_ra_min_fitness", 0.75))
+    if ch == "ATOM":
+        disc = float(qm.get("promote_ra_atom_limit_discount", 0.68))
+        sh *= disc
+        fit *= disc
+    return (sh, fit)
+
+
+def classify_next_round_action(
+    sim: SimResult,
+    *,
+    channel: str = "RA",
+    cfg: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Deterministic 5-tier routing verdict for one simulated alpha.
+
+    The tiers are NON-COMPENSATORY: an alpha falls into the FIRST tier it matches,
+    and a higher metric can never buy back a lower tier. Every verdict carries the
+    numbers it was decided on, so a later reader never has to re-derive them.
+
+    D1 / D0 thresholds (the D0 lane runs the same rules, shifted, because it has no
+    IS-LADDER relief and its promotion line is stricter):
+
+      DROP_HARD            flatline / dead / UNITS / turnover<1% / concentration>50%
+      DROP_WEAK            |Sharpe| < 0.60              (D0 < 0.90)
+      NEXT_ROUND_DIAGNOSE  0.60 <= |Sharpe| < 0.80, or Sharpe <= -0.80 (D0 0.90-1.15)
+      NEXT_ROUND_REPAIR    Sharpe >= 0.80 and Fitness >= 0.45, below the FULL line
+      PROMOTE_FULL         cleared the FULL line (0.05 Sharpe tolerance on the line)
+    """
+    cfg = cfg if cfg is not None else load_settings()
+    ch = str(channel or "RA").upper()
+    delay = int(getattr(sim.settings, "delay", 1) or 0)
+    sharpe = sim.sharpe
+    fitness = sim.fitness
+    turnover = sim.turnover
+
+    def _out(action: str, *reasons: str, **extra: Any) -> dict[str, Any]:
+        row: dict[str, Any] = {
+            "alpha_id": sim.alpha_id,
+            "next_action": action,
+            "channel": ch,
+            "delay": delay,
+            "sharpe": sharpe,
+            "fitness": fitness,
+            "turnover": turnover,
+            "reasons": [r for r in reasons if r],
+        }
+        row.update(extra)
+        return row
+
+    # --- tier 1: structurally dead ---------------------------------------
+    flat, flat_reason = detect_step_flatline_pnl(sim.pnl_series, pnl_is_cumulative=True)
+    dead, dead_reason = is_dead_or_invalid_alpha(sim, cfg, pnl_is_cumulative=True)
+    if flat or dead:
+        return _out("DROP_HARD", flat_reason, dead_reason)
+    income = evaluate_income_quality(sim, cfg)
+    if income.get("hard_reasons"):
+        return _out("DROP_HARD", *(income.get("hard_reasons") or []),
+                    income_quality=income)
+    for chk in sim.checks or []:
+        if not isinstance(chk, dict):
+            continue
+        name = str(chk.get("name") or "").strip().upper()
+        if str(chk.get("result") or "").strip().upper() != "FAIL":
+            continue
+        if name in _HARD_UNFIXABLE_CHECKS:
+            return _out("DROP_HARD", name + " FAIL is not repairable")
+        if name == "CONCENTRATED_WEIGHT":
+            try:
+                share = float(chk.get("value") or 0.0)
+            except (TypeError, ValueError):
+                share = 0.0
+            # Older reports carry the share as a percentage, newer ones as a fraction.
+            frac = share / 100.0 if share > 1.0 else share
+            if frac > CONCENTRATION_FATAL_SHARE:
+                return _out(
+                    "DROP_HARD",
+                    "CONCENTRATED_WEIGHT " + str(share)
+                    + " > " + str(int(CONCENTRATION_FATAL_SHARE * 100)) + "%",
+                )
+
+    # --- no usable metrics: UNKNOWN is not a tier -------------------------
+    if sharpe is None or fitness is None:
+        return _out(
+            "NEXT_ROUND_DIAGNOSE",
+            "MISSING_EVIDENCE: sharpe/fitness absent, tiering impossible",
+        )
+
+    sh = abs(float(sharpe))
+    fit = float(fitness)
+    d0 = delay == 0
+    weak_cut = 0.90 if d0 else 0.60
+    diag_floor = 1.15 if d0 else 0.80
+    promote_sh, promote_fit = _channel_promote_line(cfg, ch, delay)
+
+    # --- tier 2: no signal -------------------------------------------------
+    if sh < weak_cut:
+        return _out(
+            "DROP_WEAK",
+            "|sharpe| " + format(sh, ".3f") + " < " + format(weak_cut, ".2f")
+            + " (" + ("D0" if d0 else "D1") + " weak floor)",
+            # A single operator family failing proves nothing about the FIELD;
+            # only >=4 families failing counts as evidence (Post 42525132903831).
+            verdict_scope="family_only",
+        )
+
+    # --- tier 3: strong negative, or alive but far from the line ------------
+    if float(sharpe) <= -diag_floor or sh < diag_floor:
+        reasons = []
+        if float(sharpe) <= -diag_floor:
+            reasons.append(
+                "sharpe " + format(float(sharpe), ".3f")
+                + " <= -" + format(diag_floor, ".2f") + ": FLIP_CANDIDATE"
+            )
+        else:
+            reasons.append(
+                "|sharpe| " + format(sh, ".3f") + " in ["
+                + format(weak_cut, ".2f") + ", " + format(diag_floor, ".2f") + ")"
+            )
+        return _out(
+            "NEXT_ROUND_DIAGNOSE", *reasons,
+            flip_candidate=float(sharpe) <= -diag_floor,
+            max_legs=6,
+            allowed_axis=["universe", "neutralization", "decay"],
+        )
+
+    # --- tier 5 first: a cleared alpha is never demoted by a lesser tier ----
+    if float(sharpe) >= promote_sh - 0.05 and fit >= promote_fit:
+        return _out(
+            "PROMOTE_FULL",
+            "sharpe " + format(float(sharpe), ".3f") + " >= "
+            + format(promote_sh - 0.05, ".2f") + " and fitness "
+            + format(fit, ".3f") + " >= " + format(promote_fit, ".2f"),
+            promote_line={"sharpe": promote_sh, "fitness": promote_fit},
+        )
+
+    # --- tier 4: near the line ---------------------------------------------
+    if fit < 0.45:
+        # Real Sharpe with no fitness is a leverage problem, not a repair problem:
+        # normalise risk first, do not start cutting the signal.
+        return _out(
+            "NEXT_ROUND_DIAGNOSE",
+            "sharpe " + format(float(sharpe), ".3f")
+            + " is above the repair line but fitness " + format(fit, ".3f")
+            + " < 0.45 (risk-scaled return too low)",
+            max_legs=6,
+            allowed_axis=["neutralization", "decay"],
+        )
+    return _out(
+        "NEXT_ROUND_REPAIR",
+        "sharpe " + format(float(sharpe), ".3f") + " >= "
+        + format(diag_floor, ".2f") + " but below " + format(promote_sh, ".2f"),
+        max_rounds=3,
+        max_legs=8,
+        dedup_corr=0.50,
+    )
 
 
 def evaluate_income_quality(sim: SimResult, cfg: dict[str, Any] | None = None) -> dict[str, Any]:

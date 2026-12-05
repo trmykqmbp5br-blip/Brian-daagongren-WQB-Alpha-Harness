@@ -614,8 +614,11 @@ def record_results(
     full_cfg = cfg if cfg is not None else load_settings()
     strict_names = set(full_cfg.get("ra_strict_check_names", [])) or None
     quick_cfg = full_cfg.get("quick_mode") or {}
-    cand_sh = float(quick_cfg.get("candidate_min_sharpe", 1.25))
-    cand_fit = float(quick_cfg.get("candidate_min_fitness", 0.70))
+    # V5: the fallbacks must equal the shipped settings.yaml values. They used to be
+    # 1.25 / 0.70, i.e. the pre-2026 thresholds, so ANY caller whose config was
+    # missing the key silently graded against the old, unreachable bar.
+    cand_sh = float(quick_cfg.get("candidate_min_sharpe", 0.80))
+    cand_fit = float(quick_cfg.get("candidate_min_fitness", 0.50))
     baseline_cache: dict[str, PortfolioBaseline] = {}
 
     for idx, res in enumerate(results):
@@ -634,8 +637,8 @@ def record_results(
         if is_quick:
             cand_dly = int(getattr(res.settings, "delay", 1))
             if cand_dly == 0:
-                eff_cand_sh = float(quick_cfg.get("candidate_d0_min_sharpe", 1.65))
-                eff_cand_fit = float(quick_cfg.get("candidate_d0_min_fitness", 1.00))
+                eff_cand_sh = float(quick_cfg.get("candidate_d0_min_sharpe", 1.35))
+                eff_cand_fit = float(quick_cfg.get("candidate_d0_min_fitness", 0.80))
             else:
                 eff_cand_sh = cand_sh
                 eff_cand_fit = cand_fit

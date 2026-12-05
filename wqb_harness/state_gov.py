@@ -287,6 +287,95 @@ def verify_capsule(campaign_dir: str | Path) -> dict[str, Any]:
 
 
 # --- Gap 5: ladder escape counters (deterministic state machine) -----------
+def rollover_round(
+    campaign_dir: str | Path,
+    *,
+    max_legs: int | None = None,
+    force: bool = False,
+) -> dict[str, Any]:
+    """Start a new mining round on the SAME track, keeping the audit trail.
+
+    There was no legal way to carry a track past its leg budget: `used_legs` only
+    ever grew, and raising `--max-legs` is (correctly) refused as escalation. A
+    second round therefore had to be a brand-new campaign, throwing away the
+    dataset priors, dead-path evidence and repair lineage the first round had
+    accumulated. This rolls the counter over instead:
+
+      * previous `used_legs` is APPENDED to `prior_rounds_used_legs` (never
+        overwritten, so the whole history stays auditable),
+      * `round_id` increments, `used_legs` / `audit_used_legs` reset to 0,
+      * per-round polish counters are archived next to them,
+      * `max_legs` may be set explicitly for the new round (this is the ONLY
+        sanctioned way to change the cap),
+      * CURRENT.json is re-signed, so `verify-current` still passes.
+
+    Refuses to roll a round that never spent a leg (nothing to archive) unless
+    ``force`` is passed, because a no-op rollover would silently erase the
+    evidence that a round was already closed.
+    """
+    from wqb_harness.core.task_exchange import atomic_write_text
+
+    camp = Path(campaign_dir)
+    path = camp / "CURRENT.json"
+    if not path.is_file():
+        return {"ok": False, "reason": "CURRENT.json missing"}
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError) as exc:
+        return {"ok": False, "reason": f"CURRENT.json invalid JSON: {exc}"}
+    if not isinstance(doc, dict):
+        return {"ok": False, "reason": "CURRENT.json not an object"}
+
+    extra = doc.get("extra") if isinstance(doc.get("extra"), dict) else {}
+    budget = extra.get("budget") if isinstance(extra.get("budget"), dict) else {}
+    used = int(budget.get("used_legs", 0) or 0)
+    audit_used = int(budget.get("audit_used_legs", 0) or 0)
+    if used == 0 and audit_used == 0 and not force:
+        return {
+            "ok": False,
+            "reason": (
+                "round has spent 0 legs (used_legs=0, audit_used_legs=0); nothing "
+                "to archive. Pass --force only if you are certain this round is over."
+            ),
+            "used_legs": used,
+        }
+
+    prior = list(budget.get("prior_rounds_used_legs") or [])
+    prior.append({
+        "round_id": int(budget.get("round_id", 1) or 1),
+        "used_legs": used,
+        "audit_used_legs": audit_used,
+        "max_legs": int(budget.get("max_legs", 0) or 0),
+        "audit_max_legs": int(budget.get("audit_max_legs", 0) or 0),
+        "polish_legs_by_parent": dict(budget.get("polish_legs_by_parent") or {}),
+    })
+    budget["prior_rounds_used_legs"] = prior
+    budget["round_id"] = int(budget.get("round_id", 1) or 1) + 1
+    budget["used_legs"] = 0
+    budget["audit_used_legs"] = 0
+    budget["polish_legs_by_parent"] = {}
+    if max_legs is not None:
+        if int(max_legs) <= 0:
+            return {"ok": False, "reason": "--max-legs must be positive"}
+        budget["max_legs"] = int(max_legs)
+    extra["budget"] = budget
+    doc["extra"] = extra
+    doc.pop("sha256", None)
+    body = json.dumps(doc, ensure_ascii=False, sort_keys=True, indent=2)
+    if len(body.encode("utf-8")) > CURRENT_LIMIT_BYTES:
+        return {"ok": False, "reason": f"CURRENT.json exceeds {CURRENT_LIMIT_BYTES} bytes"}
+    doc["sha256"] = hashlib.sha256(body.encode("utf-8")).hexdigest()
+    atomic_write_text(path, json.dumps(doc, ensure_ascii=False, sort_keys=True, indent=2))
+    return {
+        "ok": True,
+        "round_id": budget["round_id"],
+        "used_legs": 0,
+        "prior_rounds_used_legs": prior,
+        "max_legs": int(budget.get("max_legs", 0) or 0),
+        "sha256": doc["sha256"],
+    }
+
+
 def update_campaign_counters(campaign_dir, *, dataset, checks, full_sharpe_ok,
                              two_year_sharpe, full_gate_passed, tech_fail=False,
                              leg_count=0, cfg=None):
@@ -617,6 +706,16 @@ def register(subparsers: object) -> None:
     scp.add_argument("--note", required=True)
     vcp = ss.add_parser("verify-capsule", help="Fail-closed capsule verification")
     vcp.add_argument("--campaign", required=True)
+    rr = ss.add_parser(
+        "rollover-round",
+        help="Start a new round on the SAME track: archive used_legs, round_id += 1, "
+             "optionally set the new --max-legs",
+    )
+    rr.add_argument("--campaign", required=True)
+    rr.add_argument("--max-legs", type=int, default=None,
+                    help="New track cap for the next round (the ONLY sanctioned way to raise it)")
+    rr.add_argument("--force", action="store_true",
+                    help="Roll over even when this round spent 0 legs")
     sf = ss.add_parser("sync-fields", help="Bulk-sync datafields_cache (0 sim quota; stale targets only)")
     sf.add_argument("--targets", required=True,
                     help="Comma-separated REGION/DELAY/UNIVERSE (e.g. USA/1/TOP3000,ASI/1/MINVOL1M)")
@@ -654,6 +753,20 @@ def dispatch(args: object) -> int:
             leg_count=int(rec.get("leg_count", 0) or 0),
         )
         print(f"update-counters stuck={doc['extra']['atom_2y_stuck_batches']} directives={doc['extra'].get('escape_directives', [])}")
+        return 0
+    if cmd == "rollover-round":
+        r = rollover_round(
+            args.campaign, max_legs=getattr(args, "max_legs", None),
+            force=bool(getattr(args, "force", False)),
+        )
+        if not r.get("ok"):
+            print(f"rollover-round REFUSED: {r.get('reason')}", file=sys.stderr)
+            return 1
+        print(
+            f"rollover-round ok round_id={r['round_id']} used_legs=0 "
+            f"max_legs={r['max_legs']} archived={len(r['prior_rounds_used_legs'])} "
+            f"sha={str(r['sha256'])[:8]}"
+        )
         return 0
     if cmd == "resume-check":
         r = verify_resume_readiness(args.campaign)

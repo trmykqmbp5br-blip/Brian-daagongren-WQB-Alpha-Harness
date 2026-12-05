@@ -71,7 +71,10 @@ simulation:
 
 quick_mode:                            # Quick Mode（低门槛预筛 -> promote-quick -> FULL 正式验证；同样占仿真额度，零配额只存在于 Labs 本地回测）
   # 1. QUICK 入池门槛（适配 2-4 算子裸信号；原 1.25/0.70、D0 1.65/1.00）
-  candidate_min_sharpe: 0.95           # QUICK_CANDIDATE 标记门槛（原 1.25）
+  # V5: the three QUICK-tier gates used to disagree (0.95 / 0.90 / 1.25), so an
+  # alpha could be a "candidate" for one stage and invisible to the next. They are
+  # now ONE number: candidate_min_sharpe == quick_parent_min_sharpe == hit_sharpe.
+  candidate_min_sharpe: 0.80           # QUICK_CANDIDATE 标记门槛（统一口径 0.80）
   candidate_min_fitness: 0.50          # 原 0.70
   candidate_d0_min_sharpe: 1.35        # D0 QUICK_CANDIDATE 门槛（原 1.65）
   candidate_d0_min_fitness: 0.80       # 原 1.00
@@ -101,7 +104,9 @@ quick_mode:                            # Quick Mode（低门槛预筛 -> promote
 regions:
   USA:
     batch_size: 10                     # 每批条数（缺省取 simulation.default_batch_size）
-    margin_min_bps: 10.0
+    # V5：KB 实测 USA 地板 5–8bp。10.0 会误杀 margin 8–10bp 但 Sharpe/Fitness 达标
+    # 的 USA D1 因子（US 是成本最低的市场，地板本就该低于 EUR）。
+    margin_min_bps: 8.0
     max_trade: "OFF"
     allowed_neutralizations:
       - "REVERSION_AND_MOMENTUM"
@@ -166,7 +171,11 @@ expression_gate:                       # 统一表达式守门员（所有生成
   precheck_explore_min_skeletons: 4    # 探索批批内不同骨架签名数硬下限
   precheck_explore_max_same_skeleton: 2 # 同字段+同骨架仅换窗口单批上限
   precheck_repair_max_rounds: 3        # repair 模式近门腿最多打磨轮数
-  precheck_repair_max_gap_pct: 10.0     # repair 模式近门判定阈值（差门 <=10%）
+  # V3: 10% locked out the ONLY seeds worth operating on (a parent at 1.04 against
+  # the 1.25 RA line is 16.8% short), so repair refused the exact alphas it exists
+  # for. 25% keeps the tool on near-gate seeds (RA>=0.94 / PPA>=0.86 / D0>=1.16)
+  # while still refusing a 0.60 wildcard. Use --force-repair to override.
+  precheck_repair_max_gap_pct: 25.0     # repair 模式近门判定阈值（差门 <=25%）
   # P1(V10): AST 探索批多样性硬门（core/optimization_guard.py 唯一实现）
   precheck_explore_max_template_ratio: 0.50
   precheck_explore_max_bucket_share: 0.50
@@ -181,7 +190,7 @@ dataset_report:                        # 数据集产出【报告】，不做自
   # 每个数据集只探索 1-2 天，"0 命中"多半是"还没出货"而非"没信号"。
   # 决策权在 Allocator（自动选源）与 Station-1 AI（dataset_verdict）手里。
   min_sims: 20                         # 低于这个样本数不进报告
-  hit_sharpe: 1.25                     # 算作「命中」的 Sharpe 门槛（与 quick_mode.candidate_min_sharpe 对齐）
+  hit_sharpe: 0.80                     # 算作「命中」的 Sharpe 门槛（与 quick_mode.candidate_min_sharpe 对齐）
   min_days: 3                          # 至少探索过这么多天才算「证据充分」
   review_after_sims: 200               # 证据充分且零命中 -> 标记「值得一看」（仅提示，不阻断）
 
@@ -212,6 +221,14 @@ prodcorr_funnel:                       # Gap 4: ProdCorr 四级漏斗（零额�
   end_segment_single_year_floor: 0.0   # 近 3 年单年防坍塌底线（<0 才拒）
   end_segment_min_sharpe: 1.4          # 旧单值兜底（分通道缺项时才用）
   end_segment_stale_days: 60           # 末端停更天数阈值
+  # V5：短历史假好因子。只有 1-2 个真实年份的因子（例如 2023 只有 20 天交易）不能
+  # 支撑提交结论；平台对无历史区间还会回传 sharpe=None/dd=0 的空壳年份，那些不算投票年。
+  min_valid_years: 5                   # 有效年份 < 5 -> SHORT_HISTORY_REJECT
+  # V5：IC（可投资性约束）/ RN 塌方。原始 Sharpe 4.55 只剩 0.75 的因子不是 alpha，
+  # 是披着故事外衣的 beta。留存率过低告警，绝对水平过低直接 CLOSE。
+  ic_collapse_warn_ratio: 0.5          # investability / gross < 0.5 -> IC_COLLAPSE_WARN
+  ic_collapse_warn_sharpe: 0.80        # 或 investability sharpe < 0.80 -> WARN
+  ic_collapse_close_sharpe: 0.50       # investability sharpe < 0.50 -> CLOSE
   batch_cluster_corr: 0.90             # 同批候选 |corr|>=0.90 聚类，每簇 1 名代表查 PC
   pc_lower_bound_ceiling: 0.70         # 三角不等式下限超过此值跳过平台 PC
   slow_response_multiplier: 2.5        # 单次耗时 >2.5x 中位数触发熔断
@@ -501,7 +518,7 @@ symptom_optimizer:
 
   # 2. AI 提前介入 QUICK 阶段轻手术（Station 2 在 FULL 母本不足时捞 QUICK 潜力种）
   allow_quick_parents: true            # 允许 Station 2 直接捞 QUICK 潜力种做轻手术
-  quick_parent_min_sharpe: 0.90        # QUICK 母本最低 Sharpe
+  quick_parent_min_sharpe: 0.80        # QUICK 母本最低 Sharpe（与 candidate_min_sharpe 同源）
   quick_parent_max_rounds: 1           # 每个 QUICK 母本最多 1 轮轻手术，防烧额度
   supported_symptoms:
     - "LOW_SUB_UNIVERSE_SHARPE"
@@ -532,7 +549,9 @@ income_quality_gate:              # L5: 风险归一化（Calmar），废除脱�
   # 已废除 min_returns: 0.05 与 max_drawdown: 0.10 —— 它们按绝对尺度误杀低波高夏普
   # 压舱石（returns 4% / dd 1.5% / Calmar 2.67 / Sharpe 2.4）与高收益进攻型因子
   # （returns 25% / dd 11% / Calmar 2.27）。核心硬门槛改为 Calmar 比率。
-  min_ret_dd_ratio: 1.0             # 核心：returns / drawdown >= 1.0（Calmar）
+  # V5：平台/KB 口径是 Returns/Drawdown >= 0.80。1.0 会把「低波压舱石」
+  # （returns 4% / dd 4.5% / Calmar 0.89 / Sharpe 2.4）这类真正合格的因子挡在门外。
+  min_ret_dd_ratio: 0.80            # 核心：returns / drawdown >= 0.80（Calmar）
   min_margin_tvr_product: 100.0     # margin(bp) * turnover(%) >= 100（无 returns 字段时兜底）
   min_turnover_hard: 0.01           # 对齐平台原生 1% 下限：<1% 才是死因子僵尸
   low_turnover_warn_below: 0.05     # 1%~5% 仅打 LOW_TURNOVER 信息标签

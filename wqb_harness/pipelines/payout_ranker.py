@@ -569,6 +569,12 @@ def rank_payout(
             self_corr=float(stored_sc) if stored_sc is not None else os_corr,
             pc_hard_max=pc_hard_cfg,
             self_corr_hard_max=self_corr_hard_cfg,
+            # V5: region-specific fee floor. The ranker knows the market; it does not
+            # know the submission channel, so it asks for the RA floor (the strict
+            # one) and the PPA tag hint stays advisory at the confirm desk.
+            region=reg,
+            channel="RA",
+            cfg=full_cfg,
         )
         # BUG-01: the Genius Net-Impact gate must actually VETO, not just be recorded.
         genius_vetoes = (

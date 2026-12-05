@@ -113,7 +113,15 @@ FREQUENT_OPERATORS: set[str] = {
     # P1-5: comparison / boolean operators are trivial syntax, now that
     # extract_identifiers counts infix forms. Without them any trade_when(...) with
     # a condition scored as "novel" purely for using ">".
-    "compare",
+    # BUG: this listed the synthetic token "compare", which extract_identifiers no
+    # longer emits (and which is not a registry operator). The real comparison
+    # names are what a trade_when gate actually uses.
+    "less",
+    "less_equal",
+    "greater",
+    "greater_equal",
+    "equal",
+    "not_equal",
     "and",
     "or",
     "not",

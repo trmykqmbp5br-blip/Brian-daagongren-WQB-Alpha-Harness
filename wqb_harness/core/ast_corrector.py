@@ -46,6 +46,24 @@ _IGNORED_IDENTIFIERS: set[str] = {
     "__wqb_ternary__",
 }
 
+# BUG: extract_identifiers used to emit the single synthetic token "compare" for
+# every ast.Compare node, but "compare" is NOT a name in operators_registry.json
+# (which lists less / less_equal / greater / greater_equal / equal / not_equal).
+# Every expression containing a comparison - i.e. every trade_when(...) gate - was
+# therefore reported as "Hallucinated/disallowed operators: compare" and rejected
+# by precheck before it could ever reach the platform. One real registry name per
+# ast.cmpop, so the operator whitelist sees what the platform actually accepts.
+_COMPARE_OP_NAMES: dict[type, str] = {
+    ast.Lt: "less",
+    ast.LtE: "less_equal",
+    ast.Gt: "greater",
+    ast.GtE: "greater_equal",
+    ast.Eq: "equal",
+    ast.NotEq: "not_equal",
+    ast.In: "equal",
+    ast.NotIn: "not_equal",
+}
+
 
 # ----------------------------------------------------------------------
 # FastExpr <-> Python AST Preprocessor / Postprocessor
@@ -459,7 +477,18 @@ def extract_identifiers(expr: str) -> tuple[set[str], set[str]]:
         elif isinstance(node, ast.BinOp) and type(node.op) in _INFIX_OP_NAMES:
             used_operators.add(_INFIX_OP_NAMES[type(node.op)])
         elif isinstance(node, ast.Compare):
-            used_operators.add("compare")
+            # BUG: this used to emit the single synthetic token "compare", which is
+            # NOT a name in operators_registry.json. Every expression containing a
+            # comparison - i.e. every trade_when(...) gate - was therefore reported
+            # as "Hallucinated/disallowed operators: compare" and rejected by
+            # precheck before it could ever reach the platform. The registry has one
+            # operator per comparison form; map each ast.cmpop onto the real name.
+            for op in node.ops:
+                _cmp = _COMPARE_OP_NAMES.get(type(op))
+                if _cmp:
+                    used_operators.add(_cmp)
+                else:  # pragma: no cover - future Python cmpop
+                    used_operators.add("equal")
         elif isinstance(node, ast.IfExp):
             used_operators.add("if_else")
         elif isinstance(node, ast.BoolOp):

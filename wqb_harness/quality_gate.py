@@ -13,6 +13,7 @@ from wqb_harness.core.corr_policy import (
     lower_bound_prod_corr, pc_hard_max, self_corr_hard_max, should_skip_platform_pc,
 )
 from wqb_harness.core.gates import (
+    classify_next_round_action,
     detect_step_flatline_pnl,
     evaluate_income_quality,
     evaluate_channel_checks,
@@ -45,6 +46,71 @@ _GLB_REGION_CHECKS = (
 # they are reported ONLY on a FULL report. Without this guard a QUICK theme batch
 # produces a screen verdict that says nothing at all about theme eligibility.
 _THEME_CHECKS = ("MATCHES_THEMES", "MATCHES_PYRAMID")
+
+# V2: checks whose FAIL is a property of the ALPHA, not of the product line it was
+# measured on. These are fatal on every mode and every channel.
+#   * UNITS            - the expression is dimensionally wrong; nothing to repair.
+#   * CONCENTRATED_WEIGHT - a single position IS the alpha.
+#   * LOW_TURNOVER     - a zombie: it does not trade, so it is not a factor.
+# Everything else (LOW_SHARPE / LOW_FITNESS / HIGH_TURNOVER / LOW_SUB_UNIVERSE_SHARPE /
+# LOW_2Y_SHARPE / IS_LADDER_SHARPE / PENDING correlations) is a statement about
+# HEADROOM, and on a QUICK report the platform judges it against RA standards even
+# when the slot is PPA. Those route to the 5-tier state machine instead of dying here.
+STRUCTURAL_UNFIXABLE_CHECKS = frozenset({
+    "UNITS",
+    "CONCENTRATED_WEIGHT",
+    "LOW_TURNOVER",
+})
+
+# The measured threshold behind each structural check. A name in
+# `failed_names` is not enough: CONCENTRATED_WEIGHT escalates from WARNING at 29%
+# exactly like it does at 90%, so a name-only test kills a fixable tilt.
+_CONCENTRATION_FATAL_SHARE = 0.50
+_MIN_TRADING_TURNOVER = 0.01
+
+
+def _check_value(sim: SimResult, name: str) -> float | None:
+    """Measured value for a named check, tolerant of percent vs fraction."""
+    for chk in sim.checks or []:
+        if not isinstance(chk, dict):
+            continue
+        if str(chk.get("name") or "").strip().upper() != name:
+            continue
+        val = chk.get("value")
+        if val is None:
+            continue
+        try:
+            return float(val)
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
+def _structural_fail_is_fatal(
+    sim: SimResult, name: str, cfg: dict[str, Any],
+) -> bool:
+    """Is this structural FAIL actually unrecoverable, given its measured value?"""
+    if name not in STRUCTURAL_UNFIXABLE_CHECKS:
+        return False
+    if name == "UNITS":
+        return True
+    if name == "CONCENTRATED_WEIGHT":
+        val = _check_value(sim, name)
+        if val is None:
+            # Unmeasured: the SAFE reading of a fatal-by-default check is fatal.
+            return True
+        frac = val / 100.0 if val > 1.0 else val
+        return frac > _CONCENTRATION_FATAL_SHARE
+    if name == "LOW_TURNOVER":
+        val = _check_value(sim, name)
+        if val is not None and val > 1.0:
+            val = val / 100.0
+        if val is None:
+            val = sim.turnover
+        if val is None:
+            return True
+        return float(val) < _MIN_TRADING_TURNOVER
+    return False
 
 
 def _unverified_required_checks(sim: SimResult, channel: str) -> list[str]:
@@ -79,12 +145,14 @@ def screen(
         raise ValueError(f"unknown channel {channel!r}; expected {VALID_CHANNELS}")
     kept: list[str] = []
     rejected: list[dict[str, Any]] = []
+    routed: list[dict[str, Any]] = []
     evidence: list[dict[str, Any]] = []
     missing = 0
     # A real FAIL is a rejection; a check the mode never measured is merely
     # unproven. Keeping them apart lets the batch verdict be UNKNOWN (not PASS,
     # not REJECT) when nothing failed but something was never measured.
     hard_failures = 0
+    soft_routes = 0
     for sim in sims:
         flat, flat_reason = detect_step_flatline_pnl(
             sim.pnl_series, pnl_is_cumulative=True
@@ -97,14 +165,37 @@ def screen(
         income = evaluate_income_quality(sim, cfg)
         # A QUICK report that never measured a mandatory check is UNKNOWN, never PASS.
         unverified = _unverified_required_checks(sim, channel)
+        mode = str(getattr(sim.settings, "simulation_mode", "") or "").upper()
+        # V2: a QUICK report is graded by the PLATFORM against RA standards even on
+        # a PPA slot, so LOW_SHARPE / LOW_FITNESS / HIGH_TURNOVER there measure the
+        # wrong product line. Treating them as REJECT killed exactly the PPA
+        # candidates the run existed to find. Only a QUICK report gets the softer
+        # reading; a FULL report is still judged strictly below.
+        structural_only = mode == "QUICK"
+        # A structural FAIL is only fatal when its MEASURED value is fatal. The
+        # CONCENTRATED_WEIGHT / LOW_TURNOVER rows reach `failed_names` even as a
+        # WARNING (they are in the channel strict set), so keying on the name alone
+        # rejected a 29% concentration - a normal, fixable PPA tilt - as if it were
+        # a single-position alpha.
+        structural_fails = sorted(
+            n for n in failed_names if _structural_fail_is_fatal(sim, n, cfg)
+        )
+        # Everything that failed but is NOT structurally fatal is a HEADROOM
+        # statement. Deriving `soft_fails` from the STRUCTURAL set (rather than from
+        # `structural_fails`) made a 29% concentration disappear from BOTH buckets:
+        # the name is structural, but at 29% it is not fatal, so it was neither
+        # rejected nor routed - the alpha silently became a PASS.
+        soft_fails = sorted(n for n in failed_names if n not in structural_fails)
         row = {
             "alpha_id": sim.alpha_id,
             "flatline": flat,
             "dead_or_invalid": dead,
             "channel": channel,
+            "simulation_mode": mode,
             "fail_count": fail_cnt,
             "fail_ra_count": fail_cnt,
             "failed_checks": failed_names,
+            "structural_failed_checks": structural_fails,
             "diagnostic_checks": diagnostics,
             "unverified_required_checks": unverified,
             "income_quality": income,
@@ -116,11 +207,12 @@ def screen(
         income_reasons = list(income.get("hard_reasons") or [])
         if income.get("prescription"):
             income_reasons.append(income["prescription"])
-        if flat or dead or fail_cnt > 0 or income_reasons:
+        if flat or dead or structural_fails or income_reasons:
             hard_failures += 1
             rejected.append({
                 "alpha_id": sim.alpha_id,
-                "reasons": [flat_reason, dead_reason] + failed_names + income_reasons,
+                "reasons": ([flat_reason, dead_reason] + structural_fails
+                            + income_reasons),
             })
         elif unverified:
             # Not a rejection: the alpha is simply unproven. Keep it out of `kept`
@@ -129,16 +221,41 @@ def screen(
                 "alpha_id": sim.alpha_id,
                 "reasons": ["UNVERIFIED_REQUIRED_CHECKS: " + ", ".join(unverified)],
             })
+        elif soft_fails and structural_only:
+            # QUICK + only soft platform fails: this is a ROUTING question, not a
+            # death sentence. Emit the 5-tier verdict the next round must follow.
+            route = classify_next_round_action(sim, channel=channel, cfg=cfg)
+            route["platform_soft_fails"] = soft_fails
+            routed.append(route)
+            row["next_action"] = route["next_action"]
+            row["next_action_reasons"] = route["reasons"]
+            soft_routes += 1
+        elif soft_fails:
+            hard_failures += 1
+            rejected.append({
+                "alpha_id": sim.alpha_id,
+                "reasons": soft_fails,
+            })
         else:
             kept.append(str(sim.alpha_id))
-    # Fail closed: a real rejection dominates; otherwise anything unmeasured is
+    # Fail closed: a real rejection dominates; then anything unmeasured is
     # UNKNOWN. UNKNOWN is never promotable, but it is not the same claim as REJECT.
-    verdict = "REJECT" if hard_failures else ("UNKNOWN" if missing else "PASS")
+    # ROUTE is a distinct third answer: nothing failed, but the QUICK numbers only
+    # sized the opportunity - they did not clear the line for THIS product line.
+    if hard_failures:
+        verdict = "REJECT"
+    elif missing:
+        verdict = "UNKNOWN"
+    elif soft_routes:
+        verdict = "ROUTE"
+    else:
+        verdict = "PASS"
     return {
         "verdict": verdict,
         "channel": channel,
         "kept": kept,
         "rejected": rejected,
+        "routed": routed,
         "evidence_rows": evidence,
         "missing_count": missing,
     }
@@ -308,13 +425,41 @@ def _end_segment_health(
     year_floor = float(funnel.get("end_segment_single_year_floor", 0.0))
     stale_days = int(funnel.get("end_segment_stale_days", 60))
     years: list[tuple[int, float]] = []
+    invalid_years: list[int] = []
     for row in sim.yearly_stats or []:
-        if not isinstance(row, dict) or row.get("sharpe") is None:
+        if not isinstance(row, dict):
             continue
         yr = str(row.get("year") or row.get("yr") or row.get("date") or "")[:4]
-        if yr.isdigit():
-            years.append((int(yr), float(row["sharpe"])))
+        if not yr.isdigit():
+            continue
+        # V5: a "year" with no measured Sharpe, or one with a zero drawdown and no
+        # Sharpe at all, is a data artefact - the platform returns those rows for
+        # periods it has no history for. Counting them as voting years gave a
+        # 20-day stub the same weight as a full year, which is how a
+        # three-year-old alpha with one real year of data looked "consistent".
+        sharpe_raw = row.get("sharpe")
+        drawdown_raw = row.get("drawdown") if "drawdown" in row else row.get("maxDrawdown")
+        if sharpe_raw is None:
+            invalid_years.append(int(yr))
+            continue
+        try:
+            sharpe_val = float(sharpe_raw)
+        except (TypeError, ValueError):
+            invalid_years.append(int(yr))
+            continue
+        if drawdown_raw is not None:
+            try:
+                if float(drawdown_raw) == 0.0 and abs(sharpe_val) < 1e-9:
+                    invalid_years.append(int(yr))
+                    continue
+            except (TypeError, ValueError):
+                pass
+        years.append((int(yr), sharpe_val))
     years.sort()
+    # Short-history verdict: fewer than min_valid_years real years cannot support a
+    # submission claim, however good those years look.
+    min_valid_years = int(funnel.get("min_valid_years", 5))
+    short_history = bool(years) and len(years) < min_valid_years
     recent = years[-3:]
     recent_vals = [sh for _, sh in recent]
     recent_mean = (sum(recent_vals) / len(recent_vals)) if recent_vals else None
@@ -345,6 +490,11 @@ def _end_segment_health(
         stale = flat_tail_days >= stale_days
     old_drawdown = [sh for yr, sh in years[:-3] if sh < floor]
     reasons: list[str] = []
+    if short_history:
+        reasons.append(
+            "SHORT_HISTORY_REJECT: only " + str(len(years))
+            + " valid year(s) < " + str(min_valid_years)
+        )
     if recent_mean is not None and recent_mean < floor:
         reasons.append(
             f"recent 3Y mean Sharpe {recent_mean:.2f} < {floor:.2f} ({channel})"
@@ -364,7 +514,76 @@ def _end_segment_health(
         "recent_3y_mean": recent_mean,
         "recent_3y_min": recent_min,
         "single_year_floor": year_floor,
+        "valid_years": len(years),
+        "min_valid_years": min_valid_years,
+        "invalid_years": sorted(invalid_years),
+        "short_history": short_history,
         "channel": str(channel).upper(),
+    }
+
+
+def _investability_collapse(sim: SimResult, cfg: dict[str, Any]) -> dict[str, Any]:
+    """IC / RN collapse detector (V5).
+
+    Compares the gross IS Sharpe against the investability-constrained Sharpe the
+    platform reports (after-cost / after-constraint). Two thresholds:
+
+      * ratio < 0.5 of gross, or level < 0.80  -> IC_COLLAPSE_WARN (advisory)
+      * investability Sharpe < 0.50            -> CLOSE (not submittable)
+
+    A missing value is UNKNOWN, never a pass: the platform only emits this block on
+    some alphas, and assuming "no warning" would grade an unmeasured risk as clean.
+    """
+    funnel = cfg.get("prodcorr_funnel") or {}
+    warn_ratio = float(funnel.get("ic_collapse_warn_ratio", 0.5))
+    warn_floor = float(funnel.get("ic_collapse_warn_sharpe", 0.80))
+    close_floor = float(funnel.get("ic_collapse_close_sharpe", 0.50))
+    gross = getattr(sim, "sharpe", None)
+    ic_sharpe: float | None = None
+    ic_result: str | None = None
+    for chk in sim.checks or []:
+        if not isinstance(chk, dict):
+            continue
+        name = str(chk.get("name") or "").upper()
+        if "INVESTABILITY" in name:
+            ic_result = str(chk.get("result") or "").upper() or None
+            if chk.get("value") is not None:
+                try:
+                    ic_sharpe = float(chk["value"])
+                except (TypeError, ValueError):
+                    ic_sharpe = None
+    if ic_sharpe is None or gross is None:
+        return {
+            "verdict": "UNKNOWN",
+            "status": "IC_NOT_REPORTED",
+            "ic_sharpe": ic_sharpe,
+            "gross_sharpe": gross,
+            "reasons": [],
+        }
+    reasons: list[str] = []
+    verdict = "PASS"
+    if ic_sharpe < close_floor:
+        verdict = "CLOSE"
+        reasons.append(
+            "IC_COLLAPSE: investability sharpe " + format(ic_sharpe, ".3f")
+            + " < " + format(close_floor, ".2f")
+        )
+    elif ic_sharpe < warn_floor or (
+        float(gross) > 0 and ic_sharpe / float(gross) < warn_ratio
+    ):
+        verdict = "WARN"
+        reasons.append(
+            "IC_COLLAPSE_WARN: investability sharpe " + format(ic_sharpe, ".3f")
+            + " vs gross " + format(float(gross), ".3f")
+        )
+    return {
+        "verdict": verdict,
+        "status": "IC_MEASURED",
+        "ic_sharpe": ic_sharpe,
+        "ic_result": ic_result,
+        "gross_sharpe": gross,
+        "retention": (ic_sharpe / float(gross)) if float(gross) else None,
+        "reasons": reasons,
     }
 
 
@@ -384,13 +603,21 @@ def end_gate(
     if sim.yearly_stats is None:
         missing += 1
     health = _end_segment_health(sim, cfg, channel=channel)
+    # V5: IC / RN collapse. A gross Sharpe that survives only BEFORE the
+    # investability constraint and risk neutralisation is not an alpha - it is a
+    # beta with a story. The measured KB case is Sharpe 4.55 keeping 0.75 after it.
+    ic = _investability_collapse(sim, cfg)
     # Fail closed: CLOSE dominates; missing yearly stats -> UNKNOWN, never PASS.
-    verdict = "CLOSE" if (diag.get("recent_2y_decay") or health["reject"]) \
+    verdict = "CLOSE" if (diag.get("recent_2y_decay") or health["reject"]
+                          or ic["verdict"] == "CLOSE") \
         else ("UNKNOWN" if missing else "PASS")
     return {
         "verdict": verdict,
         "recent_2y_decay": bool(diag.get("recent_2y_decay")),
         "end_segment_health": health,
+        # IC_NOT_REPORTED is UNKNOWN, never a pass: the platform does not emit the
+        # investability block for every alpha, and silence is not evidence.
+        "investability": ic,
         "diagnostics": diag,
         # P0-2: the skeptic pack reads yearly stats from THIS signed audit. Omitting
         # them forced every pack to fall back to raw batch JSON (or to no evidence at

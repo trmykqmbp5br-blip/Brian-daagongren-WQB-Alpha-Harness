@@ -65,6 +65,19 @@ def build_parser() -> argparse.ArgumentParser:
                              help="Required for --mode diagnose|robust (the alpha under test)")
             sub.add_argument("--strict-catalogue", action="store_true",
                              help="Fail-closed when the field catalogue is not fully synced")
+            # BUG #2: `wqb sim` runs its own precheck with history_storage and a
+            # concrete simulation_mode, while the manual `wqb precheck` passed
+            # neither. The same draft could therefore PASS by hand and then be
+            # rejected as a duplicate inside sim (or the reverse). These flags let
+            # the manual check run under the IDENTICAL facts.
+            sub.add_argument("--history-db", default=None,
+                             help="wqb_state.db used as the history source (same as sim --db)")
+            sub.add_argument("--sim-mode", default=None, choices=("QUICK", "FULL"),
+                             help="Simulation mode this draft will run under")
+            sub.add_argument("--force-repair", action="store_true",
+                             help="V3: allow a repair beyond the near-gate band when a symptom is declared")
+            sub.add_argument("--symptom", default=None,
+                             help="V3: the check being repaired (e.g. LOW_2Y_SHARPE); implies --force-repair")
             sub.add_argument("--json", action="store_true", help="Emit full JSON report")
             continue
         if name == "sim":
@@ -262,6 +275,26 @@ def _inject_parent(draft_path: str | Path, parent: str | None) -> None:
     if not isinstance(doc, dict) or doc.get("parent_alpha_id") == parent:
         return
     doc["parent_alpha_id"] = str(parent)
+    path.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def _inject_repair_override(draft_path: str | Path, *, symptom: str = "") -> None:
+    """V3: record --force-repair / --symptom INSIDE the draft.
+
+    The repair gate runs in ``ast_sandbox`` and must be able to see the declared
+    symptom; keeping it only on the command line made the two stages disagree, and
+    the batch then failed the near-gate check the operator had already overridden.
+    """
+    path = Path(draft_path)
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return
+    if not isinstance(doc, dict):
+        return
+    doc["force_repair"] = True
+    if symptom:
+        doc["symptom"] = str(symptom)
     path.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
@@ -481,6 +514,7 @@ def main(argv: list[str] | None = None) -> int:
         import json as _json
 
         from wqb_harness.ast_sandbox import precheck_from_file
+        from wqb_harness.core.config import load_settings as _load_cfg
 
         _pmode = getattr(args, "mode", "probe")
         # T1.4/R4: the campaign-scoped modes must know WHICH campaign to audit for
@@ -495,13 +529,26 @@ def main(argv: list[str] | None = None) -> int:
         # unless the operator explicitly opts in with --strict-catalogue.
         _strict = bool(getattr(args, "strict_catalogue", False)) or _pmode in {"explore", "repair"}
         _inject_parent(args.draft, getattr(args, "parent_alpha_id", None))
+        # V3: --force-repair / --symptom travel WITH the draft so the repair gate
+        # can downgrade the near-gate gap to an audited warning.
+        _symptom = str(getattr(args, "symptom", None) or "").strip()
+        if _symptom or getattr(args, "force_repair", False):
+            _inject_repair_override(args.draft, symptom=_symptom)
+        # BUG #2: `wqb sim` prechecks with history_storage + a concrete sim_mode,
+        # the manual command with neither, so the two disagreed on duplicates. The
+        # manual path now uses the same two facts when it is given them.
+        _hist = None
+        _hist_db = getattr(args, "history_db", None)
+        if _hist_db:
+            from wqb_harness.core.storage import StorageManager as _SM
+            _hist = _SM(db_path=_hist_db, config=_load_cfg())
         report = precheck_from_file(
             args.draft, channel=args.channel,
             allow_ppa_dual=getattr(args, "allow_ppa_dual", False),
             fingerprint_db=args.fingerprint_db, mode=_pmode,
             strict_catalogue=_strict, campaign_dir=getattr(args, "campaign", None),
+            history_storage=_hist, sim_mode=getattr(args, "sim_mode", None),
         )
-        from wqb_harness.core.config import load_settings as _load_cfg
         from wqb_harness.core.precheck_token import issue_token
         _cfg = _load_cfg()
         _ttl = int((_cfg.get("expression_gate") or {}).get("precheck_token_ttl_s", 900))
@@ -518,6 +565,16 @@ def main(argv: list[str] | None = None) -> int:
             for item in report.items:
                 if not item.ok:
                     print(f"REJECT #{item.index}: {'; '.join(item.errors)}")
+            # BUG: batch_errors were never printed. A batch could report
+            # "total=4 passed=4 rejected=0 ok=False" with no reason anywhere on
+            # stdout, so the operator had to re-run with --json to discover that a
+            # theme/bucket/skeleton gate had refused it - and usually guessed wrong
+            # instead, e.g. switching to --mode repair, which does not run those
+            # checks at all. A verdict without a reason is not a verdict.
+            for err in report.batch_errors:
+                print(f"BATCH-REJECT: {err}")
+            for warn in report.batch_warnings:
+                print(f"BATCH-WARN: {warn}")
             # T1.1: make a probe-mode multi-sim token visibly non-actionable.
             if _pmode == "probe" and report.total > 2:
                 print("WARN: probe token cannot be used for live multi-sim (>2 exprs); "
@@ -526,6 +583,8 @@ def main(argv: list[str] | None = None) -> int:
                 f"precheck channel={report.channel} total={report.total} "
                 f"passed={report.passed} rejected={report.rejected} ok={report.ok}"
             )
+            if not report.ok and not report.batch_errors:
+                print(" (reason: per-expression rejections listed above)")
             if _token:
                 print(f"precheck_ok token={_token['nonce']}")
         return 0 if report.ok else 1
