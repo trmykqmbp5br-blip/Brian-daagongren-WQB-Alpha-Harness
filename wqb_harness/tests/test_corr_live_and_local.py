@@ -59,6 +59,11 @@ def test_confirmation_card_reads_corr_sidecars_and_routes(tmp_path):
                        {"alpha_id": "A1", "verdict": "PASS"})
     write_signed_audit(camp / "audits" / "selfcorr_A1.json",
                        {"verdict": "PASS", "max_corr": 0.31})
+    # BUG-3: pc_sc now requires a signed prodcorr audit (unsigned TSV ignored).
+    write_signed_audit(camp / "audits" / "prodcorr_A1.json",
+                       {"verdict": "PASS", "prod_corr": 0.42})
     card = build_health_card("A1", camp)
     assert card["dimensions"]["pc_sc"]["status"] == "PASS"
-    assert card["next_cmd"] in (None, "READY_FOR_HUMAN_CONFIRM_DESK") or "robust" in card["next_cmd"]
+    # BUG-3: with no signed end-gate audit, the next hop is end-gate (correct).
+    assert (card["next_cmd"] in (None, "READY_FOR_HUMAN_CONFIRM_DESK")
+            or "end-gate" in card["next_cmd"] or "robust" in card["next_cmd"])

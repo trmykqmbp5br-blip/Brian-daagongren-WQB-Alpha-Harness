@@ -10,6 +10,39 @@ from wqb_harness.core.optimization_guard import (
     evaluate_explore_batch_diversity,
     expression_structural_skeleton,
 )
+from wqb_harness.core.expr_shape import compute_memory_landscape
+
+
+
+# --- BUG-2: end-to-end landscape -> diversity hot-skeleton rejection -----------
+
+def test_landscape_hot_skeletons_reject_overused_skeleton() -> None:
+    """BUG-2: hot_skeletons is keyed by AST skeleton, so an over-reused skeleton
+    flowing out of compute_memory_landscape must be rejected by the diversity gate.
+    """
+    expr = "rank(close)"
+    sk = expression_structural_skeleton(expr)
+    rows = [
+        {
+            "alpha_id": f"a{i}",
+            "expression": expr,
+            "rank_score": "1.0",
+            "gate_status": "FAIL",
+        }
+        for i in range(5)
+    ]
+    land = compute_memory_landscape(rows)
+    assert land["hot_skeletons"][sk] == 5
+    # Over-reuse threshold defaults to 4; 5 >= 4 -> rejected.
+    result = evaluate_explore_batch_diversity(
+        [expr],
+        hot_skeleton_counts=land["hot_skeletons"],
+        min_distinct_themes=0,
+        max_bucket_share=1.0,  # isolate skeleton reuse
+        min_non_frequent_expr_ratio=0.0,
+    )
+    assert result["ok"] is False
+    assert any("skeleton reused 5 times" in e for e in result["errors"])
 
 
 # --- Scenario 1: all-frequent operators are rejected -------------------------------

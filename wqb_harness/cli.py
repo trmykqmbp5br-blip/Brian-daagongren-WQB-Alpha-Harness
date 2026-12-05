@@ -360,11 +360,11 @@ def main(argv: list[str] | None = None) -> int:
         from wqb_harness import quality_gate as qg
 
         cmd = args.gate_cmd
-        from wqb_harness.core.corr_policy import self_corr_hard_max
+        from wqb_harness.core.corr_policy import ppac_hard_max, self_corr_hard_max
 
         _load_cfg = None
 
-        def _cfg():
+        def _get_cfg():
             nonlocal _load_cfg
             if _load_cfg is None:
                 from wqb_harness.core.config import load_settings as _ls
@@ -424,7 +424,7 @@ def main(argv: list[str] | None = None) -> int:
                 from wqb_harness.core.auth import create_session_cached
                 from wqb_harness.core.wqb_adapter import WQBAdapter
 
-                _cfg = _cfg()  # FIX(68ee2fa): single config source for the SC ceiling.
+                _cfg = _get_cfg()  # FIX: single config source for the SC ceiling.
                 adapter = WQBAdapter(config=_cfg, session=create_session_cached(_cfg))
                 self_corr_val = adapter.check_self_correlation(alpha_id)
                 source = "platform_live"
@@ -457,7 +457,7 @@ def main(argv: list[str] | None = None) -> int:
                 from wqb_harness.core.wqb_adapter import WQBAdapter
 
                 # P0 §2.2: preflight = SC sidecar check + pc_preflight.
-                _cfg = _cfg()  # FIX(68ee2fa): single config source for every ceiling.
+                _cfg = _get_cfg()  # FIX: single config source for every ceiling.
                 _sc_max = self_corr_hard_max(_cfg)
                 camp_arg = getattr(args, "campaign", None)
                 if camp_arg:
@@ -483,7 +483,7 @@ def main(argv: list[str] | None = None) -> int:
             # not merely record it. >= 0.50 -> REJECT; missing -> UNKNOWN.
             if (getattr(args, "live", False)
                     and str(getattr(args, "channel", "RA")).upper() == "PPA"):
-                _ppac_max = 0.50
+                _ppac_max = ppac_hard_max(_get_cfg())  # single source of truth
                 result["ppac_limit"] = _ppac_max
                 if ppac_val is None:
                     # Missing evidence is UNKNOWN, never a fabricated PASS (§1.1.3).

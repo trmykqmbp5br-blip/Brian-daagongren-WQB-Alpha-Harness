@@ -86,19 +86,12 @@ def _pc_sc_dimension(
     pc_limit = ppac_hard_max(cfg) if channel == "PPA" else pc_hard_max(cfg)
     sc_limit = self_corr_hard_max(cfg)
 
-    # H1: prod_corr sidecar from `wqb gate prodcorr --campaign`.
-    # V7: prefer the signed prodcorr sidecar; an unsigned index cell is only
-    # consulted when no signed sidecar exists AND never alone for a PASS.
+    # BUG-3: only a HMAC-signed audit can supply numeric evidence. An unsigned
+    # alpha-index.tsv cell is NEVER allowed to make a PASS.
     pc_raw = (side_pc or {}).get("prod_corr")
-    if pc_raw is None or str(pc_raw).strip() == "":
-        pc_raw = row.get("prod_corr")
     pc = _as_number(pc_raw)
-    # local_self_corr may live in the index row or in a sidecar JSON file.
-    sc_raw = row.get("local_sc") or row.get("self_corr")
-    if sc_raw is None:
-        side = _signed_json(campaign_dir / "audits" / f"selfcorr_{alpha_id}.json")
-        if side is not None:
-            sc_raw = side.get("max_corr", side.get("self_corr"))
+    side_sc = _signed_json(campaign_dir / "audits" / f"selfcorr_{alpha_id}.json")
+    sc_raw = (side_sc or {}).get("max_corr", (side_sc or {}).get("self_corr"))
     sc = _as_number(sc_raw)
 
     reasons: list[str] = []
@@ -129,20 +122,11 @@ def _pc_sc_dimension(
 def _end_gate_dimension(
     row: dict[str, str], alpha_id: str, campaign_dir: Path,
 ) -> dict[str, Any]:
-    """Read the REAL end-gate verdict, never copy robust.verdict."""
-    verdict = row.get("end_gate", "")
-    source = "alpha-index.tsv:end_gate"
-    if not verdict:
-        # H1: `wqb gate end-gate --campaign` writes audits/end-gate_<id>.json.
-        gate = _signed_json(campaign_dir / "audits" / f"end-gate_{alpha_id}.json")
-        if gate is not None:
-            verdict = str(gate.get("verdict", ""))
-            source = f"audits/end-gate_{alpha_id}.json"
-    if not verdict:
-        pnl = _read_json(campaign_dir / "audits" / f"pnl_verdict_{alpha_id}.json")
-        if pnl is not None:
-            verdict = str(pnl.get("end_gate", pnl.get("verdict", "")))
-            source = f"audits/pnl_verdict_{alpha_id}.json"
+    """Read the REAL end-gate verdict from a signed audit only (BUG-3)."""
+    # BUG-3: never trust alpha-index.tsv or an unsigned pnl_verdict fallback.
+    gate = _signed_json(campaign_dir / "audits" / f"end-gate_{alpha_id}.json")
+    verdict = str((gate or {}).get("verdict", ""))
+    source = f"audits/end-gate_{alpha_id}.json" if gate is not None else "missing signed audit"
     status = "PASS" if str(verdict).strip().upper() in {"PASS", "OPEN"} else "UNKNOWN"
     return {"status": status, "evidence": {"verdict": verdict or "missing", "source": source}}
 

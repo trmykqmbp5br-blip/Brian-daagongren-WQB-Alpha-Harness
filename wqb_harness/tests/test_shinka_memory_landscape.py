@@ -22,6 +22,7 @@ def _row(alpha_id: str, expression: str, score: float, *, status: str = "PASS") 
 
 EXPECTED_BUCKETS = (
     "1f/flat/raw",
+    "1f/ts/xsec",  # the shape bucket of rank(ts_delta(close, 20))
     "2-3f/ts/xsec",
     "2-3f/ts/grp+xsec",
     "4-5f/flat/grp",
@@ -42,8 +43,10 @@ def test_ten_same_bucket_rows_are_capped_at_max_per_bucket() -> None:
     rows = [_row(f"a{i}", expr, 100.0 - i) for i in range(10)]
     result = _landscape(rows, max_per_bucket=2)
 
+    from wqb_harness.core.optimization_guard import expression_structural_skeleton
     assert result["bucket_counts"] == {bucket: 10}
-    assert result["hot_skeletons"] == {bucket: 10}
+    # BUG-2: hot_skeletons is keyed by the AST skeleton, not the shape bucket.
+    assert result["hot_skeletons"] == {expression_structural_skeleton(expr): 10}
 
     top = result["memory_top"]
     assert len(top) <= 2
@@ -60,10 +63,13 @@ def test_hot_skeleton_is_discounted_by_reuse_and_ranks_after_less_reused() -> No
     a lower-score, less-reused skeleton."""
     hot_expr = "hump(close, 0.01)"
     low_expr = "rank(close)"
+    from wqb_harness.core.optimization_guard import expression_structural_skeleton
     hot_bucket = expression_shape(hot_expr)["bucket"]
     low_bucket = expression_shape(low_expr)["bucket"]
     assert hot_bucket == "1f/flat/raw"
     assert low_bucket == "1f/flat/xsec"
+    hot_sk = expression_structural_skeleton(hot_expr)
+    low_sk = expression_structural_skeleton(low_expr)
 
     # Hot skeleton has the highest raw score (1.5) but N = 5 in its bucket.
     # Less-reused skeleton has a lower raw score (0.9) but N = 1.
@@ -75,8 +81,8 @@ def test_hot_skeleton_is_discounted_by_reuse_and_ranks_after_less_reused() -> No
     hot_item = by_id["h0"]
     low_item = by_id["low"]
 
-    assert result["hot_skeletons"][hot_bucket] == 5
-    assert result["hot_skeletons"][low_bucket] == 1
+    assert result["hot_skeletons"][hot_sk] == 5
+    assert result["hot_skeletons"][low_sk] == 1
 
     # weight formula: s / (1 + N)
     assert abs(hot_item["weight"] - 1.5 / (1 + 5)) < 1e-9
@@ -112,8 +118,13 @@ def test_cooldown_after_zero_pass_chunks_and_rows_outside_window_forgotten() -> 
     assert result["bucket_counts"] == {"1f/ts/xsec": 6}
     assert {item["bucket"] for item in result["memory_top"]} == {"1f/ts/xsec"}
 
-    # No bucket has a PASS row in any of the three chunks -> every expected bucket is cold.
-    assert set(result["cooldown_buckets"]) == set(EXPECTED_BUCKETS)
+    # BUG-1: only buckets ACTUALLY TRIED in every chunk with 0 PASS go cold.
+    # The 1f/ts/xsec bucket had attempts in all 3 chunks and 0 PASS -> cold.
+    assert result["cooldown_buckets"] == ["1f/ts/xsec"]
+    # Never-attempted empty buckets must stay available for exploration.
+    for b in ("1f/flat/raw", "2-3f/ts/xsec", "2-3f/ts/grp+xsec",
+              "4-5f/flat/grp", "4-5f/ts/grp+xsec"):
+        assert b not in result["cooldown_buckets"]
     # The forgotten bucket is still reported as empty (it has zero in-window rows).
     assert "1f/flat/raw" in result["empty_buckets"]
 

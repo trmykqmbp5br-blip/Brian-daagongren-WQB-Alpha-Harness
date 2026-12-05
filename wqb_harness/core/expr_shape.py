@@ -177,8 +177,14 @@ def compute_memory_landscape(
         except Exception:
             bucket = "unparsed"
         bucket_counts[bucket] = bucket_counts.get(bucket, 0) + 1
-        hot[bucket] = hot.get(bucket, 0) + 1
-        sk = bucket
+        # BUG-2: hot_skeletons must be keyed by the SAME AST skeleton that
+        # evaluate_explore_batch_diversity looks up (not by shape bucket).
+        try:
+            from wqb_harness.core.optimization_guard import expression_structural_skeleton
+            sk = expression_structural_skeleton(expr)
+        except Exception:
+            sk = bucket
+        hot[sk] = hot.get(sk, 0) + 1
         by_bucket.setdefault(bucket, []).append((_score(row), str(row.get("alpha_id") or ""), sk))
 
     memory_top: list[dict[str, Any]] = []
@@ -204,18 +210,27 @@ def compute_memory_landscape(
             absent_chunks = 0
             for ci in range(int(cooldown_zero_batches)):
                 part = recent[ci * chunk:(ci + 1) * chunk]
+                attempts = 0
                 hits = 0
                 for row in part:
                     try:
                         b = expression_shape(str(row.get("expression") or "")).get("bucket")
                     except Exception:
                         b = "unparsed"
-                    if b == bucket and str(row.get("gate_status") or "").upper() in {
+                    if b != bucket:
+                        continue
+                    attempts += 1
+                    if str(row.get("gate_status") or "").upper() in {
                         "PASS", "PROCEED", "OPEN"
                     }:
                         hits += 1
-                if hits == 0:
+                # BUG-1: an unexplored bucket (attempts == 0) is NEVER a cooldown
+                # candidate — it is exactly what explore mode must fill. Only a
+                # bucket actually tried in this chunk and 0-pass qualifies.
+                if attempts > 0 and hits == 0:
                     absent_chunks += 1
+                else:
+                    absent_chunks = 0
             if absent_chunks >= int(cooldown_zero_batches):
                 cooldown.append(bucket)
 

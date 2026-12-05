@@ -52,7 +52,11 @@ def _sign_gate_audits(camp, alpha="A1", *, prod_corr=0.30, local_sc=0.31,
     for name in (f"screen_{alpha}.json", f"end-gate_{alpha}.json",
                  f"selfcorr_{alpha}.json", f"prodcorr_{alpha}.json",
                  f"robust_{alpha}.json"):
-        write_signed_audit(audits / name, dict(base))
+        payload = dict(base)
+        # BUG-3: end-gate verdict now comes solely from the signed audit.
+        if name.startswith("end-gate_"):
+            payload["verdict"] = end_gate
+        write_signed_audit(audits / name, payload)
 
 
 # --- Task 1: confirmation desk false positives -----------------------------
@@ -108,17 +112,17 @@ def test_end_gate_uses_real_verdict_not_robust(tmp_path):
         "alpha_id\tgate_status\tprod_corr\tlocal_sc\tend_gate\n"
         "A1\tPASS\t0.42\t0.30\tCLOSE\n", encoding="utf-8",
     )
-    _sign_gate_audits(camp)
+    _sign_gate_audits(camp, end_gate="CLOSE")
     card = build_health_card("A1", camp)
     assert card["dimensions"]["end_gate"]["status"] == "UNKNOWN"
     assert card["dimensions"]["robust"]["status"] == "PASS"
-    # Sidecar pnl_verdict file is used when index column absent
+    # BUG-3: an unsigned index cell / pnl_verdict fallback can never make
+    # end_gate PASS; only a signed end-gate audit counts.
     (camp / "alpha-index.tsv").write_text(
         "alpha_id\tgate_status\tprod_corr\tlocal_sc\n"
         "A1\tPASS\t0.42\t0.30\n", encoding="utf-8",
     )
-    write_signed_audit(audits / "pnl_verdict_A1.json", {"verdict": "PASS"})
-    assert build_health_card("A1", camp)["dimensions"]["end_gate"]["status"] == "PASS"
+    assert build_health_card("A1", camp)["dimensions"]["end_gate"]["status"] == "UNKNOWN"
 
 
 def test_skeptic_rejects_unsigned_and_tampered_verdict(tmp_path):
@@ -354,6 +358,7 @@ def test_cli_pack_and_verify_skeptic_exhaustion(tmp_path):
     bundle_file = tmp_path / "bundle.json"
     bundle_file.write_text(json.dumps(bundle), encoding="utf-8")
     assert main(["state", "pack-skeptic", "--alpha-id", "E3",
+                 "--mode", "exhaustion",
                  "--input", str(bundle_file), "--campaign", str(camp)]) == 0
     pack = json.loads((camp / "audits" / "skeptic_pack_E3.json").read_text(encoding="utf-8"))
     assert pack["mode"] == "exhaustion"

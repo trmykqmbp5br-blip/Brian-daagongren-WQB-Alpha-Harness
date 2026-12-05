@@ -592,34 +592,30 @@ def dispatch(args: object) -> int:
 
         _mode = getattr(args, "mode", "readiness")
         try:
-            if getattr(args, "input", None):
+            if not getattr(args, "campaign", None):
+                raise ValueError("--campaign is required for pack-skeptic")
+            if _mode == "readiness":
+                # BUG: readiness must NEVER read a hand-filled --input bundle; it
+                # bypasses pack_from_disk and forges the evidence chain.
+                pack = pack_from_disk(args.alpha_id, args.campaign)
+            elif getattr(args, "input", None):
+                # Exhaustion may attach supplementary prose, but the core
+                # statistics are always overwritten from alpha-index.tsv.
                 bundle = _read_json(Path(args.input))
                 if not isinstance(bundle, dict):
                     raise ValueError("evidence bundle must be a JSON object")
-                if _mode == "exhaustion":
-                    bundle["exhaustion_evidence"] = bundle.get("exhaustion_evidence") or {}
+                evidence = _exhaustion_from_index(args.campaign)
+                evidence.update(bundle.get("exhaustion_evidence") or {})
+                evidence["source"] = "alpha-index.tsv (disk-derived, not AI self-filled)"
                 pack = pack_skeptic(
-                    args.alpha_id,
-                    checks=bundle.get("checks"),
-                    pnl_verdict=bundle.get("pnl_verdict"),
-                    robust_audit=bundle.get("robust_audit"),
-                    self_corr=bundle.get("self_corr"),
-                    prod_corr=bundle.get("prod_corr"),
-                    margin_bps=bundle.get("margin_bps"),
-                    campaign_dir=args.campaign,
-                    exhaustion_evidence=bundle.get("exhaustion_evidence"),
+                    args.alpha_id, campaign_dir=args.campaign,
+                    exhaustion_evidence=evidence,
                 )
             else:
-                # T2.3(V9): no hand-filled evidence — derive from signed audits.
-                if not getattr(args, "campaign", None):
-                    raise ValueError("--campaign is required when --input is omitted")
-                if _mode == "readiness":
-                    pack = pack_from_disk(args.alpha_id, args.campaign)
-                else:
-                    pack = pack_skeptic(
-                        args.alpha_id, campaign_dir=args.campaign,
-                        exhaustion_evidence=_exhaustion_from_index(args.campaign),
-                    )
+                pack = pack_skeptic(
+                    args.alpha_id, campaign_dir=args.campaign,
+                    exhaustion_evidence=_exhaustion_from_index(args.campaign),
+                )
         except (OSError, ValueError) as exc:
             print(f"state pack-skeptic FAILED: {exc}", file=sys.stderr)
             return 1
