@@ -69,7 +69,10 @@ def test_screen_channel_specific_failed_determination():
 
     ppa_checks = [{"name": "SUBMISSION_LIMIT", "result": "WARNING"}]
     ppa_sim = SimResult(alpha_id="PPA1", expression="rank(close)", settings=S,
-                        pnl_series=_healthy_pnls(), checks=ppa_checks)
+                        pnl_series=_healthy_pnls(), checks=ppa_checks,
+                        # §2.1: a PPA verdict needs the platform eligibility fact.
+                        classifications=[{"group": "POWER_POOL",
+                                          "value": "POWER_POOL_ELIGIBLE"}])
     ra_ppa = screen([ppa_sim], channel="RA")
     ppa = screen([ppa_sim], channel="PPA")
     assert "SUBMISSION_LIMIT" in ra_ppa["evidence_rows"][0]["failed_checks"]

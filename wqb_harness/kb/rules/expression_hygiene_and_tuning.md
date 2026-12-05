@@ -22,3 +22,26 @@
   - 引入 60–90 天变化量（`ts_delta`、`ts_returns`）替换水平量；
   - 换中性化轴（`INDUSTRY` -> `SUBINDUSTRY` / `STATISTICAL`）；
   - `quantile(driver='gaussian')` 重排分布。
+
+## 5. 探索批的 6 个算子主题族（`--mode explore` 硬门）
+
+`precheck --mode explore` 要求**一批至少覆盖 2 个主题族**（批大小 <4 时只要 1 个）。
+主题族按**用到的算子**判定，与字段、与经济逻辑都无关——一条表达式命中族内任一算子即算覆盖该族。
+
+| 族 | 代表算子（全量见 `core/optimization_guard.py:THEME_OPERATORS`） |
+| :--- | :--- |
+| `A_conditional_freeze` | `trade_when`、`if_else`、`keep`、`nan_mask` |
+| `B_denoise_backfill` | `ts_backfill`、`group_backfill`、`hump`、`hump_decay`、`jump_decay`、`filter`、`kth_element`、`last_diff_value`、`days_from_last_change` |
+| `C_tail_truncation` | `winsorize`、`quantile`、`ts_quantile`、`normalize`、`bucket`、`clamp`、`tail`、`left_tail`、`right_tail`、`truncate`、`purify`、`pasteurize`、`nan_out`、`replace` |
+| `D_orthogonal_projection` | `group_neutralize`、`vector_neut`、`vector_proj`、`group_vector_neut`、`group_vector_proj`、`regression_neut`、`regression_proj`、`multi_regression`、`group_multi_regression`、`ts_regression`、`ts_poly_regression`、`ts_theilsen`、`ts_vector_neut`、`ts_vector_proj` |
+| `E_correlation_structure` | `ts_corr`、`ts_covariance`、`ts_co_skewness`、`ts_co_kurtosis`、`ts_partial_corr`、`ts_triple_corr` |
+| `F_turnover_scale` | `scale`、`scale_down`、`ts_scale`、`ts_delta_limit`、`ts_target_tvr_decay`、`ts_target_tvr_delta_limit`、`ts_target_tvr_hump`、`one_side`、`rank_by_side`、`inst_tvr`、`inst_pnl` |
+
+**最省事的写法**：一条表达式用 `trade_when`（A），另一条用 `ts_backfill` + `winsorize`（B+C），
+第三条用 `group_neutralize`（D）——三族到手，其余 5 条随便发挥。
+
+同批还有三条**不占主题**的硬门：模板骨架占比 ≤50%、单形态桶占比 ≤50%、
+非常见算子表达式占比 ≥30%（阈值见 `settings.yaml -> expression_gate`）。
+看到 `ok=False` 但没有任何 `REJECT #n` 行时，加 `--json` 看 `batch_errors`——批级拒绝现在
+也会直接打印成 `BATCH-REJECT:` 行。
+

@@ -7,7 +7,7 @@
 | 分册 | 何时读 |
 | :--- | :--- |
 | `routing_and_genius.md` | 选赛道、配额分配、Pyramid 与 Genius 六维 |
-| `expression_hygiene_and_tuning.md` | 写表达式、降换手、降 PC、调参 |
+| `expression_hygiene_and_tuning.md` | 写表达式、降换手、降 PC、**6 个算子主题族对照表** |
 | `agent_discipline_and_aqp.md` | 探针、止损换轴、Station 3 审计、AQP 描述 |
 | `region_glb.md` | 一切 GLB 相关工作 |
 

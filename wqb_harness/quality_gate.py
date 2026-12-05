@@ -113,6 +113,63 @@ def _structural_fail_is_fatal(
     return False
 
 
+_PPA_ELIGIBLE_ID = "POWER_POOL:POWER_POOL_ELIGIBLE"
+_ATOM_ID = "DATA_USAGE:SINGLE_DATA_SET"
+
+
+def ppa_eligibility(sim: SimResult) -> dict[str, Any]:
+    """§2.1: is this alpha actually Power-Pool eligible, per the PLATFORM?
+
+    The theme row is NOT the answer. `MATCHES_THEMES` only says the expression
+    geometrically matched a theme; eligibility lives in `classifications`
+    (POWER_POOL:POWER_POOL_ELIGIBLE, and DATA_USAGE:SINGLE_DATA_SET for the
+    ATOM dual), with POWER_POOL_CORRELATION as the correlation gate. Grading the
+    theme text as proof promoted alphas the platform never made eligible.
+    """
+    ids = sim.classification_ids()
+    eligible = _PPA_ELIGIBLE_ID in ids
+    atom = _ATOM_ID in ids
+    ppc = None
+    for chk in sim.checks or []:
+        if not isinstance(chk, dict):
+            continue
+        if str(chk.get("name") or "").strip().upper() == "POWER_POOL_CORRELATION":
+            ppc = str(chk.get("result") or "").strip().upper() or None
+    if eligible:
+        status = "ELIGIBLE"
+    elif ppc is not None and ppc != "FAIL":
+        # The platform evaluated the PPA correlation gate but did not spell the
+        # classification out in this payload. That is partial evidence, not proof:
+        # accept it for the check-row gate but never claim PPA membership from it.
+        status = "UNCONFIRMED"
+    elif ids:
+        status = "NOT_ELIGIBLE"
+    else:
+        status = "UNKNOWN"          # platform returned neither fact
+    reasons: list[str] = []
+    if status == "UNKNOWN":
+        reasons.append("platform classifications absent: PPA eligibility unproven")
+    elif status == "UNCONFIRMED":
+        reasons.append(
+            "POWER_POOL_CORRELATION present but no POWER_POOL_ELIGIBLE "
+            "classification: eligibility not confirmed"
+        )
+    elif status == "NOT_ELIGIBLE":
+        reasons.append("no POWER_POOL:POWER_POOL_ELIGIBLE classification")
+    if ppc == "PENDING":
+        reasons.append("POWER_POOL_CORRELATION still PENDING")
+    elif ppc == "FAIL":
+        reasons.append("POWER_POOL_CORRELATION FAIL")
+    return {
+        "status": status,
+        "eligible": eligible,
+        "atom_dual": eligible and atom,
+        "power_pool_correlation": ppc,
+        "classifications": sorted(ids),
+        "reasons": reasons,
+    }
+
+
 def _unverified_required_checks(sim: SimResult, channel: str) -> list[str]:
     """Required checks a QUICK report cannot prove, so the verdict must be UNKNOWN."""
     names = {
@@ -177,6 +234,7 @@ def screen(
         # WARNING (they are in the channel strict set), so keying on the name alone
         # rejected a 29% concentration - a normal, fixable PPA tilt - as if it were
         # a single-position alpha.
+        ppa = ppa_eligibility(sim)
         structural_fails = sorted(
             n for n in failed_names if _structural_fail_is_fatal(sim, n, cfg)
         )
@@ -198,6 +256,7 @@ def screen(
             "structural_failed_checks": structural_fails,
             "diagnostic_checks": diagnostics,
             "unverified_required_checks": unverified,
+            "ppa_eligibility": ppa,
             "income_quality": income,
         }
         evidence.append(row)
@@ -221,6 +280,28 @@ def screen(
                 "alpha_id": sim.alpha_id,
                 "reasons": ["UNVERIFIED_REQUIRED_CHECKS: " + ", ".join(unverified)],
             })
+        elif channel == "PPA" and mode == "FULL" and ppa["status"] not in {
+            "ELIGIBLE", "UNCONFIRMED",
+        }:
+            # §2.1: on a FULL PPA slot eligibility is the DELIVERABLE. A clean check
+            # list plus a PASS theme row is not evidence - the platform decides with
+            # classifications, and MATCHES_THEMES only says the SHAPE matched.
+            # NOT_ELIGIBLE is a rejection; "never reported" is UNKNOWN (unproven),
+            # which is a different claim and must not be laundered into a PASS.
+            if ppa["status"] == "NOT_ELIGIBLE":
+                hard_failures += 1
+                rejected.append({
+                    "alpha_id": sim.alpha_id,
+                    "reasons": ["PPA_NOT_ELIGIBLE: " + "; ".join(ppa["reasons"])],
+                })
+            else:
+                # Unproven eligibility is UNKNOWN, not PASS: the batch verdict must
+                # reflect that there is a fact nobody measured.
+                missing += 1
+                rejected.append({
+                    "alpha_id": sim.alpha_id,
+                    "reasons": ["UNVERIFIED_PPA_ELIGIBILITY: " + "; ".join(ppa["reasons"])],
+                })
         elif soft_fails and structural_only:
             # QUICK + only soft platform fails: this is a ROUTING question, not a
             # death sentence. Emit the 5-tier verdict the next round must follow.
@@ -489,6 +570,22 @@ def _end_segment_health(
         flat_tail_days = max_run
         stale = flat_tail_days >= stale_days
     old_drawdown = [sh for yr, sh in years[:-3] if sh < floor]
+    # §2.2: the real killer is a monotone "big dome" - three consecutive
+    # declining years ending weak - not a single noisy one. The previous rule
+    # killed any year landing in 0.0-1.39, which rejects a genuine Sharpe-2.0
+    # factor on ordinary annual noise (Post 42007074836247).
+    dome = False
+    dome_reason = ""
+    dome_min_end = float(funnel.get("end_segment_dome_end_max", 0.50))
+    if len(years) >= 3:
+        last3 = [sh for _yr, sh in years[-3:]]
+        if last3[0] > last3[1] > last3[2] and last3[2] < dome_min_end:
+            dome = True
+            dome_reason = (
+                "recent 3Y monotone decline "
+                + " > ".join(format(v, ".2f") for v in last3)
+                + " ending < " + format(dome_min_end, ".2f") + " (big dome)"
+            )
     reasons: list[str] = []
     if short_history:
         reasons.append(
@@ -506,8 +603,11 @@ def _end_segment_health(
         )
     if stale:
         reasons.append(f"tail stale: {flat_tail_days} flat days >= {stale_days}")
+    if dome:
+        reasons.append(dome_reason)
     return {
         "reject": bool(reasons),
+        "dome_decline": dome,
         "reasons": reasons,
         "year_warn": bool(old_drawdown),
         "recent_sharpe_floor": floor,
@@ -552,13 +652,40 @@ def _investability_collapse(sim: SimResult, cfg: dict[str, Any]) -> dict[str, An
                     ic_sharpe = float(chk["value"])
                 except (TypeError, ValueError):
                     ic_sharpe = None
+    # §2.2: RN (risk-neutralised) collapse is its own warning. A factor whose gross
+    # Sharpe survives but whose risk-neutral Sharpe is below 0.50 is likely a style
+    # exposure wearing a signal costume; the blind review and the human desk both
+    # need that fact separately from IC.
+    rn_sharpe: float | None = None
+    for chk in sim.checks or []:
+        if not isinstance(chk, dict):
+            continue
+        cname = str(chk.get("name") or "").upper()
+        if "RISK_NEUTRAL" in cname or cname in {"RN_SHARPE", "RISK_NEUTRALIZED_SHARPE"}:
+            if chk.get("value") is not None:
+                try:
+                    rn_sharpe = float(chk["value"])
+                except (TypeError, ValueError):
+                    rn_sharpe = None
+    rn_warn = rn_sharpe is not None and rn_sharpe < float(
+        funnel.get("rn_weak_sharpe", 0.50)
+    )
+    rn_reasons = []
+    if rn_warn:
+        rn_reasons.append(
+            "RN_WEAK_WARN: risk-neutralised sharpe "
+            + format(float(rn_sharpe), ".3f") + " < "
+            + format(float(funnel.get("rn_weak_sharpe", 0.50)), ".2f")
+        )
     if ic_sharpe is None or gross is None:
         return {
             "verdict": "UNKNOWN",
             "status": "IC_NOT_REPORTED",
             "ic_sharpe": ic_sharpe,
             "gross_sharpe": gross,
-            "reasons": [],
+            "rn_sharpe": rn_sharpe,
+            "rn_weak": rn_warn,
+            "reasons": rn_reasons,
         }
     reasons: list[str] = []
     verdict = "PASS"
@@ -576,6 +703,7 @@ def _investability_collapse(sim: SimResult, cfg: dict[str, Any]) -> dict[str, An
             "IC_COLLAPSE_WARN: investability sharpe " + format(ic_sharpe, ".3f")
             + " vs gross " + format(float(gross), ".3f")
         )
+    reasons.extend(rn_reasons)
     return {
         "verdict": verdict,
         "status": "IC_MEASURED",
@@ -583,6 +711,8 @@ def _investability_collapse(sim: SimResult, cfg: dict[str, Any]) -> dict[str, An
         "ic_result": ic_result,
         "gross_sharpe": gross,
         "retention": (ic_sharpe / float(gross)) if float(gross) else None,
+        "rn_sharpe": rn_sharpe,
+        "rn_weak": rn_warn,
         "reasons": reasons,
     }
 

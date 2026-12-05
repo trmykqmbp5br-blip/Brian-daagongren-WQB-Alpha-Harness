@@ -356,8 +356,12 @@ def test_theme_gate_error_names_what_is_missing():
     res = evaluate_explore_batch_diversity(plain, min_distinct_themes=2)
     assert res["errors"], "a zero-theme batch must be rejected"
     msg = res["errors"][0]
-    assert "covered: none" in msg
+    assert ("hit=none" in msg) or ("covered: none" in msg)
     assert "per-expression:" in msg
+    # §6.2: the message must also name the available families WITH operators, so a
+    # mining agent that cannot read core/ can act on it without bypassing the gate.
+    assert "available=" in msg
+    assert "cheapest fix:" in msg
     assert any(family in msg for family in THEME_FAMILIES), msg
 
 

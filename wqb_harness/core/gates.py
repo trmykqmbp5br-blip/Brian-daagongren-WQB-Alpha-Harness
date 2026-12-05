@@ -856,13 +856,13 @@ def _channel_promote_line(cfg: dict[str, Any], channel: str, delay: int) -> tupl
     if ch == "PPA":
         return (float(qm.get("promote_ppa_min_sharpe", 1.15)),
                 float(qm.get("promote_ppa_min_fitness", 0.60)))
-    sh = float(qm.get("promote_ra_min_sharpe", 1.25))
-    fit = float(qm.get("promote_ra_min_fitness", 0.75))
-    if ch == "ATOM":
-        disc = float(qm.get("promote_ra_atom_limit_discount", 0.68))
-        sh *= disc
-        fit *= disc
-    return (sh, fit)
+    # ATOM runs the SAME promotion line as RA. The documented `×0.68` discount
+    # applies to the PLATFORM FAIL limits a single-dataset alpha is allowed to
+    # translate (`limit * 0.68` in quick_promoter._translate), not to the line it
+    # must clear to earn a FULL measurement. Discounting the line itself would let a
+    # 0.85/0.51 alpha spend the audit reserve on a run it cannot pass.
+    return (float(qm.get("promote_ra_min_sharpe", 1.25)),
+            float(qm.get("promote_ra_min_fitness", 0.75)))
 
 
 def classify_next_round_action(

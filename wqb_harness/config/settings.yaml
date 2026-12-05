@@ -221,6 +221,7 @@ prodcorr_funnel:                       # Gap 4: ProdCorr 四级漏斗（零额�
   end_segment_single_year_floor: 0.0   # 近 3 年单年防坍塌底线（<0 才拒）
   end_segment_min_sharpe: 1.4          # 旧单值兜底（分通道缺项时才用）
   end_segment_stale_days: 60           # 末端停更天数阈值
+  end_segment_dome_end_max: 0.50      # 近 3 年单调递减且末年 < 0.50 = 大圆顶衰减（Post 42007074836247）
   # V5：短历史假好因子。只有 1-2 个真实年份的因子（例如 2023 只有 20 天交易）不能
   # 支撑提交结论；平台对无历史区间还会回传 sharpe=None/dd=0 的空壳年份，那些不算投票年。
   min_valid_years: 5                   # 有效年份 < 5 -> SHORT_HISTORY_REJECT
@@ -229,6 +230,7 @@ prodcorr_funnel:                       # Gap 4: ProdCorr 四级漏斗（零额�
   ic_collapse_warn_ratio: 0.5          # investability / gross < 0.5 -> IC_COLLAPSE_WARN
   ic_collapse_warn_sharpe: 0.80        # 或 investability sharpe < 0.80 -> WARN
   ic_collapse_close_sharpe: 0.50       # investability sharpe < 0.50 -> CLOSE
+  rn_weak_sharpe: 0.50                 # 风险中性化后 Sharpe < 0.50 -> RN_WEAK_WARN（盲审/人工重点核查）
   batch_cluster_corr: 0.90             # 同批候选 |corr|>=0.90 聚类，每簇 1 名代表查 PC
   pc_lower_bound_ceiling: 0.70         # 三角不等式下限超过此值跳过平台 PC
   slow_response_multiplier: 2.5        # 单次耗时 >2.5x 中位数触发熔断

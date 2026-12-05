@@ -534,20 +534,22 @@ def main(argv: list[str] | None = None) -> int:
         _symptom = str(getattr(args, "symptom", None) or "").strip()
         if _symptom or getattr(args, "force_repair", False):
             _inject_repair_override(args.draft, symptom=_symptom)
-        # BUG #2: `wqb sim` prechecks with history_storage + a concrete sim_mode,
-        # the manual command with neither, so the two disagreed on duplicates. The
-        # manual path now uses the same two facts when it is given them.
-        _hist = None
-        _hist_db = getattr(args, "history_db", None)
-        if _hist_db:
-            from wqb_harness.core.storage import StorageManager as _SM
-            _hist = _SM(db_path=_hist_db, config=_load_cfg())
+        # §6.3: ONE builder decides the precheck facts for BOTH entry points, so
+        # the manual command can no longer disagree with sim about duplicates.
+        from wqb_harness.sim_runner import build_precheck_kwargs as _build_pc
+
+        _draft_doc = _json.loads(Path(args.draft).read_text(encoding="utf-8-sig"))
+        _pc = _build_pc(
+            _draft_doc, db=getattr(args, "history_db", None), cfg=_load_cfg(),
+            live=bool(getattr(args, "history_db", None)),
+        )
+        _sim_mode = getattr(args, "sim_mode", None) or _pc["sim_mode"]
         report = precheck_from_file(
             args.draft, channel=args.channel,
             allow_ppa_dual=getattr(args, "allow_ppa_dual", False),
             fingerprint_db=args.fingerprint_db, mode=_pmode,
             strict_catalogue=_strict, campaign_dir=getattr(args, "campaign", None),
-            history_storage=_hist, sim_mode=getattr(args, "sim_mode", None),
+            history_storage=_pc["history_storage"], sim_mode=_sim_mode,
         )
         from wqb_harness.core.precheck_token import issue_token
         _cfg = _load_cfg()
@@ -799,8 +801,17 @@ def main(argv: list[str] | None = None) -> int:
                             sims.append(SimResult.model_validate(_cr))
                         except Exception:  # noqa: BLE001 - skip malformed rows
                             continue
-            # The raw campaign is irrelevant for a cross-track cluster, and an
-            # audit written back to one of them would be a lie.
+            # A cross-track cluster has no single home campaign, and an audit written
+            # back to one of them would be a lie. Warn instead of discarding the
+            # caller's explicit --campaign in silence: silent discard looked like the
+            # flag had been honoured, so nobody noticed the audit was never written.
+            if getattr(args, "campaign", None):
+                print(
+                    f"gate {cmd}: --campaign {args.campaign} is ignored for a "
+                    f"cross-campaign cluster ({len(_campaign_list)} campaigns); "
+                    "no per-campaign audit will be written",
+                    file=sys.stderr,
+                )
             args.campaign = None
         if (not sims and cmd in {"screen", "prune", "end-gate", "selfcorr", "evidence"}
                 and getattr(args, "campaign", None)):

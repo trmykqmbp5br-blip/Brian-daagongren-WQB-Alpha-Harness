@@ -199,6 +199,109 @@ def _stale_block() -> dict[str, Any]:
     }
 
 
+def _budget_mix(campaign_dir) -> dict[str, Any]:
+    """§3: 70% new seeds / 30% near-line rescue, measured from the ledger.
+
+    Pure polishing is the failure mode this guards: a pool that spends every leg
+    on repair never discovers a new family, and one that never repairs burns legs
+    on seeds that were one surgery away.
+    """
+    from wqb_harness.brief import resolve_campaign as _rc
+
+    camp, _ambiguous = _rc(campaign_dir)
+    if camp is None:
+        return {}
+    idx = Path(camp) / "alpha-index.tsv"
+    if not idx.is_file():
+        return {}
+    try:
+        lines = idx.read_text(encoding="utf-8-sig").splitlines()
+    except OSError:
+        return {}
+    if not lines:
+        return {}
+    header = lines[0].split("\t")
+    if "mode" not in header:
+        return {}
+    col = header.index("mode")
+    explore = repair = other = 0
+    for line in lines[1:]:
+        cells = line.split("\t")
+        if col >= len(cells):
+            continue
+        mode = cells[col].strip().lower()
+        if mode in {"explore", "diagnose", "probe"}:
+            explore += 1
+        elif mode in {"repair", "upgrade_full", "robust"}:
+            repair += 1
+        elif mode:
+            other += 1
+        # Rows written before the lineage column existed have an EMPTY mode. They
+        # are unattributable, not "rescue work" - counting them as rescue made a
+        # fresh track look 97% over-polished.
+    total = explore + repair + other
+    if not total:
+        return {}
+    share = explore / total
+    return {
+        "explore_legs": explore,
+        "rescue_legs": repair + other,
+        "explore_share": share,
+        "note": "" if 0.6 <= share <= 0.8 else "OUT_OF_BAND(70/30)",
+    }
+
+
+def _rotation_check(campaign_dir) -> list[str]:
+    """§3: same-library rotation red line, read from the ledger only.
+
+    Two deterministic triggers, both from Post 42525132903831: three independent
+    representatives all above 0.75 ProdCorr, or >= 48 legs across >= 4 operator
+    families with nothing above NEXT_ROUND_REPAIR. Continuing to polish a library
+    that hit either line is what "雕花" means, so the briefing says it out loud.
+    """
+    from wqb_harness.brief import resolve_campaign as _rc
+
+    camp, _ambiguous = _rc(campaign_dir)
+    if camp is None:
+        return []
+    idx = Path(camp) / "alpha-index.tsv"
+    if not idx.is_file():
+        return []
+    try:
+        lines = idx.read_text(encoding="utf-8-sig").splitlines()
+    except OSError:
+        return []
+    if not lines:
+        return []
+    header = lines[0].split("\t")
+    # Without the routing column there is no verdict to read, and "no candidate
+    # above repair" would be a fabricated claim about a legacy ledger.
+    if "next_action" not in header:
+        return []
+    rows = [dict(zip(header, ln.split("\t"))) for ln in lines[1:]]
+
+    alerts: list[str] = []
+    high_pc = 0
+    for row in rows:
+        try:
+            pc = float(row.get("prod_corr") or "")
+        except (TypeError, ValueError):
+            continue
+        if pc > 0.75:
+            high_pc += 1
+    if high_pc >= 3:
+        alerts.append(f"prod_corr>0.75 on {high_pc} representatives -> change library")
+
+    productive = {"PROMOTE_FULL", "NEXT_ROUND_REPAIR"}
+    if len(rows) >= 48 and not any(
+        str(r.get("next_action") or "") in productive for r in rows
+    ):
+        alerts.append(
+            f"{len(rows)} legs with no repair-or-better candidate -> change library"
+        )
+    return alerts
+
+
 def _next_action_tally(campaign_dir) -> dict[str, int]:
     """Count the 5-tier routing verdicts already recorded in alpha-index.tsv."""
     from wqb_harness.brief import resolve_campaign as _rc
@@ -325,6 +428,8 @@ def build_brief(*, campaign_dir=None, region: str = "USA") -> dict[str, Any]:
         "stale": _stale_block(),
         "pending_drafts": _pending_drafts(campaign_dir),
         "next_actions": _next_action_tally(campaign_dir),
+        "budget_mix": _budget_mix(campaign_dir),
+        "rotation": _rotation_check(campaign_dir),
         "next": "按 wqb-research / wqb-generator 直接推进，无需阅读 .py 源码",
     }
 
@@ -386,6 +491,19 @@ def render_brief(brief: dict[str, Any], *, region: str = "USA") -> list[str]:
             "next_actions="
             + " ".join(k + ":" + str(v) for k, v in sorted(gate_tally.items()))
         )
+    mix = brief.get("budget_mix") or {}
+    if mix:
+        lines.append(
+            "budget_mix explore={}/{} ({:.0%}) rescue={}{}".format(
+                mix.get("explore_legs", 0),
+                int(mix.get("explore_legs", 0)) + int(mix.get("rescue_legs", 0)),
+                float(mix.get("explore_share") or 0.0),
+                mix.get("rescue_legs", 0),
+                (" " + str(mix["note"])) if mix.get("note") else "",
+            )
+        )
+    for alert in (brief.get("rotation") or []):
+        lines.append("rotate_library=" + str(alert))
     cooldown = memory.get("cooldown_buckets") or []
     if cooldown:
         lines.append("cooldown_buckets=" + ", ".join(str(c) for c in cooldown))

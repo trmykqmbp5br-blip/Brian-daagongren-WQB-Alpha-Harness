@@ -93,9 +93,29 @@ class SimResult(BaseModel):
     self_corr: float | None = None
     prod_corr: float | None = None
     checks: list[dict[str, Any]] = Field(default_factory=list)
+    # §2.1: the platform's own eligibility verdict. `MATCHES_THEMES` only says the
+    # alpha geometrically matched a theme; PPA eligibility is decided by
+    # `classifications` (POWER_POOL:POWER_POOL_ELIGIBLE / DATA_USAGE:SINGLE_DATA_SET)
+    # plus the POWER_POOL_CORRELATION row. Reading the theme row as the truth source
+    # promoted alphas the platform never actually made Power-Pool eligible.
+    classifications: list[dict[str, Any]] = Field(default_factory=list)
+    tags: list[str] = Field(default_factory=list)
     pnl_series: dict[str, float] | None = None
     yearly_stats: list[dict[str, Any]] | None = None
     raw_error: str | None = None
+
+    def classification_ids(self) -> set[str]:
+        """Flatten ``classifications`` into a set of "group:value" ids."""
+        out: set[str] = set()
+        for item in self.classifications or []:
+            if not isinstance(item, dict):
+                continue
+            group = str(item.get("group") or "").strip()
+            value = str(item.get("value") or item.get("id") or "").strip()
+            if not value:
+                continue
+            out.add(f"{group}:{value}" if group and ":" not in value else value)
+        return out
 
 
 class SeedSignalContract(BaseModel):

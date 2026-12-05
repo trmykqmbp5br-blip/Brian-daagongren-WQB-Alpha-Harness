@@ -14,7 +14,12 @@ description: Symptom-driven single-variable repair for WQB alphas. Activate when
 
 ## 核心规则
 - 一次只改一个轴（结构/字段/中性化）；改完用 `precheck --mode repair` + `sim` + `gate` 复核，单轴改动人工核对 diff，多轴即撤销。
-- 禁盲调 decay / 窗口 ±10% 雕花（见 dead-paths）；`--mode repair` 近门打磨 ≤3 轮、差距 ≤10%（settings.yaml `precheck_repair_max_rounds|precheck_repair_max_gap_pct`）。
+- 禁盲调 decay / 窗口 ±10% 雕花（见 dead-paths）；`--mode repair` 近门打磨 ≤3 轮、差距 ≤25%
+  （settings.yaml `precheck_repair_max_rounds|precheck_repair_max_gap_pct`）。差距在 25% 内但你想
+  强行修更远的母本，用 `--force-repair --symptom <CHECK>`——它会落 `FORCED_REPAIR_GAP` 审计告警而非放行。
+- 症状弹药库（按症状选，不要自创）：`.agents/skills/wqb-repair/references/` 下
+  `pc-reducer.md`（按 PC 区间分流动作）、`margin-booster.md`（换手甜点/衰减窗）、
+  `fitness-booster.md`（换手治理优先于 Sharpe 冲刺）、`dead-paths.md`（机制死路）。
 - 降换手优先 `settings.decay`；降 PC 靠改持仓构成（`trade_when`/`ts_delta`/换中性化）。
 
 ## 核心命令（均为 cli.py 实存命令）

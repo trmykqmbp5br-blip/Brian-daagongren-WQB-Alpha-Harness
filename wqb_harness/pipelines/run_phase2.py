@@ -122,7 +122,25 @@ class DryRunWQBAdapter(WQBAdapter):
                     margin_bps=margin_bps,
                     long_count=250,
                     short_count=250,
-                    checks=[{"name": "LOW_SHARPE", "result": "PASS"}],
+                    # §2.1: a dry run must carry the same SHAPE of facts a real FULL
+                    # report does, or gate screen can only say UNKNOWN. Emitting the
+                    # eligibility classification here is what lets the offline
+                    # end-to-end test exercise the real decision path instead of a
+                    # permanent "unproven" stub.
+                    checks=[{"name": "LOW_SHARPE", "result": "PASS"}]
+                    + (
+                        [
+                            {"name": "MATCHES_THEMES", "result": "PASS"},
+                            {"name": "MATCHES_PYRAMID", "result": "PASS"},
+                        ]
+                        if str(shared_settings.simulation_mode).upper() == "FULL"
+                        else []
+                    ),
+                    classifications=(
+                        [{"group": "POWER_POOL", "value": "POWER_POOL_ELIGIBLE"}]
+                        if str(shared_settings.simulation_mode).upper() == "FULL"
+                        else []
+                    ),
                     pnl_series=pnl,
                     yearly_stats=[
                         {"year": 2023, "sharpe": round(base_sharpe * 0.95, 2)},

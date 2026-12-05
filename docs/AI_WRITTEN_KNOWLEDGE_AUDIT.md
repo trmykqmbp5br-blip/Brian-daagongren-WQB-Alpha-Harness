@@ -21,20 +21,32 @@
 | 文件 | 体量 | 内容性质 |
 | :--- | :--- | :--- |
 | `knowledge/canonical/DEU_model.md` | 3,605B | 「已验证家族 F1/F2/F3/F5」+ 具体 alpha_id 与 Sharpe/PC 数字 |
-| `knowledge/canonical/ASI_and_GLB_regions.md` | 2,905B | 「破局结构」「参数铁律」，源自少数几次 ASI 跑批 |
-| `knowledge/canonical/PPA_and_ATOM_tracks.md` | 2,818B | 通道规则复述 + 战役结论混合 |
-| `knowledge/canonical/SuperAlpha_playbook.md` | 2,979B | SA 单次实验的推论 |
 | `knowledge/templates/region_deadzones.md` | 2,431B | 12 行「区域已证死」表 |
-| `knowledge/dataset_priors.tsv` | 310B / 7 行 | 机器聚合产物，但样本量 2–61 条，被当成先验使用 |
-| `.agents/skills/wqb-repair/references/{pc-reducer,margin-booster,fitness-booster}.md` | 4,263B | 按旧门槛写出的症状操作手册 |
 | `campaigns/*/BLOCKERS.md`（旧条目）、`theme/CLOSEOUT.md`、`hypothesis_b2.md`、5 份 `sim_b*.log` | — | 逐批流水账 |
+
+### B2. 曾被误删、后按证据复核恢复 —— 只对齐阈值
+
+第一版清理把「有社区帖号的机制手册」连同战役结论一起删了。那是过度清理：
+这些文件的每一条都指向具体帖号，属于**可复核的外部证据**，不是单次战役推论。
+已恢复并按当前 `settings.yaml` 对齐其中的旧阈值（不改结论，只改数字）：
+
+| 文件 | 恢复理由 |
+| :--- | :--- |
+| `knowledge/canonical/PPA_and_ATOM_tracks.md` | 三个独立字段（`themes` / `classifications` / `tags`）的区分、纯 PPA 月度上限的提交顺序陷阱、CPPAP 的 Tag 地板——全部带帖号 |
+| `knowledge/canonical/ASI_and_GLB_regions.md` | ASI 的双重分组标准化破局结构、GLB 三分区与 `TOPDIV3000` 映射、逐年稳健性口径——带帖号 |
+| `knowledge/canonical/SuperAlpha_playbook.md` | SA「提交即污染」的机制、降 PC 杠杆排序、两种主力配方、`selection` 合法字段——带帖号 |
+| `.agents/skills/wqb-repair/references/{pc-reducer,margin-booster,fitness-booster}.md` | 按 ProdCorr 区间/Margin/Fitness 分流的弹药库，每条带实测帖号与成功率 |
+
+**防回归已改为按证据判据，不按目录封杀**：`test_campaign_war_stories_do_not_come_back` 现在只
+禁止无帖号的战役结论（`DEU_model.md` / `region_deadzones.md`），并要求 `canonical/` 与
+`references/` 下的每一份文档都必须含社区帖号或实测数字。
 
 ### C. 清理后新增 —— 防回归
 
 | 文件 | 作用 |
 | :--- | :--- |
 | `knowledge/canonical/POLICY.md`（新） | 定版结论的收录门槛：可复现证据 + 声明作用域 + ≤4KB；明确「空目录是正常状态」 |
-| `tests/test_step8d_knowledge_ammo.py::test_campaign_war_stories_do_not_come_back`（新） | 只要有人再往 `canonical/` 塞区域结论就红 |
+| `tests/test_step8d_knowledge_ammo.py::test_campaign_war_stories_do_not_come_back`（新） | 无帖号的战役结论回潮即红；有帖号的机制手册要求逐份存在且带引用 |
 
 ---
 

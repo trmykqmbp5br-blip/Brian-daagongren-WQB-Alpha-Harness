@@ -448,3 +448,105 @@ def test_constitution_headroom():
     size = (root / "AGENTS.md").stat().st_size
     assert size <= 18_432
     assert 18_432 - size >= 1_024, "AGENTS.md headroom < 1KB"
+
+
+# ---------------------------------------------------------------------------
+# §2.1 (this revision): PPA eligibility is classifications, never MATCHES_THEMES
+# ---------------------------------------------------------------------------
+def test_ppa_eligibility_reads_classifications_not_the_theme_row():
+    from wqb_harness.quality_gate import ppa_eligibility
+
+    theme_only = _sim(
+        checks=[{"name": "MATCHES_THEMES", "result": "PASS"}],
+        settings=SimSettings(simulation_mode="FULL"),
+    )
+    assert ppa_eligibility(theme_only)["status"] == "UNKNOWN"
+
+    stated = _sim(
+        checks=[{"name": "MATCHES_THEMES", "result": "PASS"}],
+        settings=SimSettings(simulation_mode="FULL"),
+        classifications=[{"group": "POWER_POOL", "value": "POWER_POOL_ELIGIBLE"}],
+    )
+    out = ppa_eligibility(stated)
+    assert out["status"] == "ELIGIBLE"
+    assert out["eligible"] is True
+
+
+def test_ppa_eligibility_detects_the_atom_dual():
+    from wqb_harness.quality_gate import ppa_eligibility
+
+    dual = _sim(
+        settings=SimSettings(simulation_mode="FULL"),
+        classifications=[
+            {"group": "POWER_POOL", "value": "POWER_POOL_ELIGIBLE"},
+            {"group": "DATA_USAGE", "value": "SINGLE_DATA_SET"},
+        ],
+    )
+    assert ppa_eligibility(dual)["atom_dual"] is True
+
+
+def test_full_ppa_without_classifications_is_never_a_pass():
+    sim = _sim(alpha_id="NOCLASS", sharpe=1.9, fitness=1.1, turnover=0.2,
+               margin_bps=25.0,
+               settings=SimSettings(simulation_mode="FULL"),
+               checks=[{"name": "LOW_SHARPE", "result": "PASS"}])
+    out = screen([sim], channel="PPA")
+    assert out["verdict"] != "PASS"
+    assert any("UNVERIFIED_PPA_ELIGIBILITY" in " ".join(r["reasons"])
+               for r in out["rejected"])
+
+
+def test_full_ppa_explicitly_not_eligible_is_rejected():
+    sim = _sim(alpha_id="NOTELIG", sharpe=1.9, fitness=1.1, turnover=0.2,
+               margin_bps=25.0,
+               settings=SimSettings(simulation_mode="FULL"),
+               checks=[{"name": "LOW_SHARPE", "result": "PASS"}],
+               classifications=[{"group": "REGULAR", "value": "REGULAR"}])
+    out = screen([sim], channel="PPA")
+    assert out["verdict"] == "REJECT"
+    assert any("PPA_NOT_ELIGIBLE" in " ".join(r["reasons"]) for r in out["rejected"])
+
+
+# ---------------------------------------------------------------------------
+# §2.2 (this revision): big-dome decay + RN weak warning
+# ---------------------------------------------------------------------------
+def test_dome_decay_closes_but_a_single_bad_year_does_not():
+    dome = _sim(sharpe=1.5, yearly_stats=[
+        {"year": 2019, "sharpe": 2.2}, {"year": 2020, "sharpe": 2.0},
+        {"year": 2021, "sharpe": 1.6}, {"year": 2022, "sharpe": 1.2},
+        {"year": 2023, "sharpe": 0.4},
+    ])
+    out = end_gate(dome, channel="RA")
+    assert out["verdict"] == "CLOSE"
+    assert out["end_segment_health"]["dome_decline"] is True
+
+    noisy = _sim(sharpe=2.0, yearly_stats=[
+        {"year": 2019, "sharpe": 2.3}, {"year": 2020, "sharpe": 0.9},
+        {"year": 2021, "sharpe": 2.2}, {"year": 2022, "sharpe": 1.1},
+        {"year": 2023, "sharpe": 2.1},
+    ])
+    out2 = end_gate(noisy, channel="RA")
+    assert out2["end_segment_health"]["dome_decline"] is False
+
+
+def test_rn_weak_is_reported_separately_from_ic():
+    sim = _sim(sharpe=2.0, yearly_stats=_yearly(5),
+               checks=[
+                   {"name": "INVESTABILITY_CONSTRAINED", "result": "PASS", "value": 1.8},
+                   {"name": "RISK_NEUTRALIZED_SHARPE", "result": "WARNING", "value": 0.30},
+               ])
+    out = end_gate(sim, channel="RA")
+    assert out["investability"]["rn_weak"] is True
+    assert any("RN_WEAK_WARN" in r for r in out["investability"]["reasons"])
+
+
+
+def test_atom_uses_the_ra_promote_line_not_a_discounted_one():
+    """`×0.68` discounts the FAIL limit a single-dataset alpha may translate, not
+    the line it must clear. A 0.90/0.55 ATOM alpha must still be REPAIRED."""
+    out = classify_next_round_action(_sim(sharpe=0.90, fitness=0.55), channel="ATOM")
+    assert out["next_action"] == "NEXT_ROUND_REPAIR", out
+    line = out_out = classify_next_round_action(_sim(sharpe=1.30, fitness=0.80),
+                                                channel="ATOM")
+    assert line["next_action"] == "PROMOTE_FULL", out_out
+

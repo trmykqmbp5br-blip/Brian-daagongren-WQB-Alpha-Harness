@@ -315,6 +315,37 @@ def _run_chunks_parallel(
     }
 
 
+def build_precheck_kwargs(
+    draft: dict[str, Any],
+    *,
+    db: str | Path | None = None,
+    cfg: dict[str, Any] | None = None,
+    history_storage: Any | None = None,
+    live: bool = False,
+) -> dict[str, Any]:
+    """The ONE set of facts a precheck runs under (\u00a76.3).
+
+    ``wqb precheck`` and ``wqb sim`` each built their own argument list, and they
+    disagreed on the two facts that decide a duplicate: whether the historical
+    store participates, and which simulation_mode the draft will actually run
+    under (sim derived it from the draft, the manual command defaulted to FULL).
+    The same draft could therefore pass the manual check and then be rejected as
+    a duplicate inside sim - or the reverse. Both callers now build from here.
+    """
+    cfg = cfg if cfg is not None else load_settings()
+    # sim_mode: an explicit draft setting wins, then the documented default.
+    settings = _settings_from_draft(draft, cfg)
+    wanted_mode = settings.simulation_mode
+    if history_storage is None and (live or db):
+        from wqb_harness.core.storage import StorageManager
+
+        history_storage = StorageManager(db_path=db, config=cfg)
+    return {
+        "history_storage": history_storage,
+        "sim_mode": wanted_mode,
+    }
+
+
 def run_sim(
     campaign_dir: str | Path,
     draft_path: str | Path,
@@ -401,13 +432,18 @@ def run_sim(
         )
 
     # Stage 1: deterministic precheck (fail-closed).
+    # §6.3: the facts come from the shared builder so a manual precheck and this
+    # run can never disagree about duplicates again.
+    _pc = build_precheck_kwargs(
+        draft, db=db, cfg=cfg, history_storage=history_storage, live=live,
+    )
     report = precheck_batch(
         draft, channel=channel, cfg=cfg, allow_ppa_dual=allow_ppa_dual,
-        fingerprint_db=fingerprint_db, history_storage=history_storage, mode=mode,
-        strict_catalogue=bool(live), campaign_dir=camp,
+        fingerprint_db=fingerprint_db, history_storage=_pc["history_storage"],
+        mode=mode, strict_catalogue=bool(live), campaign_dir=camp,
         # L2: the SAME setting decides which mode the platform report will carry,
         # so dedup must judge the record against it.
-        sim_mode=settings.simulation_mode,
+        sim_mode=_pc["sim_mode"],
     )
     if not report.ok:
         return {

@@ -228,12 +228,23 @@ def evaluate_explore_batch_diversity(
                 except Exception:  # noqa: BLE001
                     _hit = []
                 per_expr.append(str(expr or "")[:40] + "=>" + (",".join(_hit) or "none"))
+            # §6.2: the error must be self-explanatory. The theme table lives in
+            # THIS module, which the constitution forbids a mining agent from
+            # reading, so a bare "covers 0 themes" is a deadlock: the only way
+            # forward was to bypass the gate. Name the available families WITH
+            # their representative operators.
+            def _family_hint(name: str) -> str:
+                ops = sorted(THEME_OPERATORS.get(name) or ())
+                return name + "(" + "/".join(ops[:4]) + ")"
+
+            missing = sorted(set(THEME_OPERATORS) - themes)
             errors.append(
-                "explore batch covers " + str(len(themes)) + " themes < " + str(needed)
-                + " (covered: " + (",".join(sorted(themes)) or "none") + ")"
+                "explore batch covers " + str(len(themes)) + " theme(s) < " + str(needed)
+                + "; hit=" + (",".join(sorted(themes)) or "none")
                 + "; per-expression: " + " | ".join(per_expr[:8])
-                + "; add a leg using another theme family, e.g. "
-                + ", ".join(sorted(set(THEME_OPERATORS) - themes)[:3])
+                + "; available=" + ", ".join(_family_hint(n) for n in sorted(THEME_OPERATORS))
+                + "; cheapest fix: add a leg using "
+                + ", ".join(_family_hint(n) for n in missing[:3])
             )
 
     return {

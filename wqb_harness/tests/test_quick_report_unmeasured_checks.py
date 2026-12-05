@@ -29,12 +29,20 @@ THEME_CHECKS = [
 FULL_GLB = GLB_CHECKS + THEME_CHECKS
 
 
-def _sim(cid, region, checks, mode="QUICK"):
+def _sim(cid, region, checks, mode="QUICK", classifications=None):
     settings = SimSettings(region=region, universe="TOPDIV3000", delay=1,
                            simulation_mode=mode)
     return SimResult(alpha_id=cid, expression="rank(x)", settings=settings, checks=checks,
+                     # §2.1: a FULL PPA slot is graded on the platform's own
+                     # eligibility verdict, so the fixture must carry it.
+                     classifications=classifications or [],
                      pnl_series={"0": 0.0, "1": 1.0, "2": 2.0},
                      sharpe=1.4, fitness=0.9, turnover=0.2, margin_bps=20.0)
+
+
+PPA_ELIGIBLE = [
+    {"group": "POWER_POOL", "value": "POWER_POOL_ELIGIBLE"},
+]
 
 
 def test_quick_glb_ppa_report_is_unknown_not_pass():
@@ -50,16 +58,24 @@ def test_quick_glb_ppa_report_is_unknown_not_pass():
 
 
 def test_full_glb_ppa_report_passes():
-    out = quality_gate.screen([_sim("A2", "GLB", FULL_GLB, mode="FULL")], channel="PPA")
-    assert out["verdict"] == "PASS"
+    out = quality_gate.screen(
+        [_sim("A2", "GLB", FULL_GLB, mode="FULL", classifications=PPA_ELIGIBLE)],
+        channel="PPA",
+    )
+    assert out["verdict"] == "PASS", out["rejected"]
     assert out["kept"] == ["A2"]
     assert out["evidence_rows"][0]["unverified_required_checks"] == []
+    assert out["evidence_rows"][0]["ppa_eligibility"]["eligible"] is True
 
 
 def test_full_report_is_taken_at_face_value():
-    """A FULL report is never second-guessed; the platform says what it measured."""
-    out = quality_gate.screen([_sim("A4", "GLB", GLB_CHECKS, mode="FULL")], channel="PPA")
-    assert out["verdict"] == "PASS"
+    """A FULL report's CHECKS are never second-guessed; the platform says what it
+    measured. Eligibility is a separate fact and must still be present (§2.1)."""
+    out = quality_gate.screen(
+        [_sim("A4", "GLB", GLB_CHECKS, mode="FULL", classifications=PPA_ELIGIBLE)],
+        channel="PPA",
+    )
+    assert out["verdict"] == "PASS", out["rejected"]
     assert out["kept"] == ["A4"]
 
 

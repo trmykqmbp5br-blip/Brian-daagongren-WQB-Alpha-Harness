@@ -317,6 +317,7 @@ def aggregate_dataset_priors(
     root = Path(campaigns_root)
     out = Path(output_path or (PACKAGE_ROOT.parent / "knowledge" / "dataset_priors.tsv"))
     groups: dict[tuple[str, str, str], list[dict[str, str]]] = {}
+    skipped = 0
     for index in root.glob("*/alpha-index.tsv"):
         try:
             lines = index.read_text(encoding="utf-8-sig").splitlines()
@@ -327,11 +328,15 @@ def aggregate_dataset_priors(
         header = lines[0].split("\t")
         for line in lines[1:]:
             row = dict(zip(header, line.split("\t")))
-            key = (
-                str(row.get("region") or "UNKNOWN").upper(),
-                str(row.get("universe") or "UNKNOWN").upper(),
-                str(row.get("delay") or "1").strip(),
-            )
+            region = str(row.get("region") or "").strip().upper()
+            universe = str(row.get("universe") or "").strip().upper()
+            # A row with no region/universe is not a prior - it is a half-written
+            # record. Bucketing it under "UNKNOWN/UNKNOWN" manufactured a fake group
+            # whose medians were quoted back as if they described a real scope.
+            if not region or not universe or region == "UNKNOWN" or universe == "UNKNOWN":
+                skipped += 1
+                continue
+            key = (region, universe, str(row.get("delay") or "1").strip())
             groups.setdefault(key, []).append(row)
 
     def _median(rows: list[dict[str, str]], col: str) -> float | None:
@@ -359,7 +364,12 @@ def aggregate_dataset_priors(
         )
     out.parent.mkdir(parents=True, exist_ok=True)
     atomic_write_text(out, "\n".join(lines_out) + "\n")
-    return {"path": str(out), "groups": len(groups), "rows": sum(len(v) for v in groups.values())}
+    return {
+        "path": str(out),
+        "groups": len(groups),
+        "rows": sum(len(v) for v in groups.values()),
+        "skipped_unknown_scope": skipped,
+    }
 
 
 __all__ = [

@@ -522,6 +522,11 @@ def _parse_alpha_detail_to_sim_result(
         long_count=int(is_block["longCount"]) if is_block.get("longCount") is not None else None,
         short_count=int(is_block["shortCount"]) if is_block.get("shortCount") is not None else None,
         checks=list(is_block.get("checks") or []),
+        # §2.1: keep the platform's eligibility verdict, not just its theme text.
+        classifications=[
+            dict(c) for c in (detail.get("classifications") or []) if isinstance(c, dict)
+        ],
+        tags=[str(t) for t in (detail.get("tags") or []) if str(t).strip()],
         # The platform embeds resolved correlations (is.selfCorrelation /
         # is.prodCorrelation) ONLY on SUBMITTED alpha details. For UNSUBMITTED
         # alphas use `wqb gate selfcorr` (local 4y daily-pnl or --live against
