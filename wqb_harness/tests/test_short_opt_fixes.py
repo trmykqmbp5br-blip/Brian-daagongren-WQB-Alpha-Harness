@@ -331,7 +331,7 @@ def test_get_prod_corr_retries_transient_empty_payload() -> None:
         def _sleep(self, secs: float) -> None:
             sleeps.append(secs)
 
-        def poll(self, url: str, *, max_wait_s: float, done: Any) -> _Resp:
+        def get(self, url: str, **kw: Any) -> _Resp:
             return responses.pop(0)
 
     # Revision 3: the retry budget is TIME-based (max_retries/retry_delay_s are gone).
@@ -339,5 +339,5 @@ def test_get_prod_corr_retries_transient_empty_payload() -> None:
     out = get_prod_corr(_FakeHttp(), "A123", max_wait_s=120.0)
     assert out == {"max": 0.42}
     assert len(sleeps) == 3
-    # The backoff curve is 3s -> 5s -> 8s -> 10s (then flat), not 3/6/12/24.
-    assert sleeps == [3.0, 5.0, 8.0], sleeps
+    # Single-layer backoff: 3s -> 5s -> 10s (then 15/20/30), no 1.0s nested poll.
+    assert sleeps == [3.0, 5.0, 10.0], sleeps

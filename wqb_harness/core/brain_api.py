@@ -90,7 +90,7 @@ def get_alpha_yearly_stats(http: BrainHttp, alpha_id: str, *, max_wait_s: float 
 # failure reported as a verdict. The budget is now TIME-based: keep polling until
 # max_wait_s is spent, honouring Retry-After when the platform sends one.
 CORR_DEFAULT_WAIT_S = 180.0
-CORR_BACKOFF_S = (3.0, 5.0, 8.0, 10.0)   # then stays at the last value
+CORR_BACKOFF_S = (3.0, 5.0, 10.0, 15.0, 20.0, 30.0)  # then stays at 30s
 
 
 def _corr_empty(payload: Any, raw_text: str, status_code: int) -> bool:
@@ -144,15 +144,13 @@ def _poll_until_payload(
     last_headers: dict[str, str] = {}
     sleep_fn = getattr(http, "_sleep", None) or time.sleep
     attempt = 0
-    last_now = time.monotonic()
-    while True:
-        remaining = max(1.0, deadline - time.monotonic())
-        resp = http.poll(
-            API + path,
-            max_wait_s=remaining,
-            done=lambda r: bool((r.text or "").strip())
-                          and float((getattr(r, "headers", None) or {}).get("Retry-After", 0) or 0) <= 0,
-        )
+    # Single-layer polling: the old inner http.poll(max_wait_s=remaining) clamped
+    # the remaining time to >=1.0s and raised WQBPollTimeoutError just before the
+    # response arrived, turning a slow correlation into a 1.0s timeout. One GET per
+    # iteration keeps the 30s HTTP timeout honest and lets us retry transient
+    # (empty / 202 / max:null) responses ourselves.
+    while time.monotonic() < deadline:
+        resp = http.get(API + path)
         raw_text = (getattr(resp, "text", "") or "").strip()
         status_code = int(getattr(resp, "status_code", 200) or 200)
         last_headers = dict(getattr(resp, "headers", None) or {})

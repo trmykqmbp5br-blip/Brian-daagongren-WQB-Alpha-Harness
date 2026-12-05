@@ -1230,7 +1230,7 @@ def test_v11_corr_polling_uses_the_whole_time_budget():
         def _sleep(self, secs):
             self.slept += secs
 
-        def poll(self, url, *, max_wait_s, done):
+        def get(self, url, **kw):
             self.calls += 1
             if self.calls <= self.empty_calls:
                 # The platform's real "still computing" shape.
@@ -1248,8 +1248,8 @@ def test_v11_corr_polling_uses_the_whole_time_budget():
 def test_v11_corr_backoff_is_the_documented_curve():
     from wqb_harness.core.brain_api import CORR_BACKOFF_S
 
-    assert CORR_BACKOFF_S == (3.0, 5.0, 8.0, 10.0)
-    assert max(CORR_BACKOFF_S) <= 10.0, "a longer last step wastes the tail of the budget"
+    assert CORR_BACKOFF_S == (3.0, 5.0, 10.0, 15.0, 20.0, 30.0)
+    assert max(CORR_BACKOFF_S) <= 30.0, "single-layer backoff stays within the 10-min budget"
 
 
 def test_v11_robust_accepts_a_decay_grid_point(tmp_path):

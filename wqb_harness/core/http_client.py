@@ -222,6 +222,10 @@ class BrainHttp:
             raise last_exc
         raise WQBHttpError("Request failed: " + method + " " + full_url)
 
+    def get(self, url: str, **kw: Any) -> Any:
+        """Single GET with the central retry/auth/throttle policy."""
+        return self.request("GET", url, **kw)
+
     def _get_session(self) -> Any:
         if self._session is None:
             with self._auth_lock:
@@ -278,19 +282,50 @@ class BrainHttp:
         to avoid hammering); only when absent fall back to the exponential ramp.
         The old ``max(Retry-After, ramp)`` let the 60s ramp cap override an
         explicit 5s hint, adding minutes of tail latency to every slow child.
+
+        A poll whose ``progress`` value does not move for
+        ``simulation.poll_progress_stall_seconds`` is failed early with
+        WQBPollTimeoutError so the adapter can salvage finished children before
+        cancelling, instead of blocking a slot for the whole ``max_wait_s``.
         """
         abort = abort_event if abort_event is not None else self._poll_abort
+        stall_s = float(
+            (self.cfg.get("simulation") or {}).get("poll_progress_stall_seconds", 1800)
+        )
         elapsed = 0.0
+        stalled_s = 0.0
+        last_progress: Any = None
         attempt = 0
         while True:
             if abort.is_set():
                 raise WQBPollAborted("Poll cancelled: " + str(url))
             resp = self.request("GET", url)
+            # Only a NUMERIC progress participates. A missing/malformed value means
+            # the endpoint does not report progress (most endpoints do not), which
+            # must never be mistaken for a stalled one.
+            try:
+                payload = resp.json()
+            except Exception:
+                payload = None
+            progress: Any = None
+            if isinstance(payload, dict):
+                candidate = payload.get("progress")
+                if isinstance(candidate, (int, float)) and not isinstance(candidate, bool):
+                    progress = candidate
+            if progress is None or progress != last_progress:
+                stalled_s = 0.0
+                last_progress = progress
             if done(resp):
                 return resp
             retry_after = self._retry_after(resp)
             wait = max(retry_after, 2.0) if retry_after > 0 else self._poll_interval(attempt)
             elapsed += wait
+            if last_progress is not None:
+                stalled_s += wait
+                if stalled_s >= stall_s:
+                    raise WQBPollTimeoutError(
+                        f"progress stalled at {last_progress} for {stalled_s:.0f}s: {url}"
+                    )
             if elapsed > max_wait_s:
                 raise WQBPollTimeoutError(
                     "Poll timed out after " + str(max_wait_s) + "s: " + str(url)

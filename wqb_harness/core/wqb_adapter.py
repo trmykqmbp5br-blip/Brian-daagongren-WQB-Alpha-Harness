@@ -1433,6 +1433,12 @@ class WQBAdapter:
         counts = api_get_daily_simulation_activity(self.http, start_date=start_date)
         return {**quota_guard.reconcile_official_spent(counts), "official_records": counts}
 
+    def _corr_wait_s(self) -> float:
+        """Shared async-correlation budget from settings (prod/self/power-pool)."""
+        return float(
+            (self.cfg.get("simulation") or {}).get("corr_poll_max_wait_seconds", 600)
+        )
+
     def check_prod_correlation(
         self, alpha_id: str, *, lock_timeout_s: float | None = None,
     ) -> float:
@@ -1447,7 +1453,9 @@ class WQBAdapter:
         self._ensure_session()
         t0 = time.monotonic()
         try:
-            payload, headers = api_get_prod_corr_with_headers(self.http, alpha_id)
+            payload, headers = api_get_prod_corr_with_headers(
+                self.http, alpha_id, max_wait_s=self._corr_wait_s()
+            )
         finally:
             # FIX(ced11a4-audit): feed the slow-response breaker with real latency.
             elapsed = time.monotonic() - t0
@@ -1458,13 +1466,17 @@ class WQBAdapter:
     def check_self_correlation(self, alpha_id: str) -> float:
         """Direct platform SelfCorr via /correlations/self (fail-closed)."""
         self._ensure_session()
-        payload = api_get_self_corr(self.http, alpha_id)
+        payload = api_get_self_corr(
+            self.http, alpha_id, max_wait_s=self._corr_wait_s()
+        )
         return parse_prod_corr_payload(payload)
 
     def check_power_pool_correlation(self, alpha_id: str) -> float:
         """Direct platform PowerPool Corr via /correlations/power-pool."""
         self._ensure_session()
-        payload = api_get_power_pool_corr(self.http, alpha_id)
+        payload = api_get_power_pool_corr(
+            self.http, alpha_id, max_wait_s=self._corr_wait_s()
+        )
         return parse_prod_corr_payload(payload)
 
     def get_alpha_daily_pnl(self, alpha_id: str) -> dict[str, float]:

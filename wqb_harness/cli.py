@@ -89,7 +89,8 @@ def build_parser() -> argparse.ArgumentParser:
         if name == "sim":
             sub = subs.add_parser(name, help=help_text)
             sub.add_argument("--campaign", required=True, help="Campaign directory")
-            sub.add_argument("--draft", required=True, help="Batch draft JSON")
+            sub.add_argument("--draft", default=None,
+                             help="Batch draft JSON (optional with --upgrade-full)")
             sub.add_argument("--channel", default="RA", choices=("RA", "ATOM", "PPA"))
             sub.add_argument("--allow-ppa-dual", action="store_true",
                              help="Exempt [Power Pool + ATOM] single-field Pure ATOM from forced-route padding")
@@ -618,6 +619,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "sim":
         from wqb_harness.sim_runner import run_sim
 
+        if not getattr(args, "draft", None) and not getattr(args, "upgrade_full", None):
+            print("sim FAILED: --draft is required unless --upgrade-full is given",
+                  file=sys.stderr)
+            return 2
+
         _tok = getattr(args, "precheck_token", None)
         _live = getattr(args, "live", False)
         # L2/R1: --upgrade-full <alpha_id ...> rebuilds a FULL draft from the
@@ -982,9 +988,19 @@ def main(argv: list[str] | None = None) -> int:
                             file=sys.stderr,
                         )
                         return 1
-                    # FIX(68ee2fa): compat both sidecar key names; a missing value
-                    # defaults to 1.0 so UNKNOWN can never be mistaken for a pass.
-                    _sc_val = _sc.get("max_corr", _sc.get("self_corr", 1.0))
+                    # An UNMEASURED selfcorr is a retryable transient state, not a
+                    # high-correlation REJECT. Never fabricate 1.0 (that lied about
+                    # the measurement) and never let None crash float().
+                    _sc_verdict = str(_sc.get("verdict") or "").upper()
+                    _sc_val = _sc.get("max_corr", _sc.get("self_corr"))
+                    if _sc_verdict == "UNKNOWN" or _sc_val is None:
+                        print(
+                            "gate prodcorr DEFERRED: selfcorr is UNMEASURED "
+                            "(retry later or run local 'wqb gate selfcorr "
+                            f"--campaign {camp_arg} --alpha-id {alpha_id}' without --live)",
+                            file=sys.stderr,
+                        )
+                        return EXIT_PRODCORR_BUSY
                     if float(_sc_val) >= _sc_max:
                         print(f"gate prodcorr FAILED: selfcorr={_sc_val} >= {_sc_max}; refusing PC quota",
                               file=sys.stderr)

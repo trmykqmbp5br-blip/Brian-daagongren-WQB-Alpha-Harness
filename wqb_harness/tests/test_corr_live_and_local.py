@@ -28,6 +28,9 @@ class _Http:
     def __init__(self, payload):
         self.payload = payload
 
+    def get(self, url, **kw):
+        return _Resp(self.payload)
+
     def poll(self, url, *, max_wait_s, done, abort_event=None):
         return _Resp(self.payload)
 

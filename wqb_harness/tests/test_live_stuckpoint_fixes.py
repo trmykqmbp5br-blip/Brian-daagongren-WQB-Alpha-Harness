@@ -163,7 +163,7 @@ def test_corr_retry_on_empty_then_valid():
         def __init__(self):
             self.calls = 0
 
-        def poll(self, url, *, max_wait_s, done):
+        def get(self, url, **kw):
             self.calls += 1
             if self.calls == 1:
                 return _Resp("")

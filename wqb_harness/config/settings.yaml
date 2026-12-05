@@ -50,6 +50,10 @@ simulation:
   # COMPLETE，1800s 会把本来能出货的任务取消掉。默认 3600s；超时路径仍会先做一次
   # 只读 salvage（已完成则直接使用子任务），并且 IN_FLIGHT 批次可跨进程续跑。
   poll_max_wait_seconds: 3600
+  # 模拟无进展熔断：progress 连续该秒数纹丝不动即提前超时，走 salvage/DELETE，不再硬等满 3600s。
+  poll_progress_stall_seconds: 1800
+  # 平台相关性计算是异步的；prod / self / power-pool 共用同一时间预算（10 分钟）。
+  corr_poll_max_wait_seconds: 600
   cancel_on_timeout: true              # Forum Post 45324233283863: 超时主动 DELETE 释放并发槽位
   result_fetch_workers: 4              # 每批内并行拉取子结果(child/PnL/yearly)的线程数；1=退回串行
   # 并发策略来自知识库，见 core/concurrency.py 顶部引用的三篇帖子：

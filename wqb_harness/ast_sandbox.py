@@ -13,6 +13,8 @@ No submission, no network, no heavy dependency. Fail closed on any rejection.
 """
 from __future__ import annotations
 
+import ast
+import copy
 import functools
 import json
 import sqlite3
@@ -712,11 +714,40 @@ def _diagnose_mode_errors(
         for expr in exprs:
             if not expr or expr == p_expr:
                 continue
-            changed = _single_axis_change(p_expr, expr, draft.get("settings") or {}, p_set)
+            changed = _single_axis_change(
+                p_expr, expr, draft.get("settings") or {}, p_set,
+                cfg=cfg, mode="diagnose",
+            )
             if not changed:
                 errors.append(
                     "diagnose variant changes multiple axes at once; move one "
-                    "variable (sign / neutralization / decay / truncation) per variant"
+                    "variable (sign / neutralization / decay / truncation / "
+                    "canonical window) per variant"
+                )
+                break
+    # A batch may span several cross-scale windows (e.g. 21/126/252), but adjacent
+    # windows must still be >=1.5x apart. This blocks 60/63/66 clumps that each
+    # pass the pairwise test against the parent only by accident.
+    if parent_rec:
+        from wqb_harness.core.ast_corrector import _parse_fastexpr
+
+        canonical_set = {
+            int(w) for w in (cfg.get("anti_overfit_and_dedup") or {}).get("canonical_windows") or []
+        }
+        p_windows = _window_constants(_parse_fastexpr(p_expr)[0])
+        windows: set[int] = set()
+        for expr in exprs:
+            if not expr:
+                continue
+            for (old, _), (new, _) in zip(p_windows, _window_constants(_parse_fastexpr(expr)[0])):
+                if old != new and old in canonical_set and new in canonical_set:
+                    windows.add(new)
+        ordered = sorted(windows)
+        for a, b in zip(ordered, ordered[1:]):
+            if max(a, b) / min(a, b) < 1.5:
+                errors.append(
+                    f"diagnose window variants {a} and {b} are too close "
+                    "(<1.5x); use cross-scale canonical windows"
                 )
                 break
     return errors
@@ -740,18 +771,115 @@ def _parent_expression(campaign_dir: str | Path | None, parent: str) -> dict[str
     return None
 
 
+_WINDOW_OPS = frozenset({
+    "ts_mean", "ts_delta", "ts_returns", "ts_std_dev", "ts_rank", "ts_zscore",
+    "ts_corr", "ts_backfill", "group_backfill", "ts_decay_linear",
+    "ts_decay_exp_window", "ts_sum", "ts_max", "ts_min", "ts_arg_max",
+    "ts_arg_min", "ts_product", "ts_quantile", "ts_scale", "ts_skew",
+    "ts_kurtosis", "ts_median", "ts_count_nans", "ts_covariance",
+})
+
+
+def _integer_constants(tree: ast.AST) -> list[tuple[int, int, bool]]:
+    """Collect (value, source position, is_window_arg) for every integer literal."""
+    window_positions: set[int] = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        name = node.func.id if isinstance(node.func, ast.Name) else ""
+        if name not in _WINDOW_OPS:
+            continue
+        for arg in node.args:
+            if (isinstance(arg, ast.Constant) and isinstance(arg.value, int)
+                    and not isinstance(arg.value, bool)):
+                window_positions.add(
+                    getattr(arg, "col_offset", -1) * 10000 + getattr(arg, "lineno", 0)
+                )
+    out: list[tuple[int, int, bool]] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, int) \
+                and not isinstance(node.value, bool):
+            pos = getattr(node, "col_offset", -1) * 10000 + getattr(node, "lineno", 0)
+            out.append((int(node.value), pos, pos in window_positions))
+    return out
+
+
+def _window_constants(tree: ast.AST) -> list[tuple[int, int]]:
+    """Compatibility view: only the window-arg integers of a tree."""
+    return [(value, pos) for value, pos, is_window in _integer_constants(tree) if is_window]
+
+
+def _is_canonical_window_step(
+    parent_expr: str, child_expr: str, canonical_windows: list[Any],
+    min_ratio: float = 1.5,
+) -> bool:
+    """True iff the two ASTs differ in exactly one window integer, cross-scale.
+
+    ``60 -> 63`` and ``120 -> 126`` are pseudo-mutations and must stay blocked;
+    both endpoints must be canonical and at least ``min_ratio`` apart.
+    """
+    from wqb_harness.core.ast_corrector import _parse_fastexpr
+
+    try:
+        p_tree, _ = _parse_fastexpr(str(parent_expr).strip())
+        c_tree, _ = _parse_fastexpr(str(child_expr).strip())
+    except (SyntaxError, ValueError):
+        return False
+    p_mask = copy.deepcopy(p_tree)
+    c_mask = copy.deepcopy(c_tree)
+    for tree in (p_mask, c_mask):
+        for node in ast.walk(tree):
+            if (isinstance(node, ast.Constant) and isinstance(node.value, int)
+                    and not isinstance(node.value, bool)):
+                node.value = 0
+        ast.fix_missing_locations(tree)
+    if ast.dump(p_mask, include_attributes=False) != ast.dump(c_mask, include_attributes=False):
+        return False
+    p_ints = _integer_constants(p_tree)
+    c_ints = _integer_constants(c_tree)
+    if len(p_ints) != len(c_ints):
+        return False
+    diffs = [
+        (pw, cw) for pw, cw in zip(p_ints, c_ints)
+        if pw[0] != cw[0] or pw[1] != cw[1]
+    ]
+    if len(diffs) != 1:
+        return False
+    (w_old, _, is_window), (w_new, _, is_window_child) = diffs[0]
+    if not is_window or not is_window_child:
+        return False
+    canonical = {int(w) for w in canonical_windows}
+    if w_old not in canonical or w_new not in canonical or w_old == w_new:
+        return False
+    return max(w_old, w_new) / min(w_old, w_new) >= float(min_ratio)
+
+
 def _single_axis_change(
     parent_expr: str, child_expr: str,
     child_settings: dict[str, Any], parent_settings: dict[str, Any],
+    *,
+    cfg: dict[str, Any] | None = None,
+    mode: str = "",
 ) -> bool:
-    """True when exactly ONE control axis differs (sign / neut / decay / trunc)."""
+    """True when exactly ONE control axis differs (sign/neut/decay/trunc/window)."""
     axes = 0
     if str(parent_expr).strip() != str(child_expr).strip():
         # A sign flip (or reverse(...) wrap) is the ONE permitted expression edit.
         neg = f"-1 * ({parent_expr})"
         rev = f"reverse({parent_expr})"
         if str(child_expr).strip() not in {neg, rev, f"multiply(-1, {parent_expr})"}:
-            axes += 2  # any other edit counts as a structural change, not a control
+            from wqb_harness.core.config import load_settings as _ls
+
+            _cfg = cfg if cfg is not None else _ls()
+            canonical = list(
+                (_cfg.get("anti_overfit_and_dedup") or {}).get("canonical_windows") or []
+            )
+            if str(mode) == "diagnose" and _is_canonical_window_step(
+                parent_expr, child_expr, canonical,
+            ):
+                axes += 1
+            else:
+                axes += 2  # any other edit counts as a structural change, not a control
     for key in ("neutralization", "decay", "truncation"):
         if str(child_settings.get(key, parent_settings.get(key))) != str(
             parent_settings.get(key, child_settings.get(key))
@@ -1033,6 +1161,19 @@ def precheck_batch(
             if str(mode) not in {"explore", "robust", "diagnose", "upgrade_full"}:
                 for prev in expressions[:idx]:
                     if prev != expr and is_pure_parameter_finetune(prev, expr):
+                        errors.append("Pure parameter finetune of an earlier batch item")
+                        break
+            elif str(mode) == "diagnose":
+                # A cross-scale canonical window is an axis, not a finetune. The
+                # 60->63 pseudo-mutation still fails _is_canonical_window_step and
+                # stays blocked here; explore/repair keep the blanket ban.
+                canonical = list(
+                    (cfg.get("anti_overfit_and_dedup") or {}).get("canonical_windows") or []
+                )
+                for prev in expressions[:idx]:
+                    if prev == expr or not is_pure_parameter_finetune(prev, expr):
+                        continue
+                    if not _is_canonical_window_step(prev, expr, canonical):
                         errors.append("Pure parameter finetune of an earlier batch item")
                         break
 
