@@ -151,15 +151,13 @@ def test_partial_chunk_results_survive_timeout(tmp_path):
         "campaign": camp.name, "alpha_index": {}, "do_not_reload": [],
         "sha256": "",
     }), encoding="utf-8")
-    # Wide expressions (>8 distinct ops, >3 non-group fields) so the non-PPA Lesson 61
-    # route check does not reject them before the sim stage we are testing.
-    # >8 distinct operators AND >3 non-group fields, so the non-PPA Lesson 61 route
-    # check does not reject them before the sim stage under test.
+    # The first expression is intentionally wide so the non-PPA Lesson 61 route
+    # check does not reject the batch before the sim stage under test. The second
+    # stays within the anti-blend limit so the partial-save path is reached.
     exprs = [
         "rank(ts_delta(close, 5)) + rank(ts_mean(volume, 20)) + rank(ts_std_dev(high, 10))"
         " + rank(ts_zscore(low, 7)) + rank(ts_scale(open, 9)) + rank(ts_quantile(vwap, 4))",
-        "zscore(ts_zscore(adjfactor, 12)) - zscore(ts_rank(cap, 8)) + zscore(ts_backfill(assets, 6))"
-        " + zscore(ts_arg_max(returns, 11)) + zscore(ts_median(eps, 13))",
+        "subtract(zscore(ts_zscore(adjfactor, 12)), zscore(ts_rank(cap, 8)))",
     ]
     draft = camp / "draft.json"
     draft.write_text(json.dumps({

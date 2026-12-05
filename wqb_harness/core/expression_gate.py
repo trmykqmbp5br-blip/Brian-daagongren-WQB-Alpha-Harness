@@ -568,13 +568,13 @@ def _check_anti_blend(expr, storage):
         sum(1 for op in _addsub_operands(n) if _contains_addsub(op)) >= 2
         for n in nodes
     )
-    if both_nested and not uniform and not exception:
+    if both_nested and (cross_dataset or not uniform) and not exception:
         errors.append(
             "ADD_BLEND_OVERFLOW: both sides of an add/subtract are nested "
             "arithmetic branches (multi-leg blend)"
         )
     limit = 3 if exception else 2
-    if len(nodes) > limit and not uniform:
+    if len(nodes) > limit and (cross_dataset or not uniform):
         errors.append(
             "ADD_BLEND_OVERFLOW: add/subtract count " + str(len(nodes)) + " > " + str(limit)
         )
