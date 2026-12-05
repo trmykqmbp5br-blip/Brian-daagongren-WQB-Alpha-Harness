@@ -763,5 +763,86 @@
     "description": "Generate pnl per instruments. Please note that the use of the inst_pnl() operator in an Alpha Expression is considered as utilizing the pv1 dataset (Price Volume Data for Equity) since it relies on pv1 data for calculations.",
     "documentation": NaN,
     "level": NaN
+  },
+  {
+    "name": "ts_max",
+    "category": "Time Series",
+    "scope": "REGULAR",
+    "definition": "ts_max(x, d)",
+    "description": "Returns the maximum value of x over the past d days.",
+    "documentation": "/operators/ts_max",
+    "level": "ALL"
+  },
+  {
+    "name": "ts_min",
+    "category": "Time Series",
+    "scope": "REGULAR",
+    "definition": "ts_min(x, d)",
+    "description": "Returns the minimum value of x over the past d days.",
+    "documentation": "/operators/ts_min",
+    "level": "ALL"
+  },
+  {
+    "name": "ts_returns",
+    "category": "Time Series",
+    "scope": "REGULAR",
+    "definition": "ts_returns(x, d)",
+    "description": "Returns the pct change of x over the past d days.",
+    "documentation": "/operators/ts_returns",
+    "level": "ALL"
+  },
+  {
+    "name": "ts_median",
+    "category": "Time Series",
+    "scope": "REGULAR",
+    "definition": "ts_median(x, d)",
+    "description": "Returns the median value of x over the past d days.",
+    "documentation": "/operators/ts_median",
+    "level": "ALL"
+  },
+  {
+    "name": "ts_max_diff",
+    "category": "Time Series",
+    "scope": "REGULAR",
+    "definition": "ts_max_diff(x, d)",
+    "description": "Returns the largest single-day difference of x over the past d days.",
+    "documentation": "/operators/ts_max_diff",
+    "level": "ALL"
+  },
+  {
+    "name": "ts_target_tvr_hump",
+    "category": "Time Series",
+    "scope": "REGULAR",
+    "definition": "ts_target_tvr_hump(x, target_tvr = 0.1)",
+    "description": "Applies hump-shaped smoothing that targets a given turnover.",
+    "documentation": "/operators/ts_target_tvr_hump",
+    "level": "ALL"
+  },
+  {
+    "name": "ts_decay_exp_window",
+    "category": "Time Series",
+    "scope": "REGULAR",
+    "definition": "ts_decay_exp_window(x, d, factor = 0.5)",
+    "description": "Exponential decay weighting over the past d days.",
+    "documentation": "/operators/ts_decay_exp_window",
+    "level": "ALL"
+  },
+  {
+    "name": "group_normalize",
+    "category": "Group",
+    "scope": "REGULAR",
+    "definition": "group_normalize(x, group)",
+    "description": "Normalizes x within each group so absolute values sum to 1.",
+    "documentation": "/operators/group_normalize",
+    "level": "ALL"
+  },
+  {
+    "name": "clamp",
+    "category": "Arithmetic",
+    "scope": "REGULAR",
+    "definition": "clamp(x, lower = 0, upper = 1)",
+    "description": "Clamps x into the [lower, upper] interval.",
+    "documentation": "/operators/clamp",
+    "level": "ALL"
   }
 ]

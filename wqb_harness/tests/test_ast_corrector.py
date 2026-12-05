@@ -16,11 +16,11 @@ from wqb_harness.core.ast_corrector import (
 def test_alias_and_ts_window_keyword_repair() -> None:
     expr = "ts_decay_exponential(ts_delta(a - b, d=5), d=10)"
     repaired, repairs = repair_expression(expr)
-    # ts_decay_exp_window is absent from the current registry, so the dynamic
-    # fallback rewrites to ts_decay_linear and records both repairs.
-    assert repaired == "ts_decay_linear(ts_delta(a - b, 5), 10)"
+    # P0-4: ts_decay_exp_window is now an official entry in operators_registry.json,
+    # so the alias self-heals onto the REAL operator instead of the ts_decay_linear
+    # downgrade (that downgrade remains the fallback for a registry lacking it).
+    assert repaired == "ts_decay_exp_window(ts_delta(a - b, 5), 10)"
     assert any("ts_decay_exponential->ts_decay_exp_window" in r for r in repairs)
-    assert any("ts_decay_linear" in r for r in repairs)
 
     repaired2, _ = repair_expression("ts_moving_average(std(close, window=20), lookback=5)")
     assert repaired2 == "ts_mean(ts_std_dev(close, 20), 5)"
@@ -102,6 +102,8 @@ def test_fastexpr_ternary_logic_and_multistatement_local_vars() -> None:
     assert "?" in repaired and "&&" in repaired
 
     ops, fields = extract_identifiers(repaired)
-    assert ops == {"rank", "ts_mean"}
+    # P1-5: comparison / boolean operators are counted too (they were previously
+    # invisible, which under-reported operator diversity for ternary expressions).
+    assert ops == {"rank", "ts_mean", "compare", "and"}
     # Local variables x and y must NOT be flagged as fields
     assert fields == {"close", "volume"}

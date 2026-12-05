@@ -107,21 +107,28 @@ def test_end_gate_uses_real_verdict_not_robust(tmp_path):
     audits.mkdir(parents=True)
     pack = _signed_pack(camp)
     _save_signed(camp, pack)
-    # robust PASS but end_gate CLOSE -> end_gate dimension must be UNKNOWN
+    # robust PASS but end_gate CLOSE -> the end gate is a hard reject and the desk
+    # must stop, not hand back another rerun command (P0-3).
     (camp / "alpha-index.tsv").write_text(
         "alpha_id\tgate_status\tprod_corr\tlocal_sc\tend_gate\n"
         "A1\tPASS\t0.42\t0.30\tCLOSE\n", encoding="utf-8",
     )
     _sign_gate_audits(camp, end_gate="CLOSE")
     card = build_health_card("A1", camp)
-    assert card["dimensions"]["end_gate"]["status"] == "UNKNOWN"
+    assert card["dimensions"]["end_gate"]["status"] == "REJECT"
+    assert card["next_cmd"] == "STOP_REJECTED"
+    assert card["submit_enabled"] is False
     assert card["dimensions"]["robust"]["status"] == "PASS"
     # BUG-3: an unsigned index cell / pnl_verdict fallback can never make
-    # end_gate PASS; only a signed end-gate audit counts.
+    # end_gate PASS; only a signed end-gate audit counts. Dropping the TSV cell
+    # leaves the SIGNED CLOSE audit in place, so the verdict stays REJECT.
     (camp / "alpha-index.tsv").write_text(
         "alpha_id\tgate_status\tprod_corr\tlocal_sc\n"
         "A1\tPASS\t0.42\t0.30\n", encoding="utf-8",
     )
+    assert build_health_card("A1", camp)["dimensions"]["end_gate"]["status"] == "REJECT"
+    # With no signed audit at all the dimension is unknown, never a pass.
+    (audits / "end-gate_A1.json").unlink()
     assert build_health_card("A1", camp)["dimensions"]["end_gate"]["status"] == "UNKNOWN"
 
 
@@ -240,11 +247,16 @@ def test_wild_constitution_in_wqb_v2_is_flagged(tmp_path, monkeypatch):
 # --- Task 4: exhaustion mode ------------------------------------------------
 
 def _exhaustion_pack(positive=("datasetA", "forumB"), negative=("modelC", "fieldD")):
+    # P0-2: an exhaustion claim now needs disk-derived coverage under it. These four
+    # keys are exactly what _exhaustion_from_index supplies; a hand-built bundle that
+    # omits them is rejected as "no measured basis" (see the dedicated rejection test).
     return {
         "alpha_id": "E1",
         "exhaustion_evidence": {
-            "dataset": ["ds1"], "forum": ["forum-post"], "operator": ["rank"],
+            "dataset": ["ds1"], "forum": ["forum-post"],
+            "operator": ["rank", "ts_mean", "zscore"],
             "template": ["S1"], "field": ["f1"],
+            "total_legs": 12, "shape_bucket_count": 3,
             "positive_terms": list(positive), "negative_terms": list(negative),
         },
     }
@@ -274,6 +286,34 @@ def test_exhaustion_evidence_persists_in_pack():
     pack = pack_skeptic("E2", exhaustion_evidence=_exhaustion_pack()["exhaustion_evidence"])
     assert "exhaustion_evidence" in pack
     assert pack["mode"] == "exhaustion"
+
+
+def test_exhaustion_claim_without_disk_coverage_is_rejected():
+    """P0-2: a claim with zero measured legs / operators / buckets is premature."""
+    bare = {
+        "alpha_id": "E9",
+        "exhaustion_evidence": {
+            "dataset": ["ds1"], "forum": ["forum-post"], "operator": ["rank"],
+            "template": ["S1"], "field": ["f1"],
+            "positive_terms": ["a"], "negative_terms": ["b"],
+        },
+    }
+    raw = {"verdict": "PROCEED", "risks": ["r1", "r2"]}
+    result = validate_exhaustion_claim(raw, bare)
+    assert result["verdict"] == "REJECT"
+    assert any("total_legs" in r for r in result["reasons"])
+
+    # A campaign that ran a single leg is also not exhausted.
+    thin = {
+        "alpha_id": "E9",
+        "exhaustion_evidence": {
+            **bare["exhaustion_evidence"],
+            "total_legs": 1, "operator": ["rank"], "shape_bucket_count": 1,
+        },
+    }
+    thin_res = validate_exhaustion_claim(raw, thin)
+    assert thin_res["verdict"] == "REJECT"
+    assert thin_res["disk_evidence"]["total_legs"] == 1
 
 
 def test_exhaustion_evidence_requires_nonempty_term_sets():
@@ -387,6 +427,21 @@ def test_cli_pack_and_verify_skeptic_exhaustion(tmp_path):
 
     camp = tmp_path / "camp"
     camp.mkdir()
+    # P0-2: the disk half of the claim must be real, so the campaign needs actual
+    # legs. Without an index the pack correctly reports total_legs=0 and rejects.
+    # Three distinct operator families and two shape buckets: the disk half of an
+    # exhaustion claim is enforced, so a monochrome index would (correctly) fail.
+    motifs = [
+        "rank(close) + ts_mean(volume, {n})",
+        "zscore(ts_delta(returns, {n}))",
+        "group_rank(cap, subindustry) - rank(volume)",
+    ]
+    rows = ["alpha_id\texpression\tregion\tuniverse\tdelay"]
+    rows += [
+        f"A{i}\t" + motifs[i % len(motifs)].format(n=i + 2) + "\tUSA\tTOP3000\t1"
+        for i in range(10)
+    ]
+    (camp / "alpha-index.tsv").write_text("\n".join(rows) + "\n", encoding="utf-8")
     bundle = {
         "checks": [],  # no readiness checks needed in exhaustion mode
         "exhaustion_evidence": _exhaustion_pack()["exhaustion_evidence"],

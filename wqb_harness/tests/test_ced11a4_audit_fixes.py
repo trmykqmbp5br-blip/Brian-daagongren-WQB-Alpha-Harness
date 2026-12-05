@@ -106,8 +106,11 @@ def test_m01_sp_not_constant():
 def test_m02_pure_ppa_region_and_regular():
     classes = {"A": {"POWER_POOL:POWER_POOL_ELIGIBLE", "REGULAR:REGULAR"}}
     assert pure_ppa_cap_blocked(classes) is False
-    many = {f"P{i}": {"POWER_POOL:POWER_POOL_ELIGIBLE"} for i in range(10)}
-    assert pure_ppa_cap_blocked(many) is True
+    # P2-3: the cap is 10, so exactly 10 is legal (9 submitted + 1 in this batch).
+    exactly_cap = {f"P{i}": {"POWER_POOL:POWER_POOL_ELIGIBLE"} for i in range(10)}
+    assert pure_ppa_cap_blocked(exactly_cap) is False
+    over_cap = {f"P{i}": {"POWER_POOL:POWER_POOL_ELIGIBLE"} for i in range(11)}
+    assert pure_ppa_cap_blocked(over_cap) is True
 
 
 def test_m03_cooldown_reset_and_legs(tmp_path):

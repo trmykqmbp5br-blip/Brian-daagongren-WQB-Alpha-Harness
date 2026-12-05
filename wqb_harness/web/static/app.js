@@ -473,7 +473,30 @@ window.addEventListener("DOMContentLoaded", async () => {
 
 let reviewItems = [];
 
+function applyReviewMode() {
+  // P0-1: the "approve" button must never look the same in rehearsal and live.
+  const dry = document.getElementById("dryRunToggle").checked;
+  const banner = document.getElementById("reviewModeBanner");
+  const approveAll = document.getElementById("reviewApproveAllBtn");
+  if (banner) {
+    banner.className = "mode-banner " + (dry ? "mode-banner-dry" : "mode-banner-live");
+    banner.innerHTML = dry
+      ? '🛡️ <b>当前为演练库（Dry-Run）</b>：点击“通过”只会把状态写进演练库，<b>不会</b>提交到 BRAIN OS。需要实盘提交时，请到顶栏取消勾选“Dry-Run 演练模式”。'
+      : '🔴 <b>实盘提交模式</b>：本轮“通过”会把 Alpha 提交到 BRAIN OS。每个 Alpha 会先校验五维体检卡，并弹出二次确认。';
+  }
+  if (approveAll) {
+    approveAll.textContent = dry ? '演练通过（Dry-Run，不提交实盘）' : '全部通过并提交实盘';
+    approveAll.className = dry ? 'btn btn-primary btn-sm' : 'btn btn-danger btn-sm';
+  }
+}
+
+function _confirmLiveSubmit() {
+  if (document.getElementById("dryRunToggle").checked) return true;
+  return confirm('⚠️ 即将把所选 Alpha 提交到 BRAIN OS 实盘。\n\n提交会消耗当日配额，且无法撤回。\n确认继续？');
+}
+
 async function loadReview() {
+  applyReviewMode();
   try {
     const sc = getScope();
     const data = await apiGet('/api/review/list?region=' + encodeURIComponent(sc.region) + '&dry_run=' + sc.dry_run);
@@ -500,6 +523,7 @@ async function loadReview() {
 
 async function reviewDecide(items, decision) {
   if (!items.length) return;
+  if (decision === 'APPROVED' && !_confirmLiveSubmit()) return;
   if (decision === 'REJECTED_BY_USER') {
     const reason = prompt('拒绝理由（可留空）：') || '';
     items.forEach((it) => { it.reason = reason; });

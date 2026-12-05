@@ -28,8 +28,11 @@ def test_decay_alias_self_heal(tmp_path):
     t = time.time()
     res = check_expression("ts_decay_exponential(close, d=10)", cfg={})
     assert time.time() - t < 1.0
-    # Registry lacks ts_decay_exp_window -> dynamic fallback to ts_decay_linear.
-    assert res.repaired_expression == "ts_decay_linear(close, 10)"
+    # P0-4: ts_decay_exp_window IS an official operator and now lives in the
+    # registry, so the alias self-heals onto it directly. The ts_decay_linear
+    # downgrade is only the fallback for a registry that lacks it.
+    assert res.repaired_expression == "ts_decay_exp_window(close, 10)"
+    assert res.ok
 
 
 def test_bare_vector_wrapped(tmp_path):
@@ -68,6 +71,12 @@ def test_duplicate_md5_and_pure_finetune(tmp_path):
     """⑤ Repeat MD5 and a 5->6 numeric tweak are both intercepted."""
     fp = _fp(tmp_path, "dedup")
     exprs = ["ts_rank(close, 20)", "ts_rank(close, 21)"]
+    # Warm up first: the <1s budget is about per-call gate cost, not one-time lazy
+    # imports of yaml/sqlite/ast at process start (which the whole suite shares).
+    precheck_batch(
+        {"expressions": ["ts_rank(open, 5)"]}, channel="PPA", cfg={},
+        fingerprint_db=_fp(tmp_path, "warmup"),
+    )
     t = time.time()
     report = precheck_batch(
         {"expressions": exprs}, channel="PPA", cfg={}, fingerprint_db=fp
@@ -114,12 +123,22 @@ def test_atom_pv1_contamination_blocked(tmp_path):
         channel="ATOM", cfg={}, fingerprint_db=fp, allow_ppa_dual=False,
     )
     assert any("pv1" in e.lower() for e in report.items[0].errors)
-    # with dual exemption the contamination guard is not applied.
+    # P1-5: a [PPA+ATOM] DUAL alpha is still a Pure-ATOM submission, so the
+    # implied-pv1 guard now runs under allow_ppa_dual as well. The exemption used to
+    # skip exactly the lane the dual routing exists for.
     report2 = precheck_batch(
         {"expressions": ["rank(ts_delta(close, 20))"]},
-        channel="ATOM", cfg={}, fingerprint_db=fp, allow_ppa_dual=True,
+        channel="ATOM", cfg={}, fingerprint_db=_fp(tmp_path, "atom2"),
+        allow_ppa_dual=True,
     )
-    assert not any("pv1" in e.lower() for e in report2.items[0].errors)
+    assert any("pv1" in e.lower() for e in report2.items[0].errors)
+    # A genuinely single-dataset expression still passes on the dual lane.
+    clean = precheck_batch(
+        {"expressions": ["group_rank(ts_rank(ts_delta(anl4_cfo_value, 20), 20), subindustry)"]},
+        channel="ATOM", cfg={}, fingerprint_db=_fp(tmp_path, "atom3"),
+        allow_ppa_dual=True,
+    )
+    assert not any("pv1" in e.lower() for e in clean.items[0].errors)
 
 
 def test_skeleton_layer_persists_and_blocks_window_tweak(tmp_path):

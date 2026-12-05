@@ -36,6 +36,8 @@ def pack_skeptic(
     self_corr: float | None = None,
     prod_corr: float | None = None,
     margin_bps: float | None = None,
+    power_pool_corr: float | None = None,
+    channel: str | None = None,
     campaign_dir: str | Path | None = None,
     exhaustion_evidence: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
@@ -52,6 +54,9 @@ def pack_skeptic(
         "self_corr": self_corr,
         "prod_corr": prod_corr,
         "margin_bps": margin_bps,
+        # P0-2: the reviewer must know WHICH correlation ceiling applies.
+        "power_pool_corr": power_pool_corr,
+        "channel": str(channel).upper() if channel else None,
         "evidence_completeness": evidence,
         "exhaustion_evidence": exhaustion_evidence or {},
         "mode": "exhaustion" if exhaustion_evidence else "readiness",
@@ -77,6 +82,28 @@ def pack_skeptic(
 
 
 
+def _raw_sim_record(campaign_dir: str | Path, alpha_id: str) -> dict[str, Any]:
+    """P0-2: last resort - the original SimResult straight from a batch JSON.
+
+    Only the raw batch payload carries checks / yearly_stats / margin_bps for
+    campaigns simulated before those fields were mirrored into the signed audits.
+    Read-only, no PnL, and never a substitute for a MISSING value: an absent key
+    stays absent so the evidence gate can still fail closed on it.
+    """
+    batches = Path(campaign_dir) / "batches"
+    if not batches.is_dir():
+        return {}
+    for path in sorted(batches.glob("batch_*_results.json"), reverse=True):
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            continue
+        records = payload.get("results") if isinstance(payload, dict) else None
+        for rec in records or []:
+            if isinstance(rec, dict) and str(rec.get("alpha_id")) == str(alpha_id):
+                return rec
+    return {}
+
 
 def pack_from_disk(alpha_id: str, campaign_dir: str | Path) -> dict[str, Any]:
     """T2.3(V9): build a readiness pack ONLY from HMAC-signed audits + index.
@@ -99,19 +126,39 @@ def pack_from_disk(alpha_id: str, campaign_dir: str | Path) -> dict[str, Any]:
     prodcorr = _signed(f"prodcorr_{alpha_id}.json")
     robust = _signed(f"robust_{alpha_id}.json")
 
-    checks = list(screen.get("evidence_rows") or [])
+    # P0-2: ``checks`` must be the PLATFORM check list (PENDING included). The old
+    # code passed ``evidence_rows`` (a summary dict) as checks, so a real PENDING
+    # verdict was invisible to the skeptic and the gate could never clear.
+    raw: dict[str, Any] = {}
+    checks = screen.get("checks")
+    if not checks:
+        raw = _raw_sim_record(camp, alpha_id)
+        checks = raw.get("checks")
+    yearly = end_gate.get("yearly_stats")
+    if not yearly:
+        if not raw:
+            raw = _raw_sim_record(camp, alpha_id)
+        yearly = raw.get("yearly_stats")
+    margin = screen.get("margin_bps")
+    if margin is None:
+        if not raw:
+            raw = _raw_sim_record(camp, alpha_id)
+        margin = raw.get("margin_bps")
+
     pnl_verdict = {
-        "yearly_stats": end_gate.get("yearly_stats") or {},
+        "yearly_stats": yearly or [],
         "verdict": end_gate.get("verdict"),
     }
     return pack_skeptic(
         alpha_id,
-        checks=checks or None,
+        checks=[dict(c) for c in checks if isinstance(c, dict)] if checks else None,
         pnl_verdict=pnl_verdict,
         robust_audit=robust or None,
         self_corr=selfcorr.get("max_corr", selfcorr.get("self_corr")),
         prod_corr=prodcorr.get("prod_corr"),
-        margin_bps=screen.get("margin_bps"),
+        margin_bps=margin,
+        power_pool_corr=prodcorr.get("power_pool_corr"),
+        channel=prodcorr.get("channel") or screen.get("channel"),
         campaign_dir=camp,
     )
 
@@ -142,6 +189,17 @@ def validate_exhaustion_claim(
     evidence = pack.get("exhaustion_evidence") or {}
     if not isinstance(evidence, dict):
         evidence = {}
+    # P0-2: when no hand-filled bundle was supplied the CLI derives everything from
+    # disk, which can never satisfy forum/template/term-overlap. Say so explicitly
+    # instead of pretending the keys are simply missing.
+    disk_derived = str(evidence.get("source", "")).startswith("alpha-index.tsv")
+    if disk_derived:
+        for dim in ("forum", "template"):
+            if not evidence.get(dim):
+                reasons.append(
+                    f"exhaustion dimension '{dim}' has no disk source; supply --input "
+                    "with the forum/template evidence (disk stats cannot fabricate it)"
+                )
     for dim in EXHAUSTION_DIMENSIONS:
         val = evidence.get(dim)
         if val is None or val == "" or val == [] or val == {}:
@@ -154,6 +212,37 @@ def validate_exhaustion_claim(
     if not negative:
         reasons.append("negative_terms is empty")
     overlap = _overlap_ratio(positive, negative)
+    # P0-2: disk-derived coverage is the authoritative half of the claim. An agent
+    # that ran zero legs cannot "exhaust" a library, and the five nARRATIVE
+    # dimensions above are only believable once real work sits under them.
+    from wqb_harness.core.config import load_settings
+
+    esc = (load_settings() or {}).get("escape_ladder") or {}
+    min_legs = int(esc.get("exhaustion_min_legs", 8))
+    has_disk = "total_legs" in evidence
+    total_legs = int(evidence.get("total_legs", 0) or 0)
+    disk_ops = evidence.get("operator") or evidence.get("operator_set") or []
+    bucket_count = int(evidence.get("shape_bucket_count", 0) or 0)
+    if not has_disk:
+        # No disk-derived stats at all: the claim has no measured basis, which is
+        # exactly the "empty campaign declares exhaustion" hole this closes.
+        reasons.append(
+            "no disk-derived coverage stats (total_legs missing); run the campaign "
+            "through alpha-index.tsv before claiming the library is exhausted"
+        )
+    if total_legs < min_legs:
+        reasons.append(
+            f"only {total_legs} simulated legs on disk (< {min_legs}); "
+            "an empty campaign cannot be exhausted"
+        )
+    if len(list(disk_ops)) < 3:
+        reasons.append(
+            f"only {len(list(disk_ops))} distinct operators exercised (< 3)"
+        )
+    if bucket_count < 2:
+        reasons.append(
+            f"only {bucket_count} expression shape buckets tried (< 2)"
+        )
     if overlap >= MAX_EVIDENCE_OVERLAP:
         reasons.append(
             f"evidence term overlap {overlap:.1%} >= {MAX_EVIDENCE_OVERLAP:.0%} "
@@ -165,6 +254,10 @@ def validate_exhaustion_claim(
         "reasons": reasons,
         "overlap": overlap,
         "dimensions_checked": list(EXHAUSTION_DIMENSIONS),
+        "disk_evidence": {
+            "total_legs": total_legs, "min_legs": min_legs,
+            "operators": len(list(disk_ops)), "shape_buckets": bucket_count,
+        },
     }
 
 

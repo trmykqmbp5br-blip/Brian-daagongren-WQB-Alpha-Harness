@@ -273,9 +273,11 @@ def _expand_template(
                 for f2 in pillars[pillar_names[1]]:
                     r1 = f"rank({_wf(f1)})"
                     r2 = f"rank({_wf(f2)})"
+                    # P1-1: the framework must not ship a hand-picked 0.5 pillar
+                    # weight. Equal-weight rank fusion is the documented legal form.
                     exprs.append(
                         f"add(zscore(group_neutralize(winsorize({r1}, std=4), bucket(rank(cap), range='0.1,1,0.1'))), "
-                        f"multiply(0.5, zscore(group_rank({r2}, subindustry))))"
+                        f"zscore(group_rank({r2}, subindustry)))"
                     )
     else:
         raise SpecValidationError(f"Unsupported template '{template_name}'")

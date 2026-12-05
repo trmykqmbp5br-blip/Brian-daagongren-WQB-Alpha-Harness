@@ -186,6 +186,7 @@ escape_ladder:                         # Gap 5: 阶梯逃生阀（全部确定�
   pyramid_p_max: 67                    # S_P = P/P_max 的金字塔桶总数（Post 34407009062167）
   resume_cooldown_s: 300               # 异常退出后续跑冷却
   resume_max_per_day: 12               # 单日续跑上限
+  exhaustion_min_legs: 8               # P0-2: 声称"枯竭"前磁盘上至少要有这么多已跑腿数
 
 prodcorr_funnel:                       # Gap 4: ProdCorr 四级漏斗（零额度前置）
   end_segment_min_sharpe: 1.4          # 近 2–3 年 Sharpe 低于此值淘汰
@@ -213,6 +214,7 @@ family_strategy:                       # 长期组合策略（ZX39697: 控制全
   pc_ideal_max: 0.55                   # 低 PC 理想档（打分奖励最高）
   pc_acceptable_max: 0.60              # 可接受上限，超过需高 Margin/低 corr 补偿
   pc_hard_max: 0.70                    # 平台硬门槛，超过跌出 Tier A
+  ppac_hard_max: 0.50                  # PPA 通道专用 Power Pool 相关性上限（与 AGENTS.md §4.2 对齐；绝不拿 PC 比这个数）
   replacement_triggers:               # 战术补充因子的替换触发器（收益导向）
     pc_drift_above: 0.68               # PC 漂移到 0.68+ 时启动替换检查
     vf_decline_consecutive_periods: 2  # VF 连续两期下滑时启动替换检查

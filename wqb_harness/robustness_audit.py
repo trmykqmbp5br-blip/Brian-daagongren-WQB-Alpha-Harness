@@ -8,8 +8,8 @@ never simulates or submits by itself.
 """
 from __future__ import annotations
 
+import ast
 import json
-import re
 from pathlib import Path
 from typing import Any
 
@@ -24,14 +24,75 @@ DECAY_GRID = (0, 3, 9, 20)
 
 
 def _replace_window(expr: str, old: int, new: int) -> str:
-    # Replace only standalone integers equal to `old` (windows):
-    #   - never inside a field name (model110 -> model120 guard)
-    #   - never the `-1` sentinel in trade_when(cond, alpha, -1) (keep-position flag)
-    #   - never a keyword argument name containing the number
-    return re.sub(
-        rf"(?<![A-Za-z0-9_\\-])\b{old}\b(?![A-Za-z0-9_])",
-        str(new), expr,
-    )
+    """AST-level window replacement (P1-6).
+
+    The regex version matched ANY standalone integer equal to ``old``, so
+    ``winsorize(x, std=3)`` became ``std=4`` and a threshold of ``0.3`` or
+    ``hump=0.005`` was silently rewritten. It also produced ``w=0`` when the old
+    window was 1. Windows are a structural property of a ts_* call, so this walks
+    the AST and only rewrites a positional/kw window argument of a time-series
+    operator, with a hard floor of 1.
+    """
+    old = int(old)
+    new = max(1, int(new))
+    if not expr or old == new:
+        return expr
+    try:
+        from wqb_harness.core.ast_corrector import (
+            _parse_fastexpr,
+            _unparse_fastexpr_node,
+        )
+
+        tree, _ = _parse_fastexpr(expr)
+    except Exception:  # noqa: BLE001 - unparsable expression: leave untouched
+        return expr
+
+    class _WindowReplacer(ast.NodeTransformer):
+        def visit_Call(self, node: ast.Call):  # noqa: N802 - ast protocol
+            self.generic_visit(node)
+            fname = node.func.id if isinstance(node.func, ast.Name) else ""
+            if not _is_window_operator(fname):
+                return node
+            args = list(node.args)
+            keywords = list(node.keywords)
+            for idx, arg in enumerate(args):
+                # arg 0 is the SIGNAL; the window is the first int constant after it.
+                if idx == 0:
+                    continue
+                if _is_int_literal(arg, old):
+                    args[idx] = ast.Constant(value=new)
+                    node.args = args
+                    return node
+            for kw in keywords:
+                if kw.arg in {"d", "window", "days", "n"} and _is_int_literal(kw.value, old):
+                    kw.value = ast.Constant(value=new)
+                    node.keywords = keywords
+                    return node
+            return node
+
+    def _is_int_literal(node: ast.AST, value: int) -> bool:
+        # STRICTLY int: bool is an int subclass, float must never match (0.3/2.3).
+        return (
+            isinstance(node, ast.Constant)
+            and type(node.value) is int
+            and int(node.value) == value
+        )
+
+    def _is_window_operator(name: str) -> bool:
+        low = str(name or "").lower()
+        if not low:
+            return False
+        return low.startswith("ts_") or low in {
+            "days_from_last_change", "kth_element", "last_diff_value",
+            "ts_backfill", "group_backfill",
+        }
+
+    try:
+        new_tree = _WindowReplacer().visit(tree)
+        ast.fix_missing_locations(new_tree)
+        return _unparse_fastexpr_node(new_tree, restore_c_logic=False)
+    except Exception:  # noqa: BLE001
+        return expr
 
 
 def build_neighbor_grid(expr: str, *, per_window: int = 1) -> list[str]:

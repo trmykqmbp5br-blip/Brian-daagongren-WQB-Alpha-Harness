@@ -76,10 +76,16 @@ def os_gap_snapshot(alphas: list[dict], *, cfg: dict | None = None) -> dict:
         # FIX: platform OS JSON nests region/delay under `settings`.
         return a.get(key) if a.get(key) is not None else (a.get("settings") or {}).get(key)
 
+    def _cat(a: dict) -> str:
+        return str(
+            a.get("pyramid_category") or a.get("category")
+            or a.get("dataset_id") or "general"
+        )
+
     buckets = Counter(
         (str(_fld(a, "region") or "UNK").upper(),
          str(_fld(a, "delay") if _fld(a, "delay") is not None else 1),
-         str(a.get("pyramid_category") or a.get("category") or a.get("dataset_id") or "general"))
+         _cat(a))
         for a in alphas
     )
     p = len(buckets)
@@ -202,15 +208,25 @@ def plan_slots(
     # FIX: wire the OS portfolio snapshot so ATOM_RECOVERY_PRIORITY is reachable.
     os_gap: dict[str, Any] = {}
     os_rows: list[dict[str, Any]] = []
+    # P1-7: S_A / S_P / S_H and the monthly pure-PPA counter are defined over the
+    # LAST 30 DAYS across the WHOLE account, with delay + pyramid category carried
+    # through. The old query ignored the window, filtered by one region and dropped
+    # both columns, so every headline ratio was computed on the wrong base.
     try:
         with storage._connect() as conn:
-            cur = conn.execute(
-                "SELECT alpha_id, region, alpha_type FROM os_alphas_pnl"
-                + (" WHERE region = ?" if region else ""),
-                ((str(region).upper(),) if region else ()),
+            sql = (
+                "SELECT p.alpha_id, p.region, p.delay, p.alpha_type,"
+                "       p.submitted_at, a.dataset_id AS category"
+                " FROM os_alphas_pnl AS p"
+                " LEFT JOIN alphas_record AS a ON a.alpha_id = p.alpha_id"
+                " WHERE p.submitted_at >= datetime('now', '-30 days')"
             )
-            os_rows = [dict(r) for r in cur.fetchall()]
-    except Exception:
+            params: list[object] = []
+            if region:
+                sql += " AND p.region = ?"
+                params.append(str(region).upper())
+            os_rows = [dict(r) for r in conn.execute(sql, params).fetchall()]
+    except Exception:  # noqa: BLE001 - schema drift must not kill the planner
         os_rows = []
     if os_rows:
         os_gap = os_gap_snapshot(list(os_rows), cfg=cfg)

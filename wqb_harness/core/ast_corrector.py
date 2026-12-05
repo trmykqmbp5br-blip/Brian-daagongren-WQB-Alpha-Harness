@@ -9,6 +9,7 @@ from __future__ import annotations
 import ast
 import copy
 import itertools
+from functools import lru_cache
 import json
 import re
 from dataclasses import dataclass, field
@@ -412,8 +413,21 @@ class _FastExprRepairTransformer(ast.NodeTransformer):
 # ----------------------------------------------------------------------
 
 
-def _parse_fastexpr(expr: str) -> tuple[ast.Module, bool]:
+@lru_cache(maxsize=4096)
+def _parse_fastexpr_cached(expr: str) -> tuple[str, bool]:
     py_expr, used_c_logic = _fastexpr_to_python(expr)
+    return py_expr, used_c_logic
+
+
+def _parse_fastexpr(expr: str) -> tuple[ast.Module, bool]:
+    """Parse FastExpr into an AST.
+
+    The text -> python rewrite is memoised (pure function of the string), because a
+    single gate pass parses the same expression several times: once for the operator
+    count, once for the skeleton, once for the field list. The returned tree is a
+    fresh object every call, so callers may still mutate/rewrite it freely.
+    """
+    py_expr, used_c_logic = _parse_fastexpr_cached(str(expr))
     tree = ast.parse(py_expr, mode="exec")
     return tree, used_c_logic
 
@@ -429,10 +443,29 @@ def extract_identifiers(expr: str) -> tuple[set[str], set[str]]:
     assigned_vars: set[str] = set()
     loaded_names: set[str] = set()
 
+    # P1-5: infix arithmetic is an OPERATOR too. An expression written as
+    # "a + b" used to contribute zero operators, so operator-crowding / diversity
+    # counts under-reported infix expressions and the batch looked more diverse
+    # than it was. Mapped onto the canonical FastExpr operator names.
+    _INFIX_OP_NAMES = {
+        ast.Add: "add", ast.Sub: "subtract",
+        ast.Mult: "multiply", ast.Div: "divide",
+        ast.Pow: "signed_power", ast.Mod: "modulo",
+    }
     for node in ast.walk(tree):
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
             if node.func.id != "__wqb_ternary__":
                 used_operators.add(node.func.id)
+        elif isinstance(node, ast.BinOp) and type(node.op) in _INFIX_OP_NAMES:
+            used_operators.add(_INFIX_OP_NAMES[type(node.op)])
+        elif isinstance(node, ast.Compare):
+            used_operators.add("compare")
+        elif isinstance(node, ast.IfExp):
+            used_operators.add("if_else")
+        elif isinstance(node, ast.BoolOp):
+            used_operators.add("and" if isinstance(node.op, ast.And) else "or")
+        elif isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+            used_operators.add("not")
         elif isinstance(node, ast.Assign):
             for target in node.targets:
                 if isinstance(target, ast.Name):
@@ -460,16 +493,46 @@ def repair_expression(expr: str) -> tuple[str, list[str]]:
     ast.fix_missing_locations(repaired_tree)
     repaired_str = _unparse_fastexpr_node(repaired_tree, restore_c_logic=used_c_logic)
     repairs = list(transformer.repairs)
-    # Dynamic decay-alias fallback: the registry may lack ts_decay_exp_window.
-    # Never edit operators_registry.json; rewrite to ts_decay_linear instead.
+    # Dynamic decay-alias fallback: a registry that lacks ts_decay_exp_window.
+    # P2-4: the downgrade must also DROP the ``factor`` argument - ts_decay_linear
+    # has no such parameter, so the old string swap produced an expression the
+    # platform rejects ("unknown parameter factor"). Done on the AST, not on text.
     if "ts_decay_exp_window" in repaired_str:
         from wqb_harness.core.config import DEFAULT_DATA_DIR
 
         whitelist = load_operator_whitelist(DEFAULT_DATA_DIR / "operators_registry.json")
         if whitelist and "ts_decay_exp_window" not in whitelist and "ts_decay_linear" in whitelist:
-            repaired_str = repaired_str.replace("ts_decay_exp_window", "ts_decay_linear")
+            repaired_str = _downgrade_decay_exp_to_linear(repaired_str)
             repairs.append("alias:ts_decay_exp_window->ts_decay_linear(registry fallback)")
     return repaired_str, repairs
+
+
+def _downgrade_decay_exp_to_linear(expr: str) -> str:
+    """Rewrite ts_decay_exp_window(x, d[, factor=c]) -> ts_decay_linear(x, d)."""
+    try:
+        tree, _ = _parse_fastexpr(expr)
+    except Exception:  # noqa: BLE001 - unparsable: fall back to a bare rename
+        return str(expr).replace("ts_decay_exp_window", "ts_decay_linear")
+
+    class _DecayDowngrade(ast.NodeTransformer):
+        def visit_Call(self, node: ast.Call):  # noqa: N802 - ast protocol
+            self.generic_visit(node)
+            if isinstance(node.func, ast.Name) and node.func.id == "ts_decay_exp_window":
+                node.func = ast.Name(id="ts_decay_linear", ctx=ast.Load())
+                # Keep the signal and ONE window argument only.
+                node.args = list(node.args[:2])
+                node.keywords = [
+                    kw for kw in node.keywords
+                    if kw.arg in {"d", "window", "days", "n"}
+                ][:1]
+            return node
+
+    try:
+        new_tree = _DecayDowngrade().visit(tree)
+        ast.fix_missing_locations(new_tree)
+        return _unparse_fastexpr_node(new_tree, restore_c_logic=False)
+    except Exception:  # noqa: BLE001
+        return str(expr).replace("ts_decay_exp_window", "ts_decay_linear")
 
 
 def load_operator_whitelist(registry_path: str | Path) -> set[str]:

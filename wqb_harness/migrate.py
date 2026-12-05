@@ -77,7 +77,18 @@ def migrate_settings(
     # Official snapshot first: validate/fallback universe by (region, delay).
     snapshot = _load_official_region_options()
     delay = int(source.get("delay", 1))
-    official = snapshot.get((region, delay)) or snapshot.get((region, 1)) or {}
+    # P2-2: NEVER borrow a D1 row for a D0 request. GLB/ASI/IND have no Delay 0 at
+    # all, and the silent fallback used to hand back "legal=True" with D1 universes,
+    # i.e. a migration plan the platform would reject on submission.
+    official = snapshot.get((region, delay))
+    if official is None:
+        gap["delay"] = {
+            "requested": delay,
+            "supported": False,
+            "hint": f"{region} has no official Delay {delay} option"
+                     + (" (GLB/ASI/IND do not support Delay 0)" if delay == 0 else ""),
+        }
+        official = {}
     universe = str(source.get("universe") or "TOP3000").upper()
     allowed_universes = [str(u).upper() for u in (official.get("universe") or [])]
     universe_source = "snapshot"

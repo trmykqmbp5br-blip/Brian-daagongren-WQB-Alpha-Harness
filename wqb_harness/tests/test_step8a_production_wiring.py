@@ -101,8 +101,26 @@ def test_sim_live_uses_keyword_wqb_adapter(tmp_path, monkeypatch):
     from wqb_harness.core.config import load_settings
 
     cfg = load_settings()
+    # P0-1: a live run projects into alphas_record, so it must not touch the real
+    # state DB (that is how a test run poisoned the next run's MD5 dedup). The
+    # catalogue still has to resolve, so work on a COPY with history cleared.
+    import sqlite3
+
+    from wqb_harness.core.backup import backup_sqlite
+    from wqb_harness.core.config import DEFAULT_DATA_DIR
+
+    state_db = tmp_path / "state.db"
+    src_db = DEFAULT_DATA_DIR / "wqb_state.db"
+    if src_db.is_file():
+        backup_sqlite(src_db, tmp_path, keep=1)
+        copied = next(tmp_path.glob("wqb_state_*.db"))
+        copied.replace(state_db)
+        with sqlite3.connect(str(state_db)) as conn:
+            conn.execute("DELETE FROM alphas_record")
+            conn.commit()
     result = sim_runner.run_sim(
         camp, draft, channel="PPA", cfg=cfg, live=True,
+        db=str(state_db),
         fingerprint_db=str(tmp_path / "fp2.sqlite"),
     )
     assert result["ok"] is True

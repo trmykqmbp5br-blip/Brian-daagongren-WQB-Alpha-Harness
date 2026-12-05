@@ -163,3 +163,61 @@ def should_skip_platform_pc(lower_bounds: list[float | None], ceiling: float = 0
     """
     vals = [v for v in lower_bounds if v is not None]
     return bool(vals) and any(v > float(ceiling) for v in vals)
+
+def evaluate_corr_gate(
+    *,
+    channel: str,
+    prod_corr: float | None,
+    power_pool_corr: float | None = None,
+    self_corr: float | None = None,
+    cfg: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Single source of truth for the PC / PPAC / SC admission decision.
+
+    Before this existed the same comparison was hand-written in four places and they
+    disagreed: the PPA lane compared PROD corr against the 0.50 Power-Pool ceiling,
+    and the SC boundary was ``<=`` in one gate and ``<`` in another, so exactly 0.50
+    passed in one module and failed in the next.
+
+    Rules (all fail-closed: a missing number is never a pass):
+      * PC   - every channel needs ``prod_corr < pc_hard_max`` (0.70).
+      * PPAC - the PPA channel ALSO needs ``power_pool_corr < ppac_hard_max`` (0.50).
+               ProdCorr is never compared against the PPAC ceiling.
+      * SC   - every channel needs ``self_corr < self_corr_hard_max`` (0.50).
+               Strictly below: 0.50 is a REJECT everywhere.
+    """
+    ch = str(channel or "RA").strip().upper()
+    pc_limit = pc_hard_max(cfg)
+    sc_limit = self_corr_hard_max(cfg)
+    ppac_limit = ppac_hard_max(cfg)
+    reasons: list[str] = []
+    if prod_corr is None:
+        reasons.append("prod_corr missing/invalid: None")
+    elif float(prod_corr) >= pc_limit:
+        reasons.append(f"prod_corr={float(prod_corr):.4f} >= limit {pc_limit:.2f}")
+    if ch == "PPA":
+        if power_pool_corr is None:
+            reasons.append(
+                f"power_pool_corr missing/invalid: None (the PPA lane is held to the "
+                f"{ppac_limit:.2f} Power-Pool ceiling and no measurement exists; "
+                "ProdCorr is never used as a substitute)"
+            )
+        elif float(power_pool_corr) >= ppac_limit:
+            reasons.append(
+                f"power_pool_corr={float(power_pool_corr):.4f} >= limit {ppac_limit:.2f}"
+            )
+    if self_corr is None:
+        reasons.append("local_sc missing/invalid: None")
+    elif float(self_corr) >= sc_limit:
+        reasons.append(f"local_sc={float(self_corr):.4f} >= limit {sc_limit:.2f}")
+    return {
+        "status": "PASS" if not reasons else "REJECT",
+        "channel": ch,
+        "reasons": reasons,
+        "prod_corr": prod_corr,
+        "power_pool_corr": power_pool_corr,
+        "self_corr": self_corr,
+        "pc_limit": pc_limit,
+        "ppac_limit": ppac_limit,
+        "sc_limit": sc_limit,
+    }

@@ -24,6 +24,9 @@ INDEX_COLUMNS = (
     # their positional columns; readers match by header name so old files stay
     # readable. No new top-level module: everything lives in this digest wheel.
     "returns", "drawdown", "2y_sharpe", "local_sc", "failed_checks",
+    # P1-4: repair-mode lineage. Without these the repair-round cap and the per-parent
+    # polish budget had nothing to count, so both limits were silently inert.
+    "parent_alpha_id", "mode", "channel",
 )
 
 
@@ -77,9 +80,14 @@ def _audit_backfill(camp: Path) -> dict[str, dict[str, str]]:
     def _cell_for(aid: str) -> dict[str, str]:
         return backfill.setdefault(str(aid), {})
 
+    from wqb_harness.core.task_exchange import verify_signed_audit
+
     for path in sorted(audits.glob("*.json")):
-        data = _read_json(path)
-        if data is None:
+        # P2-1: an audit that is not HMAC-signed (or was hand-edited) must never
+        # backfill the index. A tampered JSON used to be able to inject a failure
+        # reason or a fake prod_corr straight into alpha-index.tsv.
+        _ok, data, _why = verify_signed_audit(path)
+        if not _ok or data is None:
             continue
         stem = path.stem
         # Audit sidecars carry alpha_id in the body; older/hand-written ones may
@@ -233,15 +241,18 @@ def save_current(campaign_dir: str | Path, *, extra: dict[str, Any] | None = Non
 
 
 def verify_current(campaign_dir: str | Path) -> bool:
-    """Re-read CURRENT.json and verify its body SHA256 (fail-closed)."""
-    camp = Path(campaign_dir)
-    path = camp / "CURRENT.json"
-    if not path.is_file():
+    """Re-read CURRENT.json and verify it (fail-closed).
+
+    P1-3: there used to be TWO implementations of this check with different rules,
+    so a snapshot could satisfy one caller and fail the other. The state-governance
+    version is now the only one; this is a thin boolean wrapper for compatibility.
+    """
+    from wqb_harness import state_gov
+
+    try:
+        return bool(state_gov.verify_current(campaign_dir)["ok"])
+    except Exception:  # noqa: BLE001 - verify never raises, but fail closed anyway
         return False
-    doc = json.loads(path.read_text(encoding="utf-8-sig"))
-    expected = doc.pop("sha256", "")
-    body = json.dumps(doc, ensure_ascii=False, sort_keys=True, indent=2)
-    return hashlib.sha256(body.encode("utf-8")).hexdigest() == expected
 
 
 def aggregate_dataset_priors(

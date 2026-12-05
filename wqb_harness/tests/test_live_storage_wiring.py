@@ -51,8 +51,31 @@ def test_live_without_db_still_builds_storage(tmp_path, monkeypatch):
     # Isolate the fingerprint store: these expressions may already be on record from
     # a real run, and a global-store hit would fail this test at precheck for reasons
     # that have nothing to do with storage wiring.
+    # P0-1: a live run now projects into alphas_record, so this test must own its
+    # ledger -- otherwise it writes EUR test alphas into the real state DB and the
+    # NEXT run fails at precheck on its own duplicates. Copy the real DB (its field
+    # catalogue must still resolve), then clear the alpha history.
+    import sqlite3
+
+    from wqb_harness.core.backup import backup_sqlite
+    from wqb_harness.core.config import DEFAULT_DATA_DIR
+
+    state_db = tmp_path / "state.db"
+    src_db = DEFAULT_DATA_DIR / "wqb_state.db"
+    if src_db.is_file():
+        # Online backup API: a plain file copy of a WAL database can miss the rows
+        # that are still only in the -wal sidecar.
+        backup_sqlite(src_db, tmp_path, keep=1)
+        copied = next(tmp_path.glob("wqb_state_*.db"))
+        copied.replace(state_db)
+        with sqlite3.connect(str(state_db)) as conn:
+            conn.execute("DELETE FROM alphas_record")
+            conn.execute("DELETE FROM submit_ledger")
+            conn.commit()
+
     out = run_sim(tmp_path / "camp", draft, channel="RA", cfg=_cfg(),
                   adapter=_Adapter(), live=True,
+                  db=state_db,
                   fingerprint_db=tmp_path / "fp.sqlite")
     assert out.get("stage") != "precheck", out
     assert out["ok"] is True

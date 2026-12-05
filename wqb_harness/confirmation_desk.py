@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from wqb_harness.core.config import load_settings
-from wqb_harness.core.corr_policy import pc_hard_max, ppac_hard_max, self_corr_hard_max
+from wqb_harness.core.corr_policy import evaluate_corr_gate  # noqa: F401 (re-exported for tests)
 
 DIMENSIONS = ("base_gate", "end_gate", "pc_sc", "robust", "skeptic")
 
@@ -72,9 +72,13 @@ def _as_number(value: Any) -> float | None:
 def _pc_sc_dimension(
     row: dict[str, str], alpha_id: str, campaign_dir: Path,
 ) -> dict[str, Any]:
-    """Numeric PC/SC comparison against settings.yaml, fail-closed."""
+    """Numeric PC/SC comparison, delegated to the ONE correlation policy.
+
+    P1-2: the comparison used to be hand-written here, in cli.py and in
+    quality_gate.py, and the three copies disagreed about the PPA ceiling and the
+    SC boundary. corr_policy.evaluate_corr_gate is now the only implementation.
+    """
     cfg = load_settings()
-    # T1.5(V8): the PPA channel is held to the Power Pool correlation ceiling.
     side_pc = _signed_json(campaign_dir / "audits" / f"prodcorr_{alpha_id}.json")
     side_screen = _signed_json(campaign_dir / "audits" / f"screen_{alpha_id}.json")
     channel = str(
@@ -83,51 +87,87 @@ def _pc_sc_dimension(
         or (side_screen or {}).get("channel")
         or "RA"
     ).upper()
-    pc_limit = ppac_hard_max(cfg) if channel == "PPA" else pc_hard_max(cfg)
-    sc_limit = self_corr_hard_max(cfg)
 
     # BUG-3: only a HMAC-signed audit can supply numeric evidence. An unsigned
     # alpha-index.tsv cell is NEVER allowed to make a PASS.
     pc_raw = (side_pc or {}).get("prod_corr")
     pc = _as_number(pc_raw)
+    ppac_raw = (side_pc or {}).get("power_pool_corr")
+    ppac = _as_number(ppac_raw)
     side_sc = _signed_json(campaign_dir / "audits" / f"selfcorr_{alpha_id}.json")
     sc_raw = (side_sc or {}).get("max_corr", (side_sc or {}).get("self_corr"))
     sc = _as_number(sc_raw)
 
-    reasons: list[str] = []
-    if pc is None:
-        reasons.append(f"prod_corr missing/invalid: {pc_raw!r}")
-    elif pc >= pc_limit:
-        reasons.append(f"prod_corr={pc:.4f} >= limit {pc_limit:.2f}")
-    if sc is None:
-        reasons.append(f"local_sc missing/invalid: {sc_raw!r}")
-    elif sc >= sc_limit:
-        reasons.append(f"local_sc={sc:.4f} >= limit {sc_limit:.2f}")
+    verdict = evaluate_corr_gate(
+        channel=channel, prod_corr=pc, power_pool_corr=ppac,
+        self_corr=sc, cfg=cfg,
+    )
     # NOTE: absent/unparseable PC or SC reports REJECT here, matching the existing
     # `test_pc_sc_rejects_over_limit_and_bad_format` contract ("fail-closed"). This
-    # is stricter than the UNKNOWN used by end_gate/skeptic in the same card; kept
-    # as-is deliberately rather than changing an established gate semantic.
+    # is stricter than the UNKNOWN used by end_gate/skeptic in the same card.
     return {
-        "status": "PASS" if not reasons else "REJECT",
+        "status": verdict["status"],
         "evidence": {
+            # needs_measurement == a required number was never measured (PC, SC, or
+            # the PPA lane's Power-Pool corr). The status stays REJECT so the submit
+            # button stays dark, but the desk may still name the measurement to run.
+            "needs_measurement": (
+                pc is None or sc is None
+                or (channel == "PPA" and ppac is None)
+            ),
+            "channel": channel,
             "prod_corr": pc_raw,
+            "power_pool_corr": ppac_raw,
             "local_sc": sc_raw,
-            "pc_limit": pc_limit,
-            "sc_limit": sc_limit,
-            "reasons": reasons,
+            "pc_limit": verdict["pc_limit"],
+            "ppac_limit": verdict["ppac_limit"],
+            "sc_limit": verdict["sc_limit"],
+            "reasons": verdict["reasons"],
         },
     }
 
 
-def _end_gate_dimension(
+def _base_gate_dimension(
     row: dict[str, str], alpha_id: str, campaign_dir: Path,
+) -> dict[str, Any]:
+    """Base gate verdict from the SIGNED screen audit (never from the raw TSV).
+
+    P0-3: an explicit REJECT is a different fact from "never measured", and folding
+    both into UNKNOWN made the desk emit rerun commands for a candidate that had
+    already failed, which is an agent-level infinite loop.
+    """
+    screen = _signed_json(campaign_dir / "audits" / f"screen_{alpha_id}.json")
+    raw = str((screen or {}).get("verdict", "")).strip().upper()
+    if raw in {"PASS", "PROCEED"}:
+        status = "PASS"
+    elif raw in {"REJECT", "CLOSE", "FAIL"}:
+        status = "REJECT"
+    elif raw in {"UNKNOWN", "PENDING"} or not screen:
+        status = "UNKNOWN"
+    else:
+        status = "UNKNOWN"
+    evidence = {
+        "verdict": raw or "missing",
+        "source": (f"audits/screen_{alpha_id}.json" if screen
+                   else "missing signed screen audit"),
+        "failure_reason": row.get("failure_reason") or "",
+    }
+    return {"status": status, "evidence": evidence}
+
+
+def _end_gate_dimension(    row: dict[str, str], alpha_id: str, campaign_dir: Path,
 ) -> dict[str, Any]:
     """Read the REAL end-gate verdict from a signed audit only (BUG-3)."""
     # BUG-3: never trust alpha-index.tsv or an unsigned pnl_verdict fallback.
     gate = _signed_json(campaign_dir / "audits" / f"end-gate_{alpha_id}.json")
-    verdict = str((gate or {}).get("verdict", ""))
+    verdict = str((gate or {}).get("verdict", "")).strip().upper()
     source = f"audits/end-gate_{alpha_id}.json" if gate is not None else "missing signed audit"
-    status = "PASS" if str(verdict).strip().upper() in {"PASS", "OPEN"} else "UNKNOWN"
+    if verdict in {"PASS", "OPEN"}:
+        status = "PASS"
+    elif verdict in {"CLOSE", "REJECT", "FAIL"}:
+        status = "REJECT"
+    else:
+        status = "UNKNOWN"
     return {"status": status, "evidence": {"verdict": verdict or "missing", "source": source}}
 
 
@@ -168,18 +208,44 @@ def _next_cmd(
 ) -> str | None:
     """First non-PASS dimension -> the single deterministic command to run next."""
     d = str(camp)
+    # P0-3: an explicit REJECT / CLOSE closes the loop. The old code folded both into
+    # "not PASS" and kept printing a rerun command, so an agent obeyed it forever.
+    # The one exception is pc_sc with NOTHING measured yet: that is missing evidence
+    # (the fail-closed REJECT keeps the submit button dark), and the only way forward
+    # is to go and measure it. Folding it into STOP would strand the candidate.
+    for dim in DIMENSIONS:
+        if dim == "pc_sc":
+            _ev = dims[dim].get("evidence") or {}
+            if _ev.get("needs_measurement") and str(dims[dim].get("status", "")).upper() != "PASS":
+                continue
+        if str(dims[dim].get("status", "")).upper() in {"REJECT", "CLOSE", "FAIL"}:
+            return "STOP_REJECTED"
+    ch = str(
+        row.get("channel")
+        or (dims["pc_sc"].get("evidence") or {}).get("channel")
+        or "RA"
+    ).upper()
     if dims["base_gate"]["status"] not in {"PASS", "PROCEED"}:
-        ch = str(row.get("channel") or "RA").upper()
-        return f"uv run wqb gate screen --campaign {d} --channel {ch}"
+        # --alpha-id is mandatory: without it the CLI grabs _batches[-1] and sims[0],
+        # which judges a DIFFERENT alpha than the one under review.
+        return (
+            f"uv run wqb gate screen --alpha-id {alpha_id} --campaign {d} --channel {ch}"
+        )
     if dims["end_gate"]["status"] not in {"PASS", "PROCEED"}:
-        return f"uv run wqb gate end-gate --campaign {d}"
+        return f"uv run wqb gate end-gate --alpha-id {alpha_id} --campaign {d}"
     if dims["pc_sc"]["status"] not in {"PASS", "PROCEED"}:
         evidence = dims["pc_sc"].get("evidence") or {}
         reasons = " ".join(str(r) for r in (evidence.get("reasons") or []))
         if "local_sc" in reasons:
             return f"uv run wqb gate selfcorr --alpha-id {alpha_id} --campaign {d} --live"
-        return f"uv run wqb gate prodcorr --alpha-id {alpha_id} --campaign {d} --live"
+        # --channel decides PPA vs RA: dropping it silently measured the PPA lane
+        # against the RA (0.70) ProdCorr ceiling instead of the 0.50 Power-Pool one.
+        return (
+            f"uv run wqb gate prodcorr --alpha-id {alpha_id} --campaign {d} "
+            f"--channel {ch} --live"
+        )
     if dims["robust"]["status"] not in {"PASS", "PROCEED"}:
+        # --expr / --original-sharpe are resolved by the CLI from this campaign.
         return f"uv run wqb robust --alpha-id {alpha_id} --campaign {d}"
     if dims["skeptic"]["status"] not in {"PASS", "PROCEED"}:
         return f"uv run wqb state pack-skeptic --alpha-id {alpha_id} --campaign {d}"
@@ -194,13 +260,7 @@ def build_health_card(alpha_id: str, campaign_dir: str | Path) -> dict[str, Any]
     robust = _signed_json(audits / f"robust_{alpha_id}.json")
 
     dims: dict[str, dict[str, Any]] = {
-        "base_gate": {
-            # V7: the unsigned alpha-index.tsv alone can never enable submit;
-            # only a HMAC-signed screen audit carries a trustworthy PASS.
-            "status": "PASS" if str((_signed_json(audits / f"screen_{alpha_id}.json") or {}).get("verdict", "")).upper() == "PASS"
-                else "UNKNOWN",
-            "evidence": row.get("failure_reason", "no signed screen audit"),
-        },
+        "base_gate": _base_gate_dimension(row, alpha_id, camp),
         "end_gate": _end_gate_dimension(row, alpha_id, camp),
         "pc_sc": _pc_sc_dimension(row, alpha_id, camp),
         "robust": {

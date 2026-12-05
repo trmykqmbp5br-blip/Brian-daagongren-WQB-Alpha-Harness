@@ -93,10 +93,14 @@ def sync_target_fields(
     category: str = "",
     dataset_ids: Sequence[str] | None = None,
     skip_fresh: bool = True,
-    stale_days: int = 14,
+    stale_days: int | None = None,
     dry_run: bool = False,
 ) -> dict[str, Any]:
-    """Sync all (or selected) datasets & fields for one (region, delay, universe) into SQLite."""
+    """Sync all (or selected) datasets & fields for one (region, delay, universe) into SQLite.
+
+    P1-7: ``stale_days=None`` means "fall back to settings.yaml"; an explicit number
+    ALWAYS wins (see sync_all_targets).
+    """
     reg = region.upper()
     dly = int(delay)
     univ = universe.upper()
@@ -112,6 +116,31 @@ def sync_target_fields(
             "fields_upserted": 0,
             "errors": [],
         }
+
+    # P1-7: a perfectly fresh local cache must cost ZERO API calls. The session was
+    # created and get_datasets() was ALWAYS hit first, so the daemon pounded the
+    # live API every round even when nothing could possibly be stale.
+    if skip_fresh and dataset_ids and hasattr(storage, "has_fresh_target_cache"):
+        _targets = [str(ds).strip() for ds in dataset_ids if str(ds).strip()]
+        try:
+            _all_fresh = bool(_targets) and all(
+                storage.has_fresh_target_cache(
+                    region=reg, delay=dly, universe=univ,
+                    dataset_id=ds, stale_days=stale_days or 14,
+                )
+                for ds in _targets
+            )
+        except Exception:  # noqa: BLE001 - cache probe is an optimisation only
+            _all_fresh = False
+        if _all_fresh:
+            return {
+                "target": target_label, "dry_run": False,
+                "datasets_total": len(_targets),
+                "datasets_synced": 0,
+                "skipped_fresh": len(_targets),
+                "fields_upserted": 0, "errors": [],
+                "cache_hit": True, "network_calls": 0,
+            }
 
     adapter._ensure_session()
     if dataset_ids:
@@ -187,13 +216,18 @@ def sync_all_targets(
     category: str = "",
     dataset_ids: Sequence[str] | None = None,
     skip_fresh: bool = True,
-    stale_days: int = 14,
+    stale_days: int | None = None,
     dry_run: bool = False,
     cfg: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Sync multiple REGION/DELAY/UNIVERSE targets sequentially into datafields_cache."""
     full_cfg = cfg if cfg is not None else load_settings()
-    eff_stale = int((full_cfg.get("datafields_cache") or {}).get("stale_days", stale_days))
+    # P1-7: an explicit CLI/py argument must WIN over settings.yaml. Reading the
+    # config unconditionally meant --stale-days 1 silently became 14.
+    if stale_days is None:
+        eff_stale = int((full_cfg.get("datafields_cache") or {}).get("stale_days", 14))
+    else:
+        eff_stale = int(stale_days)
     per_target: list[dict[str, Any]] = []
     for raw_t in targets:
         reg, dly, univ = parse_target(raw_t)

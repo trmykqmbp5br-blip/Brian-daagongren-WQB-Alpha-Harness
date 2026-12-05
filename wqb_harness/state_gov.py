@@ -168,9 +168,19 @@ def verify_current(campaign_dir: str | Path) -> dict[str, Any]:
         return {"ok": False, "reason": f"CURRENT.json invalid JSON: {exc}"}
     if not isinstance(doc, dict):
         return {"ok": False, "reason": "CURRENT.json not an object"}
+    # P1-3: mirror save_current_from_input exactly. An EMPTY alpha_index /
+    # do_not_reload is a legitimate first-round state; rejecting {} made a freshly
+    # initialised campaign fail its own constitution check. Only a MISSING key or an
+    # explicit None (or a wrong type) is a hard error.
     for key in REQUIRED_CURRENT_FIELDS:
-        if key not in doc or doc[key] in (None, {}, []):
+        if key not in doc or doc[key] is None:
             return {"ok": False, "reason": f"CURRENT.json missing required field: {key}"}
+        if key == "alpha_index" and not isinstance(doc[key], dict):
+            return {"ok": False, "reason": "CURRENT.json field alpha_index must be an object"}
+        if key == "do_not_reload" and not isinstance(doc[key], list):
+            return {"ok": False, "reason": "CURRENT.json field do_not_reload must be a list"}
+        if key in {"campaign", "sha256"} and not str(doc[key]).strip():
+            return {"ok": False, "reason": f"CURRENT.json required field {key} is empty"}
     expected = doc.get("sha256", "")
     body = json.dumps({k: v for k, v in doc.items() if k != "sha256"},
                       ensure_ascii=False, sort_keys=True, indent=2)
@@ -380,12 +390,34 @@ def check_kb() -> int:
 
 
 def _exhaustion_from_index(campaign_dir: str | Path) -> dict[str, Any]:
-    """T2.3(V9): exhaustion coverage counts derived from the on-disk index only."""
+    """T2.3(V9)/P0-2: exhaustion coverage derived from the on-disk index only.
+
+    Two bugs fixed here. (1) A row's ``universe`` (TOP3000) is a simulation target,
+    NOT a dataset: counting it made every campaign look like exactly ONE dataset
+    however many libraries were mined. Datasets now come from the expression FIELDS
+    via the local datafields cache, with the field prefix as a labelled fallback.
+    (2) The returned keys never matched ``EXHAUSTION_DIMENSIONS``, so
+    validate_exhaustion_claim could only ever see empty dimensions and REJECT.
+    Both the aligned and the legacy key sets are returned.
+    """
     idx = Path(campaign_dir) / "alpha-index.tsv"
     datasets: set[str] = set()
+    dataset_prefixes: set[str] = set()
     operators: set[str] = set()
+    fields: set[str] = set()
     buckets: set[str] = set()
     legs = 0
+    field_dataset: dict[str, str] = {}
+    try:
+        from wqb_harness.core.storage import StorageManager
+
+        _st = StorageManager()
+        with _st._connect() as _conn:
+            for _r in _conn.execute("SELECT field_id, dataset_id FROM datafields_cache"):
+                if _r["field_id"] and _r["dataset_id"]:
+                    field_dataset[str(_r["field_id"]).lower()] = str(_r["dataset_id"])
+    except Exception:
+        field_dataset = {}
     if idx.is_file():
         try:
             lines = idx.read_text(encoding="utf-8-sig").splitlines()
@@ -394,25 +426,48 @@ def _exhaustion_from_index(campaign_dir: str | Path) -> dict[str, Any]:
                 for line in lines[1:]:
                     row = dict(zip(header, line.split("\t")))
                     legs += 1
-                    if row.get("universe"):
-                        datasets.add(str(row["universe"]))
                     expr = str(row.get("expression") or "")
                     try:
                         from wqb_harness.core.expr_shape import expression_shape
+
                         buckets.add(str(expression_shape(expr).get("bucket") or "unparsed"))
                     except Exception:
                         pass
+                    used_fields: set[str] = set()
                     try:
                         from wqb_harness.core.ast_corrector import extract_identifiers
-                        ops, _ = extract_identifiers(expr)
+
+                        ops, used_fields = extract_identifiers(expr)
                         operators.update(str(o) for o in ops)
+                        fields.update(str(f) for f in used_fields)
                     except Exception:
-                        pass
+                        used_fields = set()
+                    for fld in used_fields:
+                        key = str(fld).lower()
+                        ds = field_dataset.get(key)
+                        if ds:
+                            datasets.add(str(ds))
+                        else:
+                            dataset_prefixes.add(key.split("_")[0] if "_" in key else key)
         except OSError:
             pass
+    if datasets:
+        dataset_source = "datafields_cache"
+    elif dataset_prefixes:
+        dataset_source = "field_prefix"
+    else:
+        dataset_source = "unknown"
+    disk_datasets = sorted(datasets) or sorted(dataset_prefixes)
     return {
-        "dataset_count": len(datasets),
+        # aligned with EXHAUSTION_DIMENSIONS (skeptic_gate)
+        "dataset": disk_datasets,
+        "operator": sorted(operators),
+        "field": sorted(fields),
+        # legacy / supplementary keys kept for existing readers
+        "dataset_count": len(disk_datasets),
+        "dataset_source": dataset_source,
         "operator_set": sorted(operators),
+        "field_set": sorted(fields),
         "shape_bucket_count": len(buckets),
         "total_legs": legs,
         "source": "alpha-index.tsv (disk-derived, not AI self-filled)",

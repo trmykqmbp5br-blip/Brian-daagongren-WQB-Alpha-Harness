@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import sys
 from pathlib import Path
+from typing import Any
 
 from wqb_harness import state_gov
 
@@ -108,9 +109,11 @@ def build_parser() -> argparse.ArgumentParser:
         if name == "robust":
             sub = subs.add_parser(name, help=help_text)
             sub.add_argument("--alpha-id", required=True)
-            sub.add_argument("--expr", required=True)
+            # P0-3: both are resolved from --campaign/--alpha-id when omitted, so the
+            # next_cmd emitted by the confirmation desk is actually executable.
+            sub.add_argument("--expr", default=None)
             sub.add_argument("--campaign", required=True)
-            sub.add_argument("--original-sharpe", type=float, required=True)
+            sub.add_argument("--original-sharpe", type=float, default=None)
             sub.add_argument("--variant-sharpes", default=None, help="JSON file of variant->sharpe")
             continue
         if name == "kb":
@@ -178,6 +181,39 @@ def build_parser() -> argparse.ArgumentParser:
         # extend without breaking the entry point.
         sub.add_argument("args", nargs="*", help="Subcommand arguments (wired in later steps)")
     return parser
+
+
+def _num_or_none(value: Any) -> float | None:
+    """Parse a finite float from an index cell; empty/PENDING/FAIL never numeric."""
+    if value is None or isinstance(value, bool):
+        return None
+    text = str(value).strip().upper()
+    if text in {"", "PENDING", "FAIL", "UNKNOWN", "N/A", "NA", "NONE", "NAN"}:
+        return None
+    try:
+        num = float(text)
+    except (TypeError, ValueError):
+        return None
+    return num if num == num and abs(num) != float("inf") else None
+
+
+def _index_row_for_review(camp: Path, alpha_id: str) -> dict[str, str]:
+    """Read one alpha's row from alpha-index.tsv by HEADER name (never by position)."""
+    idx = Path(camp) / "alpha-index.tsv"
+    if not idx.is_file():
+        return {}
+    try:
+        lines = idx.read_text(encoding="utf-8-sig").splitlines()
+    except OSError:
+        return {}
+    if not lines:
+        return {}
+    header = lines[0].split("\t")
+    for line in lines[1:]:
+        row = dict(zip(header, line.split("\t")))
+        if row.get("alpha_id") == alpha_id:
+            return row
+    return {}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -481,8 +517,31 @@ def main(argv: list[str] | None = None) -> int:
                 _sc_max = self_corr_hard_max(_cfg)
                 camp_arg = getattr(args, "campaign", None)
                 if camp_arg:
-                    _side = Path(camp_arg) / "audits" / f"selfcorr_{alpha_id}.json"
-                    _sc = _json.loads(_side.read_text(encoding="utf-8-sig")) if _side.is_file() else {}
+                    # P1-2: an UNSIGNED selfcorr sidecar is not evidence. A hand-edited
+                    # number used to be able to unlock PC quota measurement.
+                    from wqb_harness.core.task_exchange import verify_signed_audit as _vsa
+                    from wqb_harness.confirmation_desk import _signed_json as _signed_doc
+
+                    _side_p = Path(camp_arg) / "audits" / f"selfcorr_{alpha_id}.json"
+                    _ok_sc, _sc, _why_sc = _vsa(_side_p)
+                    if not _ok_sc:
+                        print(
+                            f"gate prodcorr FAILED: selfcorr sidecar is missing/unsigned "
+                            f"({_why_sc}); refusing PC quota",
+                            file=sys.stderr,
+                        )
+                        return 1
+                    # P1-2 / AGENTS §4.4: PC quota is only spent behind a signed,
+                    # non-rejecting end gate. Otherwise a dead alpha burns the quota.
+                    _eg = _signed_doc(Path(camp_arg) / "audits" / f"end-gate_{alpha_id}.json")
+                    _eg_v = str((_eg or {}).get("verdict", "")).upper()
+                    if _eg_v not in {"PASS", "OPEN"}:
+                        print(
+                            f"gate prodcorr FAILED: end-gate verdict={_eg_v or 'MISSING'} "
+                            f"(need a signed PASS/OPEN); refusing PC quota",
+                            file=sys.stderr,
+                        )
+                        return 1
                     # FIX(68ee2fa): compat both sidecar key names; a missing value
                     # defaults to 1.0 so UNKNOWN can never be mistaken for a pass.
                     _sc_val = _sc.get("max_corr", _sc.get("self_corr", 1.0))
@@ -498,7 +557,23 @@ def main(argv: list[str] | None = None) -> int:
                 expression="", settings=SimSettings()
             ), prod_corr=prod_corr_val)
             result["power_pool_corr"] = ppac_val
+            result["channel"] = str(getattr(args, "channel", "RA") or "RA").upper()
             result["source"] = "platform_live" if getattr(args, "live", False) else "explicit"
+            # P0-1: stamp the measurement into alphas_record so the submit preflight
+            # sees a FRESH prod_corr instead of a stale/missing one.
+            if prod_corr_val is not None and alpha_id:
+                try:
+                    from wqb_harness.core.config import load_settings as _ls2
+                    from wqb_harness.core.storage import StorageManager as _SM2
+
+                    _SM2(config=_ls2()).update_alpha_corr(
+                        alpha_id, prod_corr=float(prod_corr_val),
+                        power_pool_corr=ppac_val,
+                        channel=str(getattr(args, "channel", "RA") or "RA").upper(),
+                    )
+                except Exception as _exc:  # noqa: BLE001 - ledger write is best-effort
+                    print(f"gate prodcorr WARN: alphas_record stamp failed: {_exc}",
+                          file=sys.stderr)
             # FIX(68ee2fa): PPA channel must ENFORCE the power-pool correlation,
             # not merely record it. >= 0.50 -> REJECT; missing -> UNKNOWN.
             if (getattr(args, "live", False)
@@ -554,6 +629,17 @@ def main(argv: list[str] | None = None) -> int:
                         per = "REJECT"
                     else:
                         per = "UNKNOWN"
+                    # P0-2/P2-1: keep the per-alpha rejection reasons AND the raw
+                    # platform checks. The skeptic pack needs the ORIGINAL check list
+                    # (PENDING included) and the fee cushion; without them the pack
+                    # could only guess, and failure_reason stayed permanently empty.
+                    matched_rejected = [
+                        dict(r) for r in (result.get("rejected") or [])
+                        if isinstance(r, dict) and str(r.get("alpha_id")) == aid
+                    ]
+                    failure_reason = "; ".join(
+                        str(x) for r in matched_rejected for x in (r.get("reasons") or [])
+                    )
                     payloads.append((aid, {
                         "verdict": per,
                         "alpha_id": aid,
@@ -561,6 +647,10 @@ def main(argv: list[str] | None = None) -> int:
                         "channel": result.get("channel"),
                         "evidence_rows": [row] if row else [],
                         "missing_count": 1 if per == "UNKNOWN" else 0,
+                        "margin_bps": sim.margin_bps,
+                        "checks": [dict(c) for c in (sim.checks or []) if isinstance(c, dict)],
+                        "rejected": matched_rejected,
+                        "failure_reason": failure_reason,
                     }))
             else:
                 # Single-candidate gates: prefer sims[0] id, else --alpha-id.
@@ -584,10 +674,29 @@ def main(argv: list[str] | None = None) -> int:
 
         from wqb_harness.robustness_audit import audit
 
+        # P0-3: resolve the expression and the original Sharpe from the campaign
+        # ledger when the caller (typically the confirmation desk's next_cmd) omits
+        # them. Never guess: an alpha with no ledger row exits 2 instead of running
+        # a torture test against an empty expression.
+        _expr = getattr(args, "expr", None)
+        _orig = getattr(args, "original_sharpe", None)
+        if not _expr or _orig is None:
+            _row = _index_row_for_review(Path(args.campaign), args.alpha_id)
+            if not _expr:
+                _expr = str(_row.get("expression") or "")
+            if _orig is None:
+                _orig = _num_or_none(_row.get("sharpe"))
+        if not _expr or _orig is None:
+            print(
+                f"robust FAILED: cannot resolve --expr/--original-sharpe for "
+                f"alpha={args.alpha_id} from campaign {args.campaign}",
+                file=sys.stderr,
+            )
+            return 2
         vs = _json.loads(Path(args.variant_sharpes).read_text(encoding="utf-8-sig")) if args.variant_sharpes else None
         result = audit(
-            args.alpha_id, args.expr, campaign_dir=args.campaign,
-            orig_sharpe=args.original_sharpe, variant_sharpes=vs,
+            args.alpha_id, _expr, campaign_dir=args.campaign,
+            orig_sharpe=float(_orig), variant_sharpes=vs,
         )
         print(
             f"robust alpha={result['alpha_id']} verdict={result['verdict']} "
@@ -748,7 +857,15 @@ def main(argv: list[str] | None = None) -> int:
 
         from wqb_harness.core.storage import StorageManager
 
-        storage = StorageManager(db_path=args.db) if getattr(args, "db", None) else None
+        # P1-7: without --db the daemon ran with storage=None, so the slot planner
+        # always reported inventory=UNKNOWN and the plan was meaningless. The
+        # StorageManager constructor already defaults to the standard state DB.
+        from wqb_harness.core.config import load_settings as _ls_d
+
+        if getattr(args, "db", None):
+            storage = StorageManager(db_path=args.db)
+        else:
+            storage = StorageManager(config=_ls_d())
         plan = plan_slots(
             region=args.region,
             stop_file=args.stop_file,
@@ -802,6 +919,39 @@ def main(argv: list[str] | None = None) -> int:
 
         card = build_health_card(args.alpha_id, args.campaign)
         print(summarize_card(card))
+        # P0-1: a green card projects the candidate into alphas_record as
+        # PENDING_REVIEW, which is what makes it visible on the Web desk. Without
+        # this the desk stayed empty forever and the submit path had no ledger row.
+        if card.get("next_cmd") == "READY_FOR_HUMAN_CONFIRM_DESK":
+            _row = _index_row_for_review(Path(args.campaign), args.alpha_id)
+            try:
+                from wqb_harness.core.config import load_settings as _ls3
+                from wqb_harness.core.storage import StorageManager as _SM3
+
+                _st = _SM3(config=_ls3())
+                _pc = _num_or_none(_row.get("prod_corr"))
+                _sc = _num_or_none(_row.get("local_sc"))
+                _st.upsert_campaign_candidate(
+                    args.alpha_id,
+                    campaign_dir=str(Path(args.campaign).resolve()),
+                    expression=str(_row.get("expression") or ""),
+                    region=str(_row.get("region") or "USA"),
+                    delay=int(_row.get("delay") or 1),
+                    universe=str(_row.get("universe") or "TOP3000"),
+                    metrics={
+                        "sharpe": _num_or_none(_row.get("sharpe")),
+                        "fitness": _num_or_none(_row.get("fitness")),
+                        "turnover": _num_or_none(_row.get("turnover")),
+                        "margin_bps": _num_or_none(_row.get("margin_bps")),
+                    },
+                    status="PENDING_REVIEW",
+                    prod_corr=_pc,
+                    self_corr=_sc,
+                    channel=str(_row.get("channel") or "RA").upper(),
+                )
+                print(f"review queued alpha={args.alpha_id} status=PENDING_REVIEW")
+            except Exception as _exc:  # noqa: BLE001
+                print(f"review WARN: alphas_record projection failed: {_exc}", file=sys.stderr)
         # Fail closed: a non-enabled submit button is a normal read-only result.
         return 0
 

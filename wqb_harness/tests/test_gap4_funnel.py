@@ -53,7 +53,9 @@ def test_ppa_order_and_cap():
         "DUAL": {"POWER_POOL:POWER_POOL_ELIGIBLE", "DATA_USAGE:SINGLE_DATA_SET"},
     }
     assert order_ppa_submissions(["PURE", "DUAL"], classes) == ["DUAL", "PURE"]
-    assert pure_ppa_cap_blocked({f"P{i}": {"POWER_POOL:POWER_POOL_ELIGIBLE"} for i in range(10)}) is True
+    # P2-3: 10 pure-PPA alphas fill the cap exactly; only 11 is over the line.
+    assert pure_ppa_cap_blocked({f"P{i}": {"POWER_POOL:POWER_POOL_ELIGIBLE"} for i in range(10)}) is False
+    assert pure_ppa_cap_blocked({f"P{i}": {"POWER_POOL:POWER_POOL_ELIGIBLE"} for i in range(11)}) is True
     assert pure_ppa_cap_blocked(classes) is False
 
 

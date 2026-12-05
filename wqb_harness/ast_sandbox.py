@@ -13,6 +13,7 @@ No submission, no network, no heavy dependency. Fail closed on any rejection.
 """
 from __future__ import annotations
 
+import functools
 import json
 import sqlite3
 from dataclasses import dataclass, field
@@ -240,6 +241,36 @@ def _atom_contamination(expr: str, cfg: dict) -> list[str]:
     return [f"PURE_ATOM implicit pv1 contamination: {h}" for h in hits]
 
 
+@functools.lru_cache(maxsize=1)
+def _verified_skeleton_hashes() -> frozenset[str]:
+    """P1-5: structural skeletons of the OFFICIAL verified_skeletons.md templates.
+
+    Cached for the process: a precheck call must stay well under a second, and the
+    template document changes at most once per session.
+    """
+    try:
+        from wqb_harness.core.config import PACKAGE_ROOT
+        from wqb_harness.core.optimization_guard import expression_structural_skeleton
+
+        doc = PACKAGE_ROOT.parent / "knowledge" / "templates" / "verified_skeletons.md"
+        if not doc.is_file():
+            return frozenset()
+        out: set[str] = set()
+        for line in doc.read_text(encoding="utf-8-sig").splitlines():
+            text = line.strip()
+            if not text or text.startswith(("#", "-", "|", "*", ">", "`")):
+                continue
+            if "(" not in text or ")" not in text:
+                continue
+            try:
+                out.add(expression_structural_skeleton(text))
+            except Exception:  # noqa: BLE001 - prose lines are not expressions
+                continue
+        return frozenset(out)
+    except Exception:  # noqa: BLE001
+        return frozenset()
+
+
 def _batch_quota_errors(
     items: list[dict], cfg: dict, *, mode: str,
     known_template_skeletons: set[str] | None = None,
@@ -334,8 +365,18 @@ def _repair_mode_errors(
             sharpe = float(raw)
         except (TypeError, ValueError):
             continue
+        # P1-4: the promotion line is channel/delay specific. A hard-coded RA
+        # threshold told PPA (1.15) and D0 (1.55) batches the wrong answer.
         qm = cfg.get("quick_mode") or {}
-        gate = float(qm.get("promote_ra_min_sharpe", 1.25))
+        _ch = str(draft.get("channel") or "").upper()
+        _dly = int(draft.get("settings", {}).get("delay", 1) if isinstance(
+            draft.get("settings"), dict) else 1)
+        if _dly == 0:
+            gate = float(qm.get("promote_d0_ra_min_sharpe", 1.55))
+        elif _ch == "PPA":
+            gate = float(qm.get("promote_ppa_min_sharpe", 1.15))
+        else:
+            gate = float(qm.get("promote_ra_min_sharpe", 1.25))
         if gate > 0 and (gate - sharpe) / gate * 100.0 > max_gap_pct:
             errors.append(
                 f"repair near-gate gap for parent {parent}: "
@@ -430,7 +471,13 @@ def precheck_batch(
             errors.extend(_check_channel(
                 repaired, channel, delay=settings.delay, allow_ppa_dual=allow_ppa_dual, cfg=cfg,
             ))
-            if channel == "ATOM" and not allow_ppa_dual:
+            # P1-5: a [PPA+ATOM] DUAL alpha is still a Pure-ATOM submission, so the
+            # implied-pv1 guard must run for it too. The old condition skipped the
+            # check exactly when allow_ppa_dual was set, which is the only case the
+            # dual routing is used for - i.e. the guard never ran where it mattered.
+            # RA slots are excluded: a plain RA batch that merely passed the dual
+            # flag is not claiming Single-Dataset, so pv1 is legal there.
+            if channel == "ATOM" or (allow_ppa_dual and channel != "RA"):
                 errors.extend(_atom_contamination(repaired, cfg))
 
             md5 = compute_alpha_md5(repaired, settings)
@@ -507,6 +554,11 @@ def precheck_batch(
                 }
             except Exception:
                 pass
+        # P1-5: the OFFICIAL verified skeletons count as "known" too. Without them a
+        # batch built from knowledge/templates/verified_skeletons.md was scored as
+        # 100% novel, so the template-share check (<=50%) never fired on it.
+        # Cached: precheck must stay sub-second, and this file changes rarely.
+        _known |= _verified_skeleton_hashes()
         batch_errors.extend(_batch_quota_errors(
             item_metas, cfg, mode=mode,
             known_template_skeletons=_known, cooldown_buckets=_cooldown,

@@ -104,6 +104,67 @@ class CacheMixin:
         return len(rows)
 
 
+    def has_fresh_target_cache(
+        self,
+        *,
+        region: str,
+        delay: int,
+        universe: str,
+        instrument_type: str = "EQUITY",
+        dataset_id: str | None = None,
+        stale_days: int = 14,
+    ) -> bool:
+        """P1-7: cheap boolean probe - is this (region, delay, universe[, dataset])
+        already cached AND complete AND fresh?
+
+        The daemon needs this BEFORE creating a session or calling the platform:
+        a local-only check turns a pointless network round trip into a 0-API no-op.
+        """
+        reg = region.upper()
+        dly = int(delay)
+        univ = universe.upper()
+        inst = instrument_type.upper()
+        sql = (
+            "SELECT updated_at FROM dataset_snapshots "
+            "WHERE region = ? AND delay = ? AND universe = ? AND instrument_type = ?"
+        )
+        params: list[Any] = [reg, dly, univ, inst]
+        if dataset_id:
+            sql += " AND dataset_id = ?"
+            params.append(str(dataset_id))
+        sql += " ORDER BY updated_at DESC LIMIT 1"
+        with self._connect() as conn:
+            row = conn.execute(sql, params).fetchone()
+            if row is None:
+                return False
+            if dataset_id:
+                comp = conn.execute(
+                    "SELECT is_complete FROM dataset_snapshots WHERE region = ? AND delay = ? "
+                    "AND universe = ? AND instrument_type = ? AND dataset_id = ?",
+                    (reg, dly, univ, inst, str(dataset_id)),
+                ).fetchone()
+                if comp is not None and int(comp["is_complete"]) == 0:
+                    return False
+            count = conn.execute(
+                "SELECT COUNT(*) AS n FROM datafields_cache WHERE region = ? AND delay = ? "
+                "AND universe = ? AND instrument_type = ?"
+                + (" AND dataset_id = ?" if dataset_id else ""),
+                params if dataset_id else [reg, dly, univ, inst],
+            ).fetchone()
+        if not count or int(count["n"]) == 0:
+            return False
+        stamp = str(row["updated_at"] or "")
+        try:
+            # SQLite CURRENT_TIMESTAMP is "YYYY-MM-DD HH:MM:SS" (naive UTC, no T).
+            observed = _parse_iso_datetime(stamp) if stamp else None
+        except Exception:  # noqa: BLE001
+            observed = None
+        if observed is None:
+            return False
+        limit_days = int(stale_days) if stale_days is not None else 14
+        return (datetime.now(timezone.utc) - observed) <= timedelta(days=limit_days)
+
+
     def get_cached_datafields(
         self,
         *,

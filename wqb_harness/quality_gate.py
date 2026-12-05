@@ -245,6 +245,10 @@ def end_gate(
         "recent_2y_decay": bool(diag.get("recent_2y_decay")),
         "end_segment_health": health,
         "diagnostics": diag,
+        # P0-2: the skeptic pack reads yearly stats from THIS signed audit. Omitting
+        # them forced every pack to fall back to raw batch JSON (or to no evidence at
+        # all), which is what made the readiness gate deadlock.
+        "yearly_stats": [dict(r) for r in (sim.yearly_stats or []) if isinstance(r, dict)],
         "evidence_rows": [diag],
         "missing_count": missing,
     }
@@ -304,7 +308,10 @@ def selfcorr(
     limit = self_corr_hard_max(cfg)
     max_corr = float(stats.get("max_corr") or 0.0)
     return {
-        "verdict": "PASS" if max_corr <= limit else "REJECT",
+        # P1-2: strict inequality everywhere. 0.50 is exactly AT the ceiling, and the
+        # CLI / confirmation desk always treated it as a REJECT; "<=" here made the
+        # same number a PASS, so a candidate could pass one gate and fail the next.
+        "verdict": "PASS" if max_corr < limit else "REJECT",
         "max_corr": max_corr,
         "min_corr": stats.get("min_corr"),
         "limit": limit,

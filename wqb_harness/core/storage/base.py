@@ -15,6 +15,23 @@ from wqb_harness.core.backup import backup_sqlite
 from .schema import _SCHEMA_SQL, _TABLE_NAMES, _COLUMN_MIGRATIONS
 
 
+class _ClosingConnection(sqlite3.Connection):
+    """Connection whose ``with`` block CLOSES it, not just commits.
+
+    sqlite3.Connection.__exit__ commits but leaves the handle open. In WAL mode the
+    committed rows therefore live in "<db>-wal" until a later close/checkpoint, so a
+    plain file copy of the .db -- or another process opening the database -- can see
+    an EMPTY table. Closing on exit makes every "with storage._connect()" block
+    deterministic: the data is on disk when the block ends.
+    """
+
+    def __exit__(self, exc_type, exc, tb):
+        try:
+            return super().__exit__(exc_type, exc, tb)
+        finally:
+            self.close()
+
+
 class StorageMixinBase:
     """Low-level connection and schema management."""
 
@@ -32,7 +49,9 @@ class StorageMixinBase:
 
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(str(self.db_path), timeout=30.0)
+        conn = sqlite3.connect(
+            str(self.db_path), timeout=30.0, factory=_ClosingConnection,
+        )
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL;")
         conn.execute("PRAGMA foreign_keys=ON;")

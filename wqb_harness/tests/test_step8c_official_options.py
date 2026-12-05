@@ -43,7 +43,10 @@ def test_migrate_keeps_legal_universe_without_gap():
 
 def test_decay_exponential_dynamic_fallback():
     repaired, changes = repair_expression("ts_decay_exponential(close, d=10)")
-    assert "ts_decay_linear(close, 10)" in repaired, repaired
-    assert any("ts_decay_linear" in c for c in changes), changes
+    # P0-4: ts_decay_exp_window is now an official registry entry, so the alias
+    # resolves to the real operator. The ts_decay_linear downgrade remains the
+    # fallback when the registry lacks it (covered by _downgrade_decay_exp_to_linear).
+    assert "ts_decay_exp_window(close, 10)" in repaired, repaired
+    assert any("ts_decay_exp_window" in c for c in changes), changes
     g = check_expression("ts_decay_exponential(close, d=10)", cfg={})
     assert g.ok, g.errors

@@ -155,20 +155,174 @@ def count_group_backfill(expr: str) -> int:
 
 
 def _count_weapon_layers(expr: str) -> int:
-    """Approximate weapon nesting depth (distinct paren-nesting levels of weapon calls).
+    """True AST weapon nesting depth (P1-1).
 
-    A single top-level weapon over a bare signal is depth 1; a second weapon
-    wrapped over an already-weaponized core gives >=2 distinct depths and is rejected.
+    The old implementation counted DISTINCT paren depths of weapon calls, so two
+    SIBLING weapons (``add(winsorize(a), rank(winsorize(b)))``) produced two depths
+    and were killed as "stacked", while a weapon stacked through an intermediate
+    variable was invisible. Nesting is a parent/child property, so it is computed on
+    the AST: a weapon whose any descendant is itself a weapon is depth 2+.
+
+    Returns the maximum weapon nesting depth (0 = no weapon at all).
     """
-    if not expr:
+    if not expr or not expr.strip():
         return 0
-    hits: list[tuple[int, str]] = []
-    for op in _WEAPON_OPS:
-        for m in re.finditer(r"\b" + op + r"\s*\(", expr, flags=re.IGNORECASE):
-            prefix = expr[: m.start()]
-            depth = prefix.count("(") - prefix.count(")")
-            hits.append((depth, op))
-    return len({d for d, _ in hits})
+    try:
+        from wqb_harness.core.ast_corrector import _parse_fastexpr
+
+        tree, _ = _parse_fastexpr(expr)
+    except Exception:  # noqa: BLE001 - unparsable input is handled by the AST gate
+        return 0
+    weapons = {op.lower() for op in _WEAPON_OPS}
+    env: dict[str, int] = {}
+
+    def _depth(node: ast.AST | None) -> int:
+        if node is None:
+            return 0
+        if isinstance(node, ast.Name):
+            return env.get(node.id, 0)
+        if isinstance(node, ast.Assign):
+            # ``x = quantile(f1, ...); winsorize(x)`` must count as depth 2.
+            value_depth = _depth(node.value)
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    env[target.id] = value_depth
+            return value_depth
+        if isinstance(node, ast.Call):
+            children = list(node.args) + [kw.value for kw in node.keywords]
+            child_depth = max((_depth(c) for c in children), default=0)
+            fname = ""
+            if isinstance(node.func, ast.Name):
+                fname = node.func.id.lower()
+            elif isinstance(node.func, ast.Attribute):
+                fname = node.func.attr.lower()
+            return child_depth + 1 if fname in weapons else child_depth
+        # Generic traversal for binary/unary/ternary/comprehension nodes.
+        child_depth = 0
+        for child in ast.iter_child_nodes(node):
+            child_depth = max(child_depth, _depth(child))
+        return child_depth
+
+    max_depth = 0
+    for stmt in ast.walk(tree):
+        max_depth = max(max_depth, _depth(stmt))
+    return max_depth
+
+
+def _check_constant_weight_and_offset(expr: str) -> list[str]:
+    """AST hard block: constant signal weights and tiny "+0.001" NaN offsets.
+
+    Two anti-patterns the KB bans but nothing enforced:
+      * ``0.5*a + 0.5*b`` / ``multiply(0.5, x)`` inside a linear combination -
+        hand-picked weights fit the sample, not the effect.
+      * ``x + 0.001`` - a micro constant added to rescue NaN / shift a rank.
+
+    Legal forms are explicitly preserved: ``-1 * x`` (sign flip), operator
+    PARAMETERS such as ``std=3`` / ``constant=0`` / ``factor=0.5``, ``add(a, b)``
+    style equal-weight fusion, and mathematically motivated offsets like
+    ``add(x, 1)`` or ``log(1 + abs(x))``.
+    """
+    errors: list[str] = []
+    if not expr or not expr.strip():
+        return errors
+    try:
+        from wqb_harness.core.ast_corrector import _parse_fastexpr
+
+        tree, _ = _parse_fastexpr(expr)
+    except Exception:  # noqa: BLE001 - unparsable input is rejected elsewhere
+        return errors
+
+    def _const(node: ast.AST) -> float | None:
+        """Numeric literal (incl. unary +/-), never a bool or a name."""
+        if isinstance(node, ast.Constant) and not isinstance(node.value, bool):
+            if isinstance(node.value, (int, float)):
+                return float(node.value)
+            return None
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
+            inner = _const(node.operand)
+            if inner is None:
+                return None
+            return -inner if isinstance(node.op, ast.USub) else inner
+        return None
+
+    def _is_linear_parent(parent: ast.AST | None) -> bool:
+        if parent is None:
+            return False
+        if isinstance(parent, (ast.Add, ast.Sub)):
+            return True
+        if isinstance(parent, ast.BinOp) and isinstance(parent.op, (ast.Add, ast.Sub)):
+            return True
+        if isinstance(parent, ast.Call) and isinstance(parent.func, ast.Name):
+            return parent.func.id.lower() in {"add", "subtract"}
+        return False
+
+    # Build a parent map so a "*" inside an add/subtract is recognised as a weight.
+    parents: dict[int, ast.AST] = {}
+    for node in ast.walk(tree):
+        for child in ast.iter_child_nodes(node):
+            parents[id(child)] = node
+
+    for node in ast.walk(tree):
+        parent = parents.get(id(node))
+        # --- constant signal weight: c * expr inside a linear combination ------
+        if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Mult, ast.Div)):
+            if _is_linear_parent(parent):
+                for side in (node.left, node.right):
+                    val = _const(side)
+                    if val is None:
+                        continue
+                    # -1 is the sign flip, 1 / 0 are identity and must survive.
+                    if val in (1.0, -1.0, 0.0):
+                        continue
+                    if float(val).is_integer():
+                        continue
+                    errors.append(
+                        f"constant signal weight {val:g} in a linear combination "
+                        "(use add()/rank fusion instead of hand-picked weights)"
+                    )
+                    break
+        # --- multiply(c, expr) / divide(expr, c) as a weighted term -----------
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            fname = node.func.id.lower()
+            if fname in {"multiply", "divide", "multiply_both"} and _is_linear_parent(parent):
+                cands = list(node.args)
+                for arg in cands:
+                    val = _const(arg)
+                    if val is None or val in (1.0, -1.0, 0.0):
+                        continue
+                    if float(val).is_integer():
+                        continue
+                    errors.append(
+                        f"constant signal weight {val:g} inside {fname}() in a linear "
+                        "combination (use add()/rank fusion instead)"
+                    )
+                    break
+        # --- tiny rescue offset: x + 0.001 -------------------------------------
+        if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Sub)):
+            for side in (node.left, node.right):
+                val = _const(side)
+                if val is None or val == 0.0:
+                    continue
+                if 0.0 < abs(val) <= 0.05:
+                    errors.append(
+                        f"micro constant offset {val:g} added to a signal "
+                        "(a NaN rescue offset is banned; fix the NaN source instead)"
+                    )
+                    break
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            fname = node.func.id.lower()
+            if fname in {"add", "subtract"}:
+                for arg in node.args:
+                    val = _const(arg)
+                    if val is None or val == 0.0:
+                        continue
+                    if 0.0 < abs(val) <= 0.05:
+                        errors.append(
+                            f"micro constant offset {val:g} inside {fname}() "
+                            "(a NaN rescue offset is banned; fix the NaN source instead)"
+                        )
+                        break
+    return errors
 
 
 def _normalize_lesson61_mode(value: "str | bool") -> str:
@@ -226,6 +380,9 @@ def check_expression(
 
     if gc.forbid_stacked_weapons and _count_weapon_layers(expr) >= 2:
         errors.append("stacked weapon layer detected (second weapon wrapped over core)")
+
+    # P1-1: constant signal weights and micro NaN offsets (AST-level, deterministic).
+    errors.extend(_check_constant_weight_and_offset(expr))
 
     repaired_for_fields = expr
     if gc.validate_ast:

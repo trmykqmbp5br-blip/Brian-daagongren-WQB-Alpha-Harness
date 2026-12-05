@@ -65,7 +65,7 @@ def _write_budget(camp: Path, budget: dict[str, int]) -> None:
 
 def _enforce_track_budget(
     camp: Path, incoming_legs: int, *, max_legs: int | None,
-    cfg: dict[str, Any],
+    cfg: dict[str, Any], dry_run: bool = False,
 ) -> dict[str, Any]:
     """FIX(V5): single budget gate — default cap, no escalation, polish cap.
 
@@ -96,7 +96,10 @@ def _enforce_track_budget(
     budget["max_legs"] = effective
     budget.setdefault("max_polish_legs_per_seed", default_polish)
     budget.setdefault("used_legs", 0)
-    _write_budget(camp, budget)
+    # P1-3: a DryRun rehearsal must never mutate the track state. The cap is
+    # computed identically, but CURRENT.json (and its SHA256) stays untouched.
+    if not dry_run:
+        _write_budget(camp, budget)
     used = int(budget.get("used_legs", 0) or 0)
     if used + int(incoming_legs) > effective:
         return {
@@ -108,6 +111,53 @@ def _enforce_track_budget(
         "ok": True, "budget": budget, "max_legs": effective, "used_legs": used,
     }
 
+
+
+def _project_live_results(
+    storage: Any,
+    results: list[SimResult],
+    *,
+    camp: Path,
+    channel: str,
+    dataset_id: str | None = None,
+) -> int:
+    """P0-1: idempotently project live SimResults into alphas_record.
+
+    One writer, one ledger: the campaign keeps the raw JSON, the SQLite ledger keeps
+    the queryable row the Web desk and the submit preflight read. A failure here is
+    logged, never raised -- the on-disk facts are already authoritative.
+    """
+    written = 0
+    for res in results:
+        if not res.alpha_id:
+            continue
+        try:
+            storage.upsert_campaign_candidate(
+                str(res.alpha_id),
+                campaign_dir=str(camp),
+                expression=str(res.expression or ""),
+                region=str(res.settings.region),
+                delay=int(res.settings.delay),
+                universe=str(res.settings.universe),
+                metrics={
+                    "sharpe": res.sharpe, "fitness": res.fitness,
+                    "turnover": res.turnover, "margin_bps": res.margin_bps,
+                    "long_count": res.long_count, "short_count": res.short_count,
+                },
+                status="SIMULATED",
+                self_corr=res.self_corr,
+                prod_corr=res.prod_corr,
+                channel=str(channel or "RA"),
+                dataset_id=dataset_id,
+            )
+            written += 1
+        except Exception as exc:  # noqa: BLE001 - ledger projection must not kill a batch
+            import logging
+
+            logging.getLogger("wqb_harness.sim_runner").warning(
+                "[sim] alphas_record projection failed for %s: %s", res.alpha_id, exc
+            )
+    return written
 
 
 def _draft_expressions(draft: dict[str, Any]) -> list[str]:
@@ -190,16 +240,27 @@ def run_sim(
     # P1 §3.2 / V5: single fail-closed budget gate, BEFORE precheck/network.
     # In repair mode the incoming leg count must also respect the per-parent
     # polish cap; the helper enforces the track-level ceiling and no-escalation.
-    _bg = _enforce_track_budget(camp, len(expressions), max_legs=max_legs, cfg=cfg)
+    _bg = _enforce_track_budget(
+        camp, len(expressions), max_legs=max_legs, cfg=cfg, dry_run=not live,
+    )
     if not _bg["ok"]:
         return _bg
     if mode == "repair":
+        # P1-4: the polish cap is per SEED, across batches. Checking only
+        # len(expressions) let a parent be polished 8 legs at a time forever.
         _polish_cap = int(_bg["budget"].get("max_polish_legs_per_seed", 8))
-        if len(expressions) > _polish_cap:
+        _parent_id = str(draft.get("parent_alpha_id") or "")
+        _prior = 0
+        if _parent_id:
+            _budget_doc = _read_budget(camp)
+            _by_parent = _budget_doc.get("polish_legs_by_parent") or {}
+            _prior = int(_by_parent.get(_parent_id, 0) or 0)
+        if _prior + len(expressions) > _polish_cap:
             return {
                 "ok": False, "stage": "budget", "code": "POLISH_LEGS_PER_SEED_EXCEEDED",
                 "used_legs": _bg["used_legs"], "max_legs": _bg["max_legs"],
                 "batch_legs": len(expressions), "polish_cap": _polish_cap,
+                "parent_alpha_id": _parent_id, "prior_polish_legs": _prior,
             }
     settings = _settings_from_draft(draft, cfg)
     if sim_mode is not None:
@@ -321,49 +382,121 @@ def run_sim(
             _consume_token()
             all_results.extend(adapter.submit_multi_simulation(chunk, settings))
 
+    # P0-5: one batch file, written INCREMENTALLY after each chunk. Budget was
+    # already spent by the time a later chunk can time out, so refusing to persist
+    # the finished work threw away paid-for results (and their fingerprints/legs).
     all_results: list[SimResult] = []
-    for chunk in chunks:
+    batch_no = len(list(batches_dir.glob("batch_*_results.json"))) + 1
+    raw_path = batches_dir / f"batch_{batch_no:03d}_results.json"
+    _dataset_id = str((draft.get("settings") or {}).get("dataset_id") or "") or None
+    _parent_alpha_id = str(draft.get("parent_alpha_id") or "")
+
+    def _persist_chunk(chunk_results: list[SimResult], *, partial: bool) -> None:
+        """Atomically rewrite the batch file with everything completed so far."""
+        # P1-4: lineage rides WITH the record so refresh_index can write it into
+        # alpha-index.tsv; the repair round cap / polish budget are counted from there.
+        _parent = str(draft.get("parent_alpha_id") or "")
+        _records: list[dict[str, Any]] = []
+        for res in all_results:
+            rec = res.model_dump(mode="json")
+            if _parent:
+                rec["parent_alpha_id"] = _parent
+            rec["mode"] = str(mode)
+            rec["channel"] = str(channel).upper()
+            _records.append(rec)
+        payload = {
+            "batch": batch_no,
+            "channel": channel,
+            "mode": type(adapter).__name__,
+            "precheck_mode": str(mode),
+            "parent_alpha_id": _parent or None,
+            "settings": settings.model_dump(mode="json"),
+            "partial": partial,
+            "results": _records,
+        }
+        atomic_write_text(raw_path, json.dumps(payload, ensure_ascii=False, indent=2))
+        if not live:
+            return
+        # Fingerprints and the leg budget are advanced per chunk for the same
+        # reason: a crash after chunk 2 must not let the same MD5 be re-submitted
+        # (which would double-burn quota on an already-simulated expression).
+        for res in chunk_results:
+            for item in report.items:
+                if (item.repaired_expression or item.expression) == res.expression:
+                    try:
+                        record_fingerprint(
+                            item.md5, item.repaired_expression or item.expression,
+                            fingerprint_db=fingerprint_db, settings=settings,
+                        )
+                    except Exception:  # noqa: BLE001 - fingerprint store is advisory
+                        pass
+                    break
+        if history_storage is not None:
+            _project_live_results(
+                history_storage, chunk_results, camp=camp, channel=channel,
+                dataset_id=_dataset_id,
+            )
+        budget_now = _read_budget(camp)
+        if budget_now:
+            budget_now["used_legs"] = (
+                int(budget_now.get("used_legs", 0) or 0) + len(chunk_results)
+            )
+            # P1-4: accumulate the repair burden per SEED so the cap is truly
+            # cross-batch, not per call.
+            if str(mode) == "repair" and _parent_alpha_id:
+                _by_parent = dict(budget_now.get("polish_legs_by_parent") or {})
+                _by_parent[_parent_alpha_id] = (
+                    int(_by_parent.get(_parent_alpha_id, 0) or 0) + len(chunk_results)
+                )
+                budget_now["polish_legs_by_parent"] = _by_parent
+            _write_budget(camp, budget_now)
+        try:
+            refresh_index(camp)
+        except Exception:  # noqa: BLE001 - a stale index must not lose the batch
+            pass
+
+    for _idx, chunk in enumerate(chunks):
+        _before = len(all_results)
         try:
             _submit_chunk(chunk)
         except TimeoutError as exc:
             # Fail closed: no slot means no submission, never a silent queue-jump.
+            if all_results:
+                _persist_chunk([], partial=True)
+                _done = refresh_index(camp)
+                return {
+                    "ok": False, "stage": "slot", "partial_saved": True,
+                    "completed_chunks": _idx, "saved_count": len(all_results),
+                    "batch_file": str(raw_path.relative_to(camp)),
+                    "index_file": _done["index_file"], "index_rows": _done["rows"],
+                    "errors": [str(exc)],
+                }
             return {"ok": False, "stage": "slot", "errors": [str(exc)]}
         except RuntimeError as exc:
             # Token rejected at submit time -> fail closed before any quota burn.
+            if all_results:
+                _persist_chunk([], partial=True)
+                _done = refresh_index(camp)
+                return {
+                    "ok": False, "stage": "precheck_token", "partial_saved": True,
+                    "completed_chunks": _idx, "saved_count": len(all_results),
+                    "batch_file": str(raw_path.relative_to(camp)),
+                    "index_file": _done["index_file"], "index_rows": _done["rows"],
+                    "errors": [str(exc)],
+                }
             return {"ok": False, "stage": "precheck_token", "errors": [str(exc)]}
+        # Slice by POSITION, not by chunk length: an adapter may return fewer (or
+        # more) results than it was handed, and mis-slicing would double-count legs.
+        _persist_chunk(all_results[_before:], partial=_idx < len(chunks) - 1)
 
-    # Stage 3: persist facts on disk (raw JSON), compact summary to caller.
-    batch_no = len(list(batches_dir.glob("batch_*_results.json"))) + 1
-    raw_path = batches_dir / f"batch_{batch_no:03d}_results.json"
-    payload = {
-        "batch": batch_no,
-        "channel": channel,
-        "mode": type(adapter).__name__,
-        "settings": settings.model_dump(mode="json"),
-        "results": [r.model_dump(mode="json") for r in all_results],
-    }
-    atomic_write_text(raw_path, json.dumps(payload, ensure_ascii=False, indent=2))
+    _persist_chunk([], partial=False)
 
     # Post-sim: refresh alpha-index.tsv at once, so the caller never has to pick
     # between `wqb digest` and opening the (large) batch JSON just to read
     # Sharpe/Fitness. Pure file -> file; no PnL enters the conversation.
+    # (P0-5: fingerprints / used_legs / alphas_record are already advanced per
+    # chunk inside _persist_chunk, so nothing is repeated here.)
     index = refresh_index(camp)
-
-    # Post-sim: persist fingerprints so later stages never re-burn quota.
-    # FIX: only a REAL simulation may pollute the global fingerprint store.
-    # DryRun is a free offline rehearsal - persisting it would make the very next
-    # `sim --live` on the same draft fail as "duplicate MD5/skeleton".
-    if live:
-        for item in report.items:
-            record_fingerprint(
-                item.md5, item.repaired_expression or item.expression,
-                fingerprint_db=fingerprint_db, settings=settings,
-            )
-        # P1 §3.2: account for every submitted leg and refresh CURRENT.json.
-        budget = _read_budget(camp)
-        if budget:
-            budget["used_legs"] = int(budget.get("used_legs", 0) or 0) + len(all_results)
-            _write_budget(camp, budget)
 
     return {
         "ok": True,

@@ -102,6 +102,21 @@ FREQUENT_OPERATORS: set[str] = {
     "scale",
     "round",
     "trade_when",
+    # P1-5: the glued-together workhorses were missing, so a batch made entirely of
+    # backfilled arithmetic counted as "novel" and the >=30% non-frequent rule
+    # could never bite.
+    "ts_backfill",
+    "add",
+    "subtract",
+    "multiply",
+    "divide",
+    # P1-5: comparison / boolean operators are trivial syntax, now that
+    # extract_identifiers counts infix forms. Without them any trade_when(...) with
+    # a condition scored as "novel" purely for using ">".
+    "compare",
+    "and",
+    "or",
+    "not",
 }
 
 _HARD_DISQUALIFYING_CHECKS: set[str] = {"CONCENTRATED_WEIGHT", "UNITS"}

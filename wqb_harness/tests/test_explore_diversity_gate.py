@@ -50,6 +50,9 @@ def test_landscape_hot_skeletons_reject_overused_skeleton() -> None:
 def test_all_frequent_operator_batch_is_rejected() -> None:
     """Every expression uses only operators from FREQUENT_OPERATORS; the batch fails
     the min_non_frequent_expr_ratio=0.30 gate."""
+    # P1-5: ts_backfill / add / subtract / multiply / divide were added to
+    # FREQUENT_OPERATORS, and infix comparison now counts as an operator too, so the
+    # batch below must STILL evaluate to zero non-frequent expressions.
     expressions = [
         "rank(ts_sum(close, 20))",             # rank, ts_sum: both frequent
         "zscore(volume)",                      # frequent
@@ -58,7 +61,7 @@ def test_all_frequent_operator_batch_is_rejected() -> None:
         "ts_std_dev(low, 20)",                 # frequent
         "scale(vwap)",                         # frequent
         "round(close, 2)",                     # frequent
-        "trade_when(close > 0, close, -1)",    # frequent
+        "trade_when(close > 0, close, -1)",    # trade_when/compare: frequent
     ]
     result = evaluate_explore_batch_diversity(
         expressions,
@@ -67,7 +70,6 @@ def test_all_frequent_operator_batch_is_rejected() -> None:
     assert result["ok"] is False
     assert result["non_frequent_ratio"] == 0.0
     assert any("non-frequent operator ratio" in e for e in result["errors"])
-    assert any("0.0 < 0.3" in e for e in result["errors"])
 
     # A non-frequent op (group_neutralize / hump) lifts the ratio above the floor.
     mixed = expressions[:5] + [

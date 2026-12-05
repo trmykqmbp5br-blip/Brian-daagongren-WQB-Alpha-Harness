@@ -354,6 +354,11 @@ _COLUMN_MIGRATIONS: dict[str, tuple[tuple[str, str], ...]] = {
         ("family_id", "ALTER TABLE alphas_record ADD COLUMN family_id TEXT"),
         ("dsr", "ALTER TABLE alphas_record ADD COLUMN dsr REAL"),
         ("slot_type", "ALTER TABLE alphas_record ADD COLUMN slot_type TEXT DEFAULT 'RA'"),
+        # P0-1: the campaign bridge needs the owning directory on the record, and the
+        # PPA lane needs its OWN correlation number stored apart from ProdCorr.
+        ("campaign_dir", "ALTER TABLE alphas_record ADD COLUMN campaign_dir TEXT"),
+        ("channel", "ALTER TABLE alphas_record ADD COLUMN channel TEXT"),
+        ("power_pool_corr", "ALTER TABLE alphas_record ADD COLUMN power_pool_corr REAL"),
     ),
     "os_alphas_pnl": (
         ("alpha_type", "ALTER TABLE os_alphas_pnl ADD COLUMN alpha_type TEXT NOT NULL DEFAULT 'REGULAR'"),

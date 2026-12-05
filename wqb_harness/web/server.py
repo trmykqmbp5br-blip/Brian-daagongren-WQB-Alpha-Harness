@@ -39,6 +39,95 @@ from wqb_harness.core.storage import StorageManager
 from wqb_harness.core.task_exchange import TaskExchange
 from wqb_harness.core.wqb_adapter import WQBAdapter
 
+
+def _sync_ledger_from_disk(storage: Any, alpha_id: str, camp: Path) -> dict[str, Any]:
+    """P0-1: reconcile one candidate's alphas_record row with the signed audits.
+
+    The submit preflight reads ONLY the SQLite ledger (allow_untracked=False), while
+    every gate/robust/PC number is written to signed JSON on disk. This projection is
+    the single seam that joins them: it never fabricates a value -- a quantity that
+    has no signed audit stays missing, and the preflight is then correct to refuse.
+    """
+    import json as _json
+
+    from wqb_harness.core.task_exchange import verify_signed_audit
+
+    audits = Path(camp) / "audits"
+
+    def _signed(name: str) -> dict[str, Any]:
+        ok, payload, _reason = verify_signed_audit(audits / name)
+        return payload or {}
+
+    row = _index_row(camp, alpha_id)
+    screen = _signed(f"screen_{alpha_id}.json")
+    pc = _signed(f"prodcorr_{alpha_id}.json")
+    sc = _signed(f"selfcorr_{alpha_id}.json")
+    end_gate = _signed(f"end-gate_{alpha_id}.json")
+
+    def _num(value: Any) -> float | None:
+        if value is None or isinstance(value, bool):
+            return None
+        try:
+            num = float(value)
+        except (TypeError, ValueError):
+            return None
+        return num if num == num and abs(num) != float("inf") else None
+
+    existing = storage.get_alpha_record(alpha_id) or {}
+    expression = str(row.get("expression") or existing.get("expression") or "")
+    region = str(row.get("region") or existing.get("region") or "USA").upper()
+    delay = int(row.get("delay") or existing.get("delay") or 1)
+    universe = str(row.get("universe") or existing.get("universe") or "TOP3000").upper()
+    channel = str(
+        pc.get("channel") or row.get("channel") or existing.get("channel") or "RA"
+    ).upper()
+    prod_corr = _num(pc.get("prod_corr"))
+    if prod_corr is None:
+        prod_corr = _num(row.get("prod_corr"))
+    self_corr = _num(sc.get("max_corr", sc.get("self_corr"))) or _num(row.get("local_sc"))
+    margin_bps = _num(screen.get("margin_bps")) or _num(row.get("margin_bps"))
+    storage.upsert_campaign_candidate(
+        alpha_id,
+        campaign_dir=str(Path(camp).resolve()),
+        expression=expression,
+        region=region,
+        delay=delay,
+        universe=universe,
+        metrics={
+            "sharpe": _num(row.get("sharpe")),
+            "fitness": _num(row.get("fitness")),
+            "turnover": _num(row.get("turnover")),
+            "margin_bps": margin_bps,
+        },
+        status="PENDING_REVIEW",
+        prod_corr=prod_corr,
+        prod_corr_at=pc.get("measured_at") or pc.get("prod_corr_at"),
+        self_corr=self_corr,
+        power_pool_corr=_num(pc.get("power_pool_corr")),
+        channel=channel,
+    )
+    return {"alpha_id": alpha_id, "prod_corr": prod_corr, "self_corr": self_corr,
+            "channel": channel, "end_gate": end_gate.get("verdict")}
+
+
+def _index_row(camp: Path, alpha_id: str) -> dict[str, str]:
+    """One alpha's compact index row, matched by HEADER name (never position)."""
+    idx = Path(camp) / "alpha-index.tsv"
+    if not idx.is_file():
+        return {}
+    try:
+        lines = idx.read_text(encoding="utf-8-sig").splitlines()
+    except OSError:
+        return {}
+    if not lines:
+        return {}
+    header = lines[0].split("\t")
+    for line in lines[1:]:
+        row = dict(zip(header, line.split("\t")))
+        if row.get("alpha_id") == alpha_id:
+            return row
+    return {}
+
 # Bug 2 fix: the module used ``logger.warning(...)`` in the auto-auth and dataset
 # catalogue failure paths without ever defining a logger, so any such failure turned
 # into a second NameError and the endpoint returned 500 instead of a diagnostic.
@@ -658,6 +747,47 @@ def make_handler(ctx: HarnessAppContext) -> type[BaseHTTPRequestHandler]:
                             "review": r.get("review_json"),
                             "url": "https://platform.worldquantbrain.com/alpha/" + str(r.get("alpha_id")),
                         })
+                    # P0-1 dual-source fallback: a candidate whose five-dimension
+                    # card is green on disk must be visible even when no ledger row
+                    # was ever projected (older campaigns, crash mid-batch). Only a
+                    # NON-dry run scans the disk: a rehearsal never invents work.
+                    if not dry and camp_root.is_dir():
+                        seen = {str(it.get("alpha_id") or "") for it in items}
+                        from wqb_harness.confirmation_desk import build_health_card
+
+                        for pack in sorted(camp_root.glob("*/audits/skeptic_pack_*.json")):
+                            camp_dir = pack.parent.parent
+                            aid = pack.stem[len("skeptic_pack_"):]
+                            if not aid or aid in seen:
+                                continue
+                            try:
+                                card = build_health_card(aid, camp_dir)
+                            except Exception:  # noqa: BLE001 - one bad campaign must not break the list
+                                continue
+                            if not card.get("submit_enabled"):
+                                continue
+                            seen.add(aid)
+                            row = _index_row(camp_dir, aid)
+                            items.append({
+                                "alpha_id": aid,
+                                "campaign_dir": str(camp_dir.resolve()),
+                                "health_card": card,
+                                "submit_enabled": True,
+                                "source": "campaign_disk",
+                                "expression": row.get("expression", ""),
+                                "region": row.get("region", ""),
+                                "dataset": row.get("dataset", ""),
+                                "sharpe": row.get("sharpe", ""),
+                                "fitness": row.get("fitness", ""),
+                                "turnover": row.get("turnover", ""),
+                                "margin": row.get("margin_bps", ""),
+                                "delta_sharpe": None,
+                                "score": row.get("rank_score", ""),
+                                "max_corr": row.get("local_sc", ""),
+                                "prod_corr": row.get("prod_corr", ""),
+                                "review": None,
+                                "url": "https://platform.worldquantbrain.com/alpha/" + aid,
+                            })
                     self._send_json({"items": items, "count": len(items)})
                     return
 
@@ -896,6 +1026,16 @@ def make_handler(ctx: HarnessAppContext) -> type[BaseHTTPRequestHandler]:
                                     "dimensions": card["dimensions"],
                                 }, status=400)
                                 return
+                        # P0-1: before the submit preflight runs, reconcile
+                        # alphas_record with the SIGNED audit files on disk. This
+                        # keeps allow_untracked=False honest (the row must exist) while
+                        # removing the double-ledger split that made every live submit
+                        # fail on a "stale or missing" prod_corr.
+                        if decision == "APPROVED":
+                            try:
+                                _sync_ledger_from_disk(storage, aid, cand)
+                            except Exception as exc:  # noqa: BLE001
+                                logger.warning("[review] ledger sync failed for %s: %s", aid, exc)
                         try:
                             if decision == "APPROVED" and not dry_run:
                                 adapter = ctx.adapter_for(dry_run=False)
@@ -918,13 +1058,28 @@ def make_handler(ctx: HarnessAppContext) -> type[BaseHTTPRequestHandler]:
                                               or detail.get("region") or "")
                                 reg_of = {aid: str(raw_region or "USA").upper()}
                                 region = reg_of[aid]
+                                # P2-3: the platform caps the description at 300
+                                # chars and expects the AQP three-part shape
+                                # (Idea / Rationale / Implementation).
+                                from wqb_harness.confirmation_desk import build_health_card as _bhc
+
+                                _card = _bhc(aid, cand)
+                                _dim = _card.get("dimensions") or {}
+                                _pc_ev = (_dim.get("pc_sc") or {}).get("evidence") or {}
+                                _pc_val = _pc_ev.get("prod_corr")
+                                _sc_val = _pc_ev.get("local_sc")
+                                _channel = str(_pc_ev.get("channel") or "RA").upper()
+                                _expr_brief = str(item.get("expression") or "")[:80]
                                 desc = (
-                                    "Hypothesis: human-approved WQB Harness candidate from five-dimension review. "
-                                    "Method: non-compensatory gates (base/end-gate/PC-SC/robust/skeptic) all PASS; "
-                                    f"region={region}; expression verified offline. "
-                                    "Expected result: low ProdCorr, stable recent Sharpe, no pv1 contamination. "
-                                    f"Reviewed via Web confirmation desk for {aid}."
-                                )
+                                    f"Idea: five-dimension harness candidate ({region}/{_channel}). "
+                                    f"Rationale: base/end-gate/PC-SC/robust/skeptic all PASS; "
+                                    f"PC={_pc_val}; SC={_sc_val}. "
+                                    f"Implementation: {_expr_brief}"
+                                )[:295]
+                                # A caller-supplied description wins when it fits.
+                                _custom = str(item.get("description") or "").strip()
+                                if _custom:
+                                    desc = _custom[:295]
                                 outcomes = submit_authorized_alphas(
                                     adapter, storage, [aid], authorized=True,
                                     description=desc, cfg=ctx.cfg,

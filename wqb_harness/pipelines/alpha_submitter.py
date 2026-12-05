@@ -307,7 +307,9 @@ def pure_ppa_cap_blocked(
                     pure[str(row.get("region") or "UNK").upper()] += 1
         except Exception:
             pass  # ledger is an overlay; never fabricate a pass on error
-    return any(n >= cap for n in pure.values())
+    # P2-3: strictly greater. Nine already submitted plus this batch's single
+    # pure-PPA alpha fills the tenth legal monthly slot; >= rejected it one short.
+    return any(n > cap for n in pure.values())
 
 
 def submit_authorized_alphas(

@@ -280,3 +280,28 @@ table.data-table td.mono {
 .modal-footer { padding: 12px 18px; border-top: 1px solid var(--border); display: flex; justify-content: flex-end; gap: 10px; }
 
 .hidden { display: none !important; }
+/* P0-1: Dry-Run vs live submission mode banner (review tab). */
+.mode-banner {
+  margin: 10px 0 6px;
+  padding: 10px 14px;
+  border-radius: 8px;
+  font-size: 0.84rem;
+  line-height: 1.5;
+  border: 1px solid transparent;
+}
+.mode-banner-dry {
+  background: rgba(210, 153, 34, 0.14);
+  border-color: rgba(210, 153, 34, 0.45);
+  color: #f2cc60;
+}
+.mode-banner-live {
+  background: rgba(248, 81, 73, 0.16);
+  border-color: rgba(248, 81, 73, 0.55);
+  color: #ff9b95;
+}
+.btn-danger {
+  background: #b3261e;
+  border: 1px solid #d3372d;
+  color: #fff;
+}
+.btn-danger:hover { background: #cf2f26; }

@@ -32,14 +32,17 @@ def test_new_index_columns_present():
 def test_audit_backfill_fills_empty_tail_columns(tmp_path):
     camp = _campaign(tmp_path)
     (camp / "audits").mkdir()
-    (camp / "audits" / "screen_A0.json").write_text(json.dumps({
+    # P2-1: only HMAC-signed audits may backfill the index.
+    from wqb_harness.core.task_exchange import write_signed_audit
+
+    write_signed_audit(camp / "audits" / "screen_A0.json", {
         "verdict": "PASS", "alpha_id": "A0",
         "evidence_rows": [{"alpha_id": "A0", "failed_checks": ["LOW_SHARPE"]}],
         "rejected": [],
-    }), encoding="utf-8")
-    (camp / "audits" / "selfcorr_A0.json").write_text(json.dumps({
-        "verdict": "PASS", "max_corr": 0.31,
-    }), encoding="utf-8")
+    })
+    write_signed_audit(camp / "audits" / "selfcorr_A0.json", {
+        "verdict": "PASS", "max_corr": 0.31, "alpha_id": "A0",
+    })
     fill = _audit_backfill(camp)
     assert fill["A0"]["gate_status"] == "PASS"
     assert fill["A0"]["local_sc"] == "0.31"
