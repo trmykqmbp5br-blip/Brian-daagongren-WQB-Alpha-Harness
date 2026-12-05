@@ -31,6 +31,37 @@ def _cfg():
     return cfg
 
 
+def _isolated_state_db(tmp_path, *, fields: tuple[str, ...] = ()) -> str:
+    """Return a private state DB with a minimal field catalogue for CI runs."""
+    import sqlite3
+
+    from wqb_harness.core.storage import StorageManager
+
+    state_db = tmp_path / "state.db"
+    if state_db.exists():
+        return str(state_db)
+    StorageManager(db_path=state_db)
+    if fields:
+        with sqlite3.connect(str(state_db)) as conn:
+            conn.executemany(
+                "INSERT INTO datafields_cache(region, delay, universe, dataset_id, "
+                "field_id, field_type, coverage, description, category) "
+                "VALUES (?, ?, ?, ?, ?, 'MATRIX', 1.0, ?, 'fundamental')",
+                [("EUR", 1, "TOP800", "fnd23", f, f) for f in fields],
+            )
+            conn.execute(
+                "INSERT INTO dataset_snapshots(region, delay, universe, instrument_type, "
+                "dataset_id, expected_count, actual_count, payload_sha256, is_complete) "
+                "VALUES ('EUR', 1, 'TOP800', 'EQUITY', 'fnd23', ?, ?, 'fixture', 1) "
+                "ON CONFLICT(region, delay, universe, instrument_type, dataset_id) "
+                "DO UPDATE SET expected_count=excluded.expected_count, "
+                "actual_count=excluded.actual_count, is_complete=1",
+                (len(fields), len(fields)),
+            )
+            conn.commit()
+    return str(state_db)
+
+
 def test_live_without_db_still_builds_storage(tmp_path, monkeypatch):
     """No --db must not mean 'no storage': inflight resume depends on it."""
     import wqb_harness.core.storage as storage_mod
@@ -55,28 +86,17 @@ def test_live_without_db_still_builds_storage(tmp_path, monkeypatch):
     # ledger -- otherwise it writes EUR test alphas into the real state DB and the
     # NEXT run fails at precheck on its own duplicates. Copy the real DB (its field
     # catalogue must still resolve), then clear the alpha history.
-    import sqlite3
-
-    from wqb_harness.core.backup import backup_sqlite
-    from wqb_harness.core.config import DEFAULT_DATA_DIR
-
-    state_db = tmp_path / "state.db"
-    src_db = DEFAULT_DATA_DIR / "wqb_state.db"
-    if src_db.is_file():
-        # Online backup API: a plain file copy of a WAL database can miss the rows
-        # that are still only in the -wal sidecar.
-        backup_sqlite(src_db, tmp_path, keep=1)
-        copied = next(tmp_path.glob("wqb_state_*.db"))
-        copied.replace(state_db)
-        with sqlite3.connect(str(state_db)) as conn:
-            conn.execute("DELETE FROM alphas_record")
-            conn.execute("DELETE FROM submit_ledger")
-            conn.commit()
+    state_db = _isolated_state_db(
+        tmp_path,
+        fields=("fnd23_aor", "fnd23_net_income", "fnd23_tot_assets",
+                "fnd23_tot_revenue", "fnd23_ebit", "fnd23_capex"),
+    )
 
     out = run_sim(tmp_path / "camp", draft, channel="RA", cfg=_cfg(),
                   adapter=_Adapter(), live=True,
                   db=state_db,
-                  fingerprint_db=tmp_path / "fp.sqlite")
+                  fingerprint_db=tmp_path / "fp.sqlite",
+                  slot_token_dir=tmp_path / "sim_slots")
     assert out.get("stage") != "precheck", out
     assert out["ok"] is True
     assert seen.get("called") is True, "live run built no StorageManager"

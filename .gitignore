@@ -26,11 +26,14 @@ wqb_harness/tests/fixtures/live/**/raw_unscrubbed/
 .env
 
 # Knowledge base is local-only; never upload to git.
-# EXCEPT kb/rules/, which holds the on-demand rule handbooks AGENTS.md points at -
-# those must travel with the code or the pointer dangles.
+# EXCEPT rule handbooks and baseline playbooks/decision trees that code and tests read.
 wqb_harness/kb/*
 !wqb_harness/kb/rules/
 !wqb_harness/kb/rules/**
+!wqb_harness/kb/playbooks/
+!wqb_harness/kb/playbooks/**
+!wqb_harness/kb/decision_trees/
+!wqb_harness/kb/decision_trees/**
 
 # transient sync temp dir
 .tmp.driveupload/
