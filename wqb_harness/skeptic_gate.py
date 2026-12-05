@@ -40,17 +40,41 @@ def pack_skeptic(
     channel: str | None = None,
     campaign_dir: str | Path | None = None,
     exhaustion_evidence: dict[str, Any] | None = None,
+    expression: str | None = None,
+    settings: dict[str, Any] | None = None,
+    field_descriptions: dict[str, dict[str, Any]] | None = None,
+    complexity: dict[str, Any] | None = None,
+    blind_summary: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Build a <=8KB task pack with a provenance SHA256. No producer辩护词."""
+    """Build a <=8KB task pack with a provenance SHA256. No producer辩护词.
+
+    L6: the pack used to carry ONLY numbers (checks / yearly stats / corr / margin).
+    A reviewer that never sees the formula, the settings or what the fields MEAN can
+    only produce generic macro prose - the exact opposite of a Zero-IS adversarial
+    read. The pack now ships the formula, the simulation settings, the field
+    dictionary and a complexity profile, and the headline IS numbers move into
+    ``blind_summary`` as BOOLEANS (passed / not) so the reviewer cannot anchor on
+    them.
+    """
     evidence = evaluate_evidence_completeness(
         checks=checks, yearly_stats=(pnl_verdict or {}).get("yearly_stats"),
         self_corr=self_corr, prod_corr=prod_corr, margin_bps=margin_bps,
     )
+    blind = dict(blind_summary or {})
     pack = {
         "alpha_id": alpha_id,
+        # L6: the reviewable CONTENT. A skeptic that cannot see the formula cannot
+        # challenge the formula.
+        "expression": str(expression or ""),
+        "settings": dict(settings or {}),
+        "field_descriptions": dict(field_descriptions or {}),
+        "complexity": dict(complexity or {}),
+        "blind_summary": blind,
         "checks": checks or [],
         "pnl_verdict": pnl_verdict or {},
         "robust_audit": robust_audit or {},
+        # The raw numbers stay for deterministic validation; blind_summary is what
+        # the reviewer is told to reason from.
         "self_corr": self_corr,
         "prod_corr": prod_corr,
         "margin_bps": margin_bps,
@@ -61,8 +85,13 @@ def pack_skeptic(
         "exhaustion_evidence": exhaustion_evidence or {},
         "mode": "exhaustion" if exhaustion_evidence else "readiness",
         "instruction": (
-            "Independent review. DO NOT read producer reasoning. "
-            "Provide >=2 adversarial risks; PENDING is never a pass. "
+            "Independent Zero-IS review. DO NOT read producer reasoning and do NOT "
+            "anchor on past IS performance: reason from blind_summary plus the "
+            "expression, settings and field_descriptions. "
+            "You MUST cite at least 2 falsifiable risks that name a CONCRETE "
+            "identifier from the formula (field, operator, neutralization axis, "
+            "unit mismatch or operator redundancy). Generic macro commentary is "
+            "rejected. PENDING is never a pass. "
             "Return PROCEED / TEST_FIRST / HOLD with JSON verdict."
         ),
     }
@@ -105,6 +134,112 @@ def _raw_sim_record(campaign_dir: str | Path, alpha_id: str) -> dict[str, Any]:
     return {}
 
 
+def _blind_summary(
+    *, evidence_complete: bool, checks: list[dict[str, Any]] | None,
+    self_corr: float | None, prod_corr: float | None,
+    power_pool_corr: float | None, channel: str | None,
+    margin_bps: float | None, robust_audit: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """L6: the Zero-IS view handed to the reviewer.
+
+    Every headline IS number is reduced to a BOOLEAN gate state. The reviewer is
+    told what PASSED, never HOW MUCH it passed by - otherwise the "adversarial"
+    read just re-derives the same numbers and rubber-stamps them.
+    """
+    ch = str(channel or "RA").upper()
+    names = {str((c or {}).get("name", "")).upper() for c in (checks or [])
+             if isinstance(c, dict)}
+    pending = [
+        str((c or {}).get("name", "?")) for c in (checks or [])
+        if isinstance(c, dict) and str(c.get("result", "")).upper() == "PENDING"
+    ]
+    from wqb_harness.core.corr_policy import (
+        evaluate_corr_gate,
+    )
+
+    from wqb_harness.core.config import load_settings as _ls
+
+    corr = evaluate_corr_gate(
+        channel=ch, prod_corr=prod_corr, power_pool_corr=power_pool_corr,
+        self_corr=self_corr, cfg=_ls(),
+    )
+    robust = robust_audit or {}
+    return {
+        "evidence_complete": bool(evidence_complete),
+        "base_gate_passed": bool(checks) and not pending,
+        "end_gate_passed": bool((robust or {}).get("verdict") == "PASS")
+        if robust else None,
+        "corr_passed": corr["status"] == "PASS",
+        "robust_passed": (robust.get("verdict") == "PASS") if robust else None,
+        "has_pending_checks": bool(pending),
+        "margin_measured": margin_bps is not None,
+        "channel": ch,
+        "check_names": sorted(names),
+        "note": (
+            "Numbers are intentionally withheld. Challenge the MECHANISM "
+            "(formula, field semantics, neutralization axis, operator redundancy), "
+            "not the past performance."
+        ),
+    }
+
+
+def _field_descriptions(expr: str, campaign_dir: str | Path | None) -> dict[str, dict[str, Any]]:
+    """Local datafields_cache definitions for every field the formula touches."""
+    from wqb_harness.core.ast_corrector import extract_identifiers
+
+    try:
+        _ops, fields = extract_identifiers(str(expr or ""))
+    except Exception:  # noqa: BLE001
+        return {}
+    if not fields:
+        return {}
+    out: dict[str, dict[str, Any]] = {}
+    try:
+        from wqb_harness.core.storage import StorageManager
+
+        st = StorageManager()
+        with st._connect() as conn:
+            for fname in sorted(fields):
+                row = conn.execute(
+                    "SELECT field_id, dataset_id, field_type, description "
+                    "FROM datafields_cache WHERE LOWER(field_id) = LOWER(?) LIMIT 1",
+                    (str(fname),),
+                ).fetchone()
+                if row is None:
+                    continue
+                out[str(fname)] = {
+                    "id": row["field_id"],
+                    "dataset_id": row["dataset_id"],
+                    "type": row["field_type"],
+                    "description": (row["description"] or "")[:120],
+                }
+    except Exception:  # noqa: BLE001 - cache is best-effort context, never fatal
+        return out
+    return out
+
+
+def _complexity_profile(expr: str) -> dict[str, Any]:
+    """Deterministic complexity facts the reviewer can argue about."""
+    from wqb_harness.core.ast_corrector import extract_identifiers
+    from wqb_harness.core.expression_gate import _count_weapon_layers
+    from wqb_harness.core.op_compressor import measure_expression_complexity
+
+    text = str(expr or "")
+    try:
+        ops, fields = extract_identifiers(text)
+        m = measure_expression_complexity(text)
+        return {
+            "distinct_ops": int(m.genius_distinct_ops),
+            "fields": len(fields),
+            "operator_names": sorted(ops),
+            "weapon_layers": int(_count_weapon_layers(text)),
+            "has_trade_when": "trade_when" in ops,
+            "implicit_pv1": any(str(o).lower() in {"convert", "inst_pnl"} for o in ops),
+        }
+    except Exception:  # noqa: BLE001
+        return {}
+
+
 def pack_from_disk(alpha_id: str, campaign_dir: str | Path) -> dict[str, Any]:
     """T2.3(V9): build a readiness pack ONLY from HMAC-signed audits + index.
 
@@ -145,20 +280,53 @@ def pack_from_disk(alpha_id: str, campaign_dir: str | Path) -> dict[str, Any]:
             raw = _raw_sim_record(camp, alpha_id)
         margin = raw.get("margin_bps")
 
+    if not raw:
+        raw = _raw_sim_record(camp, alpha_id)
+    expression = str(raw.get("expression") or "")
+    settings = dict(raw.get("settings") or {})
+    channel = str(prodcorr.get("channel") or screen.get("channel") or "RA").upper()
+    self_c = selfcorr.get("max_corr", selfcorr.get("self_corr"))
+    prod_c = prodcorr.get("prod_corr")
+    ppac = prodcorr.get("power_pool_corr")
+    _pchecks = [dict(c) for c in checks if isinstance(c, dict)] if checks else None
+
+    # L6: the reviewer-facing yearly table keeps the YEARS but drops the Sharpe
+    # magnitudes - completeness was already evaluated above and is stored, so the
+    # deterministic validator never needs the numbers back.
+    _redacted_yearly = [
+        {"year": (r or {}).get("year"), "pnl": None}
+        for r in (yearly or []) if isinstance(r, dict)
+    ]
     pnl_verdict = {
-        "yearly_stats": yearly or [],
+        "yearly_stats": _redacted_yearly,
         "verdict": end_gate.get("verdict"),
     }
+    evidence = evaluate_evidence_completeness(
+        checks=_pchecks, yearly_stats=yearly, self_corr=self_c,
+        prod_corr=prod_c, margin_bps=margin,
+    )
     return pack_skeptic(
         alpha_id,
-        checks=[dict(c) for c in checks if isinstance(c, dict)] if checks else None,
+        checks=_pchecks,
         pnl_verdict=pnl_verdict,
         robust_audit=robust or None,
-        self_corr=selfcorr.get("max_corr", selfcorr.get("self_corr")),
-        prod_corr=prodcorr.get("prod_corr"),
+        self_corr=self_c,
+        prod_corr=prod_c,
         margin_bps=margin,
-        power_pool_corr=prodcorr.get("power_pool_corr"),
-        channel=prodcorr.get("channel") or screen.get("channel"),
+        power_pool_corr=ppac,
+        channel=channel,
+        # L6: the reviewer gets the formula, the settings, what the fields MEAN and
+        # what the gates concluded - and none of the raw IS magnitudes.
+        expression=expression,
+        settings=settings,
+        field_descriptions=_field_descriptions(expression, camp),
+        complexity=_complexity_profile(expression),
+        blind_summary=_blind_summary(
+            evidence_complete=bool(evidence.get("complete")),
+            checks=_pchecks, self_corr=self_c, prod_corr=prod_c,
+            power_pool_corr=ppac, channel=channel, margin_bps=margin,
+            robust_audit=robust or None,
+        ),
         campaign_dir=camp,
     )
 
@@ -300,6 +468,27 @@ def validate_verdict(
     risks = verdict.get("risks") or []
     if not isinstance(risks, list) or len(risks) < 2:
         reasons.append("fewer than 2 adversarial risks")
+    # L6: a risk that names nothing in the formula is macro filler, not a review.
+    expression = str(pack.get("expression") or "")
+    if mode == "readiness" and expression and isinstance(risks, list) and risks:
+        from wqb_harness.core.ast_corrector import extract_identifiers as _extract
+
+        try:
+            _ops, _fields = _extract(expression)
+        except Exception:  # noqa: BLE001
+            _ops, _fields = set(), set()
+        identifiers = {str(x).lower() for x in (_ops | _fields)}
+        identifiers |= {"neutralization", "decay", "truncation", "turnover",
+                        "margin", "universe", "delay", "region"}
+        named = [
+            r for r in risks
+            if isinstance(r, str) and any(i in r.lower() for i in identifiers)
+        ]
+        if len(named) < min(2, len(risks)):
+            reasons.append(
+                "adversarial risks name no concrete identifier from the formula "
+                "(cite a field / operator / neutralization axis / unit mismatch)"
+            )
 
     decided = str(verdict.get("verdict", "")).upper()
     if decided not in PASS_VERDICTS:

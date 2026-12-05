@@ -100,7 +100,14 @@ def _memory_block(campaign_dir: str | Path | None) -> dict[str, Any]:
                 rows = [dict(zip(header, line.split("\t"))) for line in lines[1:]]
         except OSError:
             rows = []
-    return compute_memory_landscape(rows)
+    # L7: the exploration targets are CHANNEL-specific - a PPA campaign must never
+    # be told to fill "4-5f/*" buckets that its own hard limit (fields <= 3) forbids.
+    from wqb_harness.core.config import load_settings as _ls
+
+    _cfg = _ls()
+    _ch = str((_cfg.get("simulation") or {}).get("channel") or "RA").upper()
+    _ds = str((_cfg.get("simulation") or {}).get("dataset_id") or "")
+    return compute_memory_landscape(rows, channel=_ch, dataset_id=_ds)
 
 
 def _slot_block(region: str) -> dict[str, Any]:
@@ -174,6 +181,14 @@ def render_brief(brief: dict[str, Any], *, region: str = "USA") -> list[str]:
     cooldown = memory.get("cooldown_buckets") or []
     if cooldown:
         lines.append("cooldown_buckets=" + ", ".join(str(c) for c in cooldown))
+    # L3: strongly negative alphas are leads to FLIP, never recommendations.
+    flips = memory.get("flip_candidates") or []
+    if flips:
+        lines.append(
+            "flip_candidates=" + " ".join(
+                f"{f['alpha_id']}(sh={f['sharpe']})" for f in flips[:3]
+            )
+        )
     lines.append("next=" + brief["next"])
     return lines
 

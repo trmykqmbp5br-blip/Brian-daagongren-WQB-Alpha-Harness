@@ -65,50 +65,69 @@ def _write_budget(camp: Path, budget: dict[str, int]) -> None:
 
 def _enforce_track_budget(
     camp: Path, incoming_legs: int, *, max_legs: int | None,
-    cfg: dict[str, Any], dry_run: bool = False,
+    cfg: dict[str, Any], dry_run: bool = False, pool: str = "discovery",
 ) -> dict[str, Any]:
-    """FIX(V5): single budget gate — default cap, no escalation, polish cap.
+    """Track budget gate with TWO independent pools (L7).
 
-    Returns either {"ok": True, "budget": ..., "max_legs": ..., "used_legs": ...}
-    or {"ok": False, "stage": "budget", "code": ...}.
+    ``pool="discovery"`` (default) is spent by explore / diagnose / repair.
+    ``pool="audit"`` is the Audit Reserve and is only reachable from the promotion
+    path (``--upgrade-full``) and ``--mode robust``. Sharing one pool meant a
+    productive exploration phase could starve the very FULL run that would have
+    certified a good candidate (exit 42 on the last leg).
+
+    Returns {"ok": True, "budget", "max_legs", "used_legs", "pool"} or
+    {"ok": False, "stage": "budget", "code": ...}.
     """
     sim_cfg = cfg.get("simulation") or {}
-    default_cap = int(sim_cfg.get("default_track_max_legs", 40))
+    default_cap = int(sim_cfg.get("default_track_max_legs", 100))
+    reserve_cap = int(sim_cfg.get("audit_reserve_legs", 30))
     default_polish = int(sim_cfg.get("default_max_polish_legs_per_seed", 8))
+    use_audit = str(pool).strip().lower() == "audit"
+    cap_key = "audit_max_legs" if use_audit else "max_legs"
+    used_key = "audit_used_legs" if use_audit else "used_legs"
+    default_for_pool = reserve_cap if use_audit else default_cap
+
     budget = _read_budget(camp)
-    existing = int(budget.get("max_legs", 0) or 0)
-    requested = int(max_legs) if max_legs is not None else default_cap
+    existing = int(budget.get(cap_key, 0) or 0)
+    requested = int(max_legs) if max_legs is not None else default_for_pool
     if requested <= 0:
-        requested = default_cap
+        requested = default_for_pool
 
     if existing > 0:
         # Only an EXPLICIT larger --max-legs is an escalation attempt; when the
-        # caller omits max_legs we simply honour the already-initialized budget.
+        # caller omits max_legs we simply honour the already-initialized cap.
         if max_legs is not None and requested > existing:
             return {
                 "ok": False, "stage": "budget", "code": "BUDGET_ESCALATION_FORBIDDEN",
-                "used_legs": int(budget.get("used_legs", 0) or 0),
+                "used_legs": int(budget.get(used_key, 0) or 0),
                 "max_legs": existing, "requested_max_legs": requested,
+                "pool": "audit" if use_audit else "discovery",
             }
         effective = min(requested, existing)
     else:
-        effective = min(requested, default_cap)
-    budget["max_legs"] = effective
+        effective = min(requested, default_for_pool)
+    budget[cap_key] = effective
+    # ``max_legs`` stays the canonical discovery key for older readers.
+    if not use_audit:
+        budget["max_legs"] = effective
     budget.setdefault("max_polish_legs_per_seed", default_polish)
     budget.setdefault("used_legs", 0)
-    # P1-3: a DryRun rehearsal must never mutate the track state. The cap is
-    # computed identically, but CURRENT.json (and its SHA256) stays untouched.
+    budget.setdefault("audit_used_legs", 0)
+    budget.setdefault("audit_max_legs", reserve_cap)
+    # P1-3: a DryRun rehearsal must never mutate the track state.
     if not dry_run:
         _write_budget(camp, budget)
-    used = int(budget.get("used_legs", 0) or 0)
+    used = int(budget.get(used_key, 0) or 0)
     if used + int(incoming_legs) > effective:
         return {
             "ok": False, "stage": "budget", "code": TRACK_BUDGET_EXHAUSTED,
             "next_action": "CLOSE_TRACK_AND_REPORT",
             "used_legs": used, "max_legs": effective, "batch_legs": int(incoming_legs),
+            "pool": "audit" if use_audit else "discovery",
         }
     return {
         "ok": True, "budget": budget, "max_legs": effective, "used_legs": used,
+        "pool": "audit" if use_audit else "discovery",
     }
 
 
@@ -240,8 +259,16 @@ def run_sim(
     # P1 §3.2 / V5: single fail-closed budget gate, BEFORE precheck/network.
     # In repair mode the incoming leg count must also respect the per-parent
     # polish cap; the helper enforces the track-level ceiling and no-escalation.
+    # L7: FULL promotion and the deterministic robustness audit draw on the Audit
+    # Reserve; everything else (explore / diagnose / repair / probe) draws on the
+    # discovery pool. Both are independent accounts in CURRENT.json["extra"]["budget"].
+    # upgrade_full is written into the draft by the CLI promotion path, so the
+    # budget gate can tell a promotion run from an ordinary polish.
+    _is_upgrade = bool(draft.get("upgrade_full"))
+    _pool = "audit" if (str(mode) == "robust" or _is_upgrade) else "discovery"
     _bg = _enforce_track_budget(
         camp, len(expressions), max_legs=max_legs, cfg=cfg, dry_run=not live,
+        pool=_pool,
     )
     if not _bg["ok"]:
         return _bg
@@ -276,6 +303,9 @@ def run_sim(
         draft, channel=channel, cfg=cfg, allow_ppa_dual=allow_ppa_dual,
         fingerprint_db=fingerprint_db, history_storage=history_storage, mode=mode,
         strict_catalogue=bool(live), campaign_dir=camp,
+        # L2: the SAME setting decides which mode the platform report will carry,
+        # so dedup must judge the record against it.
+        sim_mode=settings.simulation_mode,
     )
     if not report.ok:
         return {
@@ -333,8 +363,10 @@ def run_sim(
     # P1 §3.2: re-check with the EXACT accepted count after precheck/prune.
     # Read-only: one batch writes CURRENT.json exactly once (in _bg above).
     budget = _read_budget(camp)
-    _max_legs = int(budget.get("max_legs", _bg["max_legs"]) or _bg["max_legs"])
-    _used_legs = int(budget.get("used_legs", _bg["used_legs"]) or 0)
+    _cap_key = "audit_max_legs" if _pool == "audit" else "max_legs"
+    _used_key = "audit_used_legs" if _pool == "audit" else "used_legs"
+    _max_legs = int(budget.get(_cap_key, _bg["max_legs"]) or _bg["max_legs"])
+    _used_legs = int(budget.get(_used_key, _bg["used_legs"]) or 0)
     if live and _max_legs > 0 and _used_legs + len(accepted) > _max_legs:
         return {
             "ok": False, "stage": "budget", "code": TRACK_BUDGET_EXHAUSTED,
@@ -424,9 +456,12 @@ def run_sim(
             for item in report.items:
                 if (item.repaired_expression or item.expression) == res.expression:
                     try:
+                        # L2: store WHICH mode produced this fingerprint, so a
+                        # later FULL upgrade of the same MD5 is legal exactly once.
                         record_fingerprint(
                             item.md5, item.repaired_expression or item.expression,
                             fingerprint_db=fingerprint_db, settings=settings,
+                            sim_mode=settings.simulation_mode,
                         )
                     except Exception:  # noqa: BLE001 - fingerprint store is advisory
                         pass
@@ -438,8 +473,10 @@ def run_sim(
             )
         budget_now = _read_budget(camp)
         if budget_now:
-            budget_now["used_legs"] = (
-                int(budget_now.get("used_legs", 0) or 0) + len(chunk_results)
+            # L7: charge the pool this run is ACTUALLY drawing on.
+            _used_key = "audit_used_legs" if _pool == "audit" else "used_legs"
+            budget_now[_used_key] = (
+                int(budget_now.get(_used_key, 0) or 0) + len(chunk_results)
             )
             # P1-4: accumulate the repair burden per SEED so the cap is truly
             # cross-batch, not per call.
@@ -500,6 +537,7 @@ def run_sim(
 
     return {
         "ok": True,
+        "pool": _pool,
         "batch": batch_no,
         "simulated": len(all_results),
         "results_file": str(raw_path.relative_to(camp)),

@@ -173,10 +173,39 @@ def prune(
     }
 
 
-def _end_segment_health(sim: SimResult, cfg: dict[str, Any]) -> dict[str, Any]:
-    """Gap 4 stage 1: recent Sharpe floor + stale tail; old years only YEAR_WARN."""
+def _end_segment_floor(funnel: dict[str, Any], channel: str, delay: int) -> float:
+    """Per-channel end-segment Sharpe floor (L5).
+
+    A single 1.4 floor for every lane was statistically absurd: it demands that a
+    genuine Sharpe-2.0 alpha clear 1.4 in EVERY recent year, which rejects >61% of
+    real candidates on ordinary annual noise. The floor is now channel-specific,
+    with the D0 lane (which has no IS-LADDER relief) kept strictest.
+    """
+    by_ch = funnel.get("end_segment_min_sharpe_by_channel") or {}
+    key = "D0" if int(delay or 0) == 0 else str(channel or "RA").upper()
+    if key in by_ch:
+        try:
+            return float(by_ch[key])
+        except (TypeError, ValueError):
+            pass
+    return float(funnel.get("end_segment_min_sharpe", 1.4))
+
+
+def _end_segment_health(
+    sim: SimResult, cfg: dict[str, Any], *, channel: str = "RA",
+) -> dict[str, Any]:
+    """Gap 4 stage 1: mean-of-recent-3Y floor + single-year floor + stale tail.
+
+    L5: "every recent year >= floor" (the old rule) is not a statistical test, it
+    is a coin flip against annual sampling noise. Replaced by two conditions:
+      1. mean(recent 3Y Sharpe) >= the channel floor  - the signal must be real;
+      2. min(recent 3Y Sharpe)  >= end_segment_single_year_floor (0.0 by default)
+         - only an actual losing year is disqualifying.
+    """
     funnel = cfg.get("prodcorr_funnel") or {}
-    floor = float(funnel.get("end_segment_min_sharpe", 1.4))
+    delay = int(getattr(sim.settings, "delay", 1) or 0)
+    floor = _end_segment_floor(funnel, channel, delay)
+    year_floor = float(funnel.get("end_segment_single_year_floor", 0.0))
     stale_days = int(funnel.get("end_segment_stale_days", 60))
     years: list[tuple[int, float]] = []
     for row in sim.yearly_stats or []:
@@ -187,7 +216,14 @@ def _end_segment_health(sim: SimResult, cfg: dict[str, Any]) -> dict[str, Any]:
             years.append((int(yr), float(row["sharpe"])))
     years.sort()
     recent = years[-3:]
-    critical = [sh for _, sh in recent if sh < floor]
+    recent_vals = [sh for _, sh in recent]
+    recent_mean = (sum(recent_vals) / len(recent_vals)) if recent_vals else None
+    recent_min = min(recent_vals) if recent_vals else None
+    critical: list[float] = []
+    if recent_mean is not None and recent_mean < floor:
+        critical.append(recent_mean)
+    if recent_min is not None and recent_min < year_floor:
+        critical.append(recent_min)
     # FIX(ced11a4-audit): never derive staleness from a hardcoded year (2026 -
     # last_year kills every normal alpha whose IS table ends in 2023/2024).
     # Instead detect a flat tail: >=stale_days consecutive zero daily deltas.
@@ -209,8 +245,15 @@ def _end_segment_health(sim: SimResult, cfg: dict[str, Any]) -> dict[str, Any]:
         stale = flat_tail_days >= stale_days
     old_drawdown = [sh for yr, sh in years[:-3] if sh < floor]
     reasons: list[str] = []
-    if critical:
-        reasons.append(f"recent Sharpe {min(critical):.2f} < {floor}")
+    if recent_mean is not None and recent_mean < floor:
+        reasons.append(
+            f"recent 3Y mean Sharpe {recent_mean:.2f} < {floor:.2f} ({channel})"
+        )
+    if recent_min is not None and recent_min < year_floor:
+        reasons.append(
+            f"recent 3Y worst year {recent_min:.2f} < {year_floor:.2f} "
+            "(a losing recent year)"
+        )
     if stale:
         reasons.append(f"tail stale: {flat_tail_days} flat days >= {stale_days}")
     return {
@@ -218,11 +261,15 @@ def _end_segment_health(sim: SimResult, cfg: dict[str, Any]) -> dict[str, Any]:
         "reasons": reasons,
         "year_warn": bool(old_drawdown),
         "recent_sharpe_floor": floor,
+        "recent_3y_mean": recent_mean,
+        "recent_3y_min": recent_min,
+        "single_year_floor": year_floor,
+        "channel": str(channel).upper(),
     }
 
 
 def end_gate(
-    sim: SimResult, *, cfg: dict[str, Any] | None = None
+    sim: SimResult, *, cfg: dict[str, Any] | None = None, channel: str = "RA",
 ) -> dict[str, Any]:
     """PC 前末端健康闸: recent-2Y Sharpe risk tiers (省 PC 额度)."""
     cfg = cfg or load_settings()
@@ -236,7 +283,7 @@ def end_gate(
     missing = 0
     if sim.yearly_stats is None:
         missing += 1
-    health = _end_segment_health(sim, cfg)
+    health = _end_segment_health(sim, cfg, channel=channel)
     # Fail closed: CLOSE dominates; missing yearly stats -> UNKNOWN, never PASS.
     verdict = "CLOSE" if (diag.get("recent_2y_decay") or health["reject"]) \
         else ("UNKNOWN" if missing else "PASS")

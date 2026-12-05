@@ -188,11 +188,16 @@ def preflight_check_alpha(
         )
         if not gr.ok:
             errors.extend(gr.errors)
-            if not allow_ppa_route and any("Lesson 61" in e for e in gr.errors):
+            # L1: lesson 61 is adjudicated HERE, at the submit exit - the only place
+            # that knows the remaining PPA / ATOM quota. During search the same shape
+            # was merely tagged, precisely so the expression kept its attribution.
+            if not allow_ppa_route and any(
+                "Lesson 61" in e or "force-routed to PPA" in e for e in gr.errors
+            ):
                 errors.append(
                     "this alpha is force-routed to Power Pool by the platform; submit it "
-                    "with --allow-ppa-route (PPA lane) or widen it to >=4 non-group "
-                    "fields / >8 unique operators first"
+                    "with --allow-ppa-route (PPA lane), or widen it with a genuinely "
+                    "orthogonal second leg / >8 unique operators first"
                 )
 
     # BUG-01 + margin evidence: Genius Net-Impact is a HARD pre-submit gate (fail closed).

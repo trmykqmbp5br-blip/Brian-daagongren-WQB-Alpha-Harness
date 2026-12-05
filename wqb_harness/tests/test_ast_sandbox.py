@@ -46,25 +46,34 @@ def test_bare_vector_wrapped(tmp_path):
     assert variants[0].startswith("rank(vec_")
 
 
-def test_lesson61_non_ppa_low_ops_rejected(tmp_path):
-    """④ A low-op / low-field expression on a non-PPA slot is force-route blocked."""
+def test_lesson61_non_ppa_low_ops_is_tagged_not_blocked(tmp_path):
+    """L1: during SEARCH a low-op / low-field expression is only route-TAGGED."""
     expr = "group_rank(ts_delta(close, 20), ts_std_dev(volume, 60))"
     t = time.time()
-    errors = _check_channel(expr, "RA", delay=1)
+    errors, warnings, hint = _check_channel(expr, "RA", delay=1, mode="explore")
     assert time.time() - t < 1.0
-    assert any("Lesson 61" in e or "PPA" in e for e in errors)
+    # Nothing blocks the search; the routing fact is recorded for the submit stage.
+    assert errors == []
+    assert any("Lesson 61" in w or "PPA" in w for w in warnings)
+    assert hint == "PPA_NATIVE_SHAPE"
+    # A verify-time mode still adjudicates the route as a hard stop.
+    late_errors, _wl, _hl = _check_channel(expr, "RA", delay=1, mode="verify")
+    assert any("Lesson 61" in e or "PPA" in e for e in late_errors)
 
 
 def test_ppa_dual_exemption_allows_single_field_atom(tmp_path):
     """--allow-ppa-dual and delay=0 exempt Pure ATOM from route padding."""
     expr = "rank(ts_delta(close, 20))"  # 2 unique ops, 1 field -> PPA-forced on D1
-    assert _check_channel(expr, "ATOM", delay=1)
-    assert _check_channel(expr, "ATOM", delay=1, allow_ppa_dual=True) == []
-    assert _check_channel(expr, "RA", delay=0) == []  # D0 never routed
+    assert _check_channel(expr, "ATOM", delay=1, mode="verify")[0]
+    dual_errors, _w, _h = _check_channel(
+        expr, "ATOM", delay=1, allow_ppa_dual=True, mode="verify",
+    )
+    assert dual_errors == []
+    assert _check_channel(expr, "RA", delay=0, mode="verify")[0] == []  # D0 never routed
     # PPA admission stays strict regardless of the dual flag.
-    assert _check_channel(expr, "PPA", delay=1, allow_ppa_dual=True) == []
+    assert _check_channel(expr, "PPA", delay=1, allow_ppa_dual=True)[0] == []
     wide = "rank(add(add(add(close, open), high), low))"  # 4 non-group fields
-    assert _check_channel(wide, "PPA", delay=1, allow_ppa_dual=True)
+    assert _check_channel(wide, "PPA", delay=1, allow_ppa_dual=True)[0]
 
 
 def test_duplicate_md5_and_pure_finetune(tmp_path):
@@ -78,8 +87,12 @@ def test_duplicate_md5_and_pure_finetune(tmp_path):
         fingerprint_db=_fp(tmp_path, "warmup"),
     )
     t = time.time()
+    # L4: the anti-finetune rule is SEARCH hygiene, deliberately waived in
+    # explore / diagnose / robust. This contract is therefore asserted on the
+    # verify mode, which still owns that rule.
     report = precheck_batch(
-        {"expressions": exprs}, channel="PPA", cfg={}, fingerprint_db=fp
+        {"expressions": exprs}, channel="PPA", cfg={}, mode="verify",
+        fingerprint_db=fp,
     )
     assert time.time() - t < 1.0
     assert report.items[1].ok is False

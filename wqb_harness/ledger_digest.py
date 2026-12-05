@@ -42,15 +42,28 @@ def _cell(record: dict[str, Any], col: str) -> str:
 
 
 def _rank_score(record: dict[str, Any]) -> str:
-    """Auxiliary sort column only - never an admission gate (portfolio_score downgrade)."""
+    """Signed Shinka weight: sign(sharpe) * abs(sharpe * fitness).
+
+    L3: a plain product let two negatives multiply into a POSITIVE score, so the
+    live ledgers ranked genuinely toxic alphas at the top (EUR RR9J1r6n at
+    Sharpe -1.18 / Fitness -0.34 scored +0.40 and led the board; GLB e7Nlj7od at
+    -3.02 / -1.32 scored +3.99). The sign of the Sharpe is what decides whether a
+    candidate belongs on the recommendation board, so it is applied separately: a
+    non-positive Sharpe can never produce a positive rank_score.
+    """
     sharpe = record.get("sharpe")
     fitness = record.get("fitness")
     if sharpe is None or fitness is None:
         return ""
     try:
-        return f"{float(sharpe) * float(fitness):.4f}"
+        sh = float(sharpe)
+        fit = float(fitness)
     except (TypeError, ValueError):
         return ""
+    if sh != sh or fit != fit:  # NaN
+        return ""
+    sign = 1.0 if sh > 0 else (-1.0 if sh < 0 else 0.0)
+    return f"{sign * abs(sh * fit):.4f}"
 
 
 def _read_json(path: Path) -> dict[str, Any] | None:

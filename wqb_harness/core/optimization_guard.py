@@ -138,8 +138,8 @@ def evaluate_explore_batch_diversity(
     """T2.2(V10): deterministic AST diversity + local novelty rejection gate.
 
     Only meaningful for explore mode. The template ratio is judged by comparing
-    AST skeletons to known_template_skeletons (never the AI-authored source
-    field), and Shinka-style local novelty rejects cooldown buckets and
+    OPERATOR-TOPOLOGY skeletons to known_template_skeletons (never the AI-authored
+    source field), and Shinka-style local novelty rejects cooldown buckets and
     over-reused skeletons outright.
     """
     from wqb_harness.core.expr_shape import expression_shape
@@ -158,8 +158,12 @@ def evaluate_explore_batch_diversity(
 
     for expr in expressions:
         text = str(expr or "")
+        # L3: template share and hot-skeleton reuse are judged on the OPERATOR
+        # TOPOLOGY skeleton (fields normalised away). Using the field-preserving
+        # skeleton let a single template masquerade as dozens of novel ones just by
+        # swapping field names.
         try:
-            sk = expression_structural_skeleton(text)
+            sk = expression_topology_skeleton(text)
         except Exception:
             sk = ""
         skeletons.append(sk)
@@ -243,6 +247,62 @@ def expression_structural_skeleton(expr: str) -> str:
     masked = _NumericMasker().visit(copy.deepcopy(tree))
     ast.fix_missing_locations(masked)
     return ast.dump(masked, include_attributes=False)
+
+
+def expression_topology_skeleton(expr: str) -> str:
+    """Operator-topology skeleton: numbers AND field names normalised away.
+
+    L3: ``expression_structural_skeleton`` masks numeric constants but KEEPS field
+    names, so swapping one field produced a "brand new" skeleton. The GLB campaign
+    reused ``ts_av_diff(ts_min_max_diff(...))`` 46 times out of 74 rows (62%) and
+    never tripped the template / hot-skeleton gate, because every copy carried a
+    different field name.
+
+    This topology view is what the template-share and hot-skeleton caps must use:
+    data fields become ``$F1, $F2, ...`` (first-appearance order), group fields
+    collapse to ``$G``, constants to ``__NUM__``.
+    """
+    from wqb_harness.core.ast_corrector import GROUP_IDENTIFIERS
+
+    group_fields = {str(g).lower() for g in GROUP_IDENTIFIERS}
+    repaired, _ = repair_expression(expr)
+    tree, _ = _parse_fastexpr(repaired)
+    masked = _NumericMasker().visit(copy.deepcopy(tree))
+
+    op_names: set[str] = set()
+    for node in ast.walk(masked):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            op_names.add(node.func.id)
+    assigned: set[str] = set()
+    for node in ast.walk(masked):
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    assigned.add(target.id)
+    kw_names: set[str] = set()
+    for node in ast.walk(masked):
+        if isinstance(node, ast.Call):
+            for kw in node.keywords:
+                if kw.arg:
+                    kw_names.add(kw.arg)
+
+    field_slots: dict[str, str] = {}
+
+    class _FieldNormalizer(ast.NodeTransformer):
+        def visit_Name(self, node: ast.Name):  # noqa: N802 - ast protocol
+            name = node.id
+            if name == "__NUM__" or name in op_names or name in assigned or name in kw_names:
+                return node
+            low = name.lower()
+            if low in group_fields:
+                return ast.Name(id="$G", ctx=node.ctx)
+            if low not in field_slots:
+                field_slots[low] = f"$F{len(field_slots) + 1}"
+            return ast.Name(id=field_slots[low], ctx=node.ctx)
+
+    normalized = _FieldNormalizer().visit(masked)
+    ast.fix_missing_locations(normalized)
+    return ast.dump(normalized, include_attributes=False)
 
 
 def is_pure_parameter_finetune(parent_expr: str, child_expr: str) -> bool:

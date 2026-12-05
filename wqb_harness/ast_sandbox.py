@@ -45,6 +45,9 @@ class PrecheckItem:
     errors: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     md5: str = ""
+    # L1: "PPA_NATIVE_SHAPE" = the platform will force-route this to Power Pool.
+    # Recorded, never blocking during search; the submit stage decides the lane.
+    route_hint: str = ""
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -55,6 +58,7 @@ class PrecheckItem:
             "errors": self.errors,
             "warnings": self.warnings,
             "md5": self.md5,
+            "route_hint": self.route_hint,
         }
 
 
@@ -100,36 +104,60 @@ def _channel_enforcement(channel: str, *, allow_ppa_dual: bool = False,
     return "warn"
 
 
-def _check_channel(expr: str, channel: str, *, delay: int,
-                   allow_ppa_dual: bool = False, cfg: dict | None = None) -> list[str]:
-    """Lesson 61 by-channel split with dual-exemption for Pure ATOM / D0.
+# L1: modes that are still SEARCHING. In these a PPA-native shape is a routing
+# fact, not a defect - padding the expression with junk fields to dodge the route
+# trap is exactly what destroyed attribution in the live campaigns.
+SEARCH_MODES = frozenset({"explore", "diagnose", "probe", "repair", "robust"})
 
-    * PPA slot: require genius_distinct_ops <= 8 and fields <= 3 (platform native).
-    * non-PPA slot: require ppa_forced_route == False (ops > 8 OR fields > 3),
-      EXCEPT when ``allow_ppa_dual`` is set or ``delay==0``: a single-dataset
-      Pure ATOM then keeps its legitimate low-op shape instead of being padded
-      with 9+ operators to dodge the route trap.
+
+def _check_channel(
+    expr: str, channel: str, *, delay: int,
+    allow_ppa_dual: bool = False, cfg: dict | None = None,
+    mode: str = "explore",
+) -> tuple[list[str], list[str], str]:
+    """Lesson 61 by-channel split -> ``(errors, warnings, route_hint)``.
+
+    * PPA slot: require genius_distinct_ops <= 8 and fields <= 3 (PLATFORM HARD
+      LIMIT - the PPA lane physically cannot take a wider expression).
+    * non-PPA slot in a SEARCH mode: a PPA-native shape is reported as
+      ``route_hint="PPA_NATIVE_SHAPE"`` plus a warning. It is NOT an error: the
+      routing decision belongs to the submit stage, which knows the remaining
+      PPA / ATOM quota. Blocking here forced the agent to bolt on junk fields and
+      destroy the economic attribution it was testing.
+    * non-PPA slot in a FINAL/verify mode: the route is adjudicated now, so a
+      forced route stays a hard error.
     """
     if channel not in VALID_CHANNELS:
-        return [f"Invalid channel {channel!r}; expected one of {VALID_CHANNELS}"]
+        return ([f"Invalid channel {channel!r}; expected one of {VALID_CHANNELS}"], [], "")
     m = measure_expression_complexity(expr, delay=delay)
     max_ops, max_fields = _ppa_limits(cfg or load_settings())
     if channel == "PPA":
         if m.genius_distinct_ops > max_ops or m.field_count > max_fields:
-            return [
+            return ([
                 f"PPA slot requires genius_distinct_ops<={max_ops} and fields<={max_fields}; "
                 f"got {m.genius_distinct_ops} ops / {m.field_count} fields"
-            ]
-        return []
+            ], [], "")
+        return ([], [], "PPA_LANE")
     if allow_ppa_dual or int(delay) == 0:
-        return []
-    if m.ppa_forced_route:
-        return [
-            f"non-{channel} slot would be force-routed to PPA (Lesson 61): "
-            f"genius_distinct_ops={m.genius_distinct_ops}<=8 and fields={m.field_count}<=3; "
-            "use --allow-ppa-dual for [Power Pool + ATOM] single-field Pure ATOM"
-        ]
-    return []
+        return ([], [], "PPA_NATIVE_SHAPE_ALLOWED")
+    if not m.ppa_forced_route:
+        return ([], [], "")
+    hint = "PPA_NATIVE_SHAPE"
+    note = (
+        f"Lesson 61 route tag: this expression has genius_distinct_ops="
+        f"{m.genius_distinct_ops}<=8 and fields={m.field_count}<=3, so the platform "
+        "will force-route it to Power Pool. NOT blocked during search - decide the "
+        "lane at submit time (PPA slot, [Power Pool + ATOM] dual, or widen with a "
+        "genuinely orthogonal leg), never by padding junk fields."
+    )
+    if str(mode) in SEARCH_MODES:
+        return ([], [note], hint)
+    return ([
+        f"non-{channel} slot would be force-routed to PPA (Lesson 61): "
+        f"genius_distinct_ops={m.genius_distinct_ops}<=8 and fields={m.field_count}<=3; "
+        "use --allow-ppa-dual for [Power Pool + ATOM] single-field Pure ATOM, or "
+        "submit this on the PPA lane"
+    ], [], hint)
 
 
 def _fingerprint_settings(cfg: dict[str, Any], draft: dict[str, Any] | None = None) -> SimSettings:
@@ -160,12 +188,26 @@ def _init_fingerprint_store(db_path: Path) -> sqlite3.Connection:
         "CREATE TABLE IF NOT EXISTS fingerprints ("
         "md5 TEXT PRIMARY KEY, expression TEXT NOT NULL, created_at TEXT DEFAULT CURRENT_TIMESTAMP)"
     )
+    # L2: remember WHICH simulation mode produced the fingerprint. Without it a
+    # QUICK pre-screen permanently poisoned the MD5, so the FULL re-run needed to
+    # promote the very same expression was rejected as a duplicate - a deadlock
+    # with no legal exit.
+    _cols = {row[1] for row in conn.execute("PRAGMA table_info(fingerprints)")}
+    if "sim_mode" not in _cols:
+        conn.execute(
+            "ALTER TABLE fingerprints ADD COLUMN sim_mode TEXT DEFAULT 'FULL'"
+        )
     # Gap 3: second layer - de-parameterized skeleton hash (<W> masking).
     conn.execute(
         "CREATE TABLE IF NOT EXISTS skeletons (skeleton_hash TEXT PRIMARY KEY, "
         "expression TEXT NOT NULL, exact_md5 TEXT NOT NULL, "
         "created_at TEXT DEFAULT CURRENT_TIMESTAMP)"
     )
+    # L2: the skeleton layer needs the same mode awareness as the MD5 layer, or a
+    # QUICK skeleton still blocks its own FULL promotion one level up.
+    _scols = {row[1] for row in conn.execute("PRAGMA table_info(skeletons)")}
+    if "sim_mode" not in _scols:
+        conn.execute("ALTER TABLE skeletons ADD COLUMN sim_mode TEXT DEFAULT 'FULL'")
     conn.commit()
     return conn
 
@@ -193,7 +235,7 @@ def skeleton_hash(expression: str, settings: Any | None = None) -> str:
 
 def record_fingerprint(
     md5: str, expression: str, *, fingerprint_db: str | Path | None = None,
-    settings: Any | None = None,
+    settings: Any | None = None, sim_mode: str = "FULL",
 ) -> None:
     """Persist BOTH fingerprint layers after a REAL simulation is submitted.
 
@@ -203,15 +245,24 @@ def record_fingerprint(
     db_path = Path(fingerprint_db or DEFAULT_FINGERPRINT_DB)
     conn = _init_fingerprint_store(db_path)
     try:
+        mode_norm = str(sim_mode or "FULL").strip().upper()
+        # FULL always supersedes QUICK: a promoted expression must never keep the
+        # weaker record and then be blocked from a second FULL run.
         conn.execute(
-            "INSERT OR IGNORE INTO fingerprints(md5, expression) VALUES (?, ?)",
-            (md5, expression),
+            "INSERT INTO fingerprints(md5, expression, sim_mode) VALUES (?, ?, ?) "
+            "ON CONFLICT(md5) DO UPDATE SET "
+            "sim_mode = CASE WHEN excluded.sim_mode = 'FULL' THEN 'FULL' "
+            "ELSE COALESCE(fingerprints.sim_mode, 'FULL') END",
+            (md5, expression, mode_norm),
         )
         try:
             sk = skeleton_hash(expression, settings)
             conn.execute(
-                "INSERT OR IGNORE INTO skeletons(skeleton_hash, expression, exact_md5) "
-                "VALUES (?, ?, ?)", (sk, expression, md5),
+                "INSERT INTO skeletons(skeleton_hash, expression, exact_md5, sim_mode) "
+                "VALUES (?, ?, ?, ?) ON CONFLICT(skeleton_hash) DO UPDATE SET "
+                "sim_mode = CASE WHEN excluded.sim_mode = 'FULL' THEN 'FULL' "
+                "ELSE COALESCE(skeletons.sim_mode, 'FULL') END",
+                (sk, expression, md5, mode_norm),
             )
         except Exception:
             pass  # skeleton hashing is best-effort; exact MD5 remains authoritative
@@ -250,7 +301,7 @@ def _verified_skeleton_hashes() -> frozenset[str]:
     """
     try:
         from wqb_harness.core.config import PACKAGE_ROOT
-        from wqb_harness.core.optimization_guard import expression_structural_skeleton
+        from wqb_harness.core.optimization_guard import expression_topology_skeleton
 
         doc = PACKAGE_ROOT.parent / "knowledge" / "templates" / "verified_skeletons.md"
         if not doc.is_file():
@@ -263,12 +314,28 @@ def _verified_skeleton_hashes() -> frozenset[str]:
             if "(" not in text or ")" not in text:
                 continue
             try:
-                out.add(expression_structural_skeleton(text))
+                # L3: topology, so a skeleton with a different field still counts.
+                out.add(expression_topology_skeleton(text))
             except Exception:  # noqa: BLE001 - prose lines are not expressions
                 continue
         return frozenset(out)
     except Exception:  # noqa: BLE001
         return frozenset()
+
+
+def _dataset_hint(draft: dict[str, Any]) -> str:
+    """Best-effort primary dataset for one draft batch (explicit setting only).
+
+    L7: cooldown state must be scoped per (dataset, bucket). Without a dataset the
+    landscape falls back to the field-prefix / global scope, never to another
+    library cooldown.
+    """
+    settings = draft.get("settings") if isinstance(draft.get("settings"), dict) else {}
+    for key in ("dataset_id", "dataset"):
+        val = str(settings.get(key) or draft.get(key) or "").strip()
+        if val:
+            return val
+    return ""
 
 
 def _batch_quota_errors(
@@ -386,6 +453,142 @@ def _repair_mode_errors(
     return errors
 
 
+def _diagnose_mode_errors(
+    draft: dict[str, Any], cfg: dict[str, Any],
+    campaign_dir: str | Path | None,
+) -> list[str]:
+    """L4: ``diagnose`` controls ONE promising parent, one variable at a time.
+
+    The old three-way split left a dead zone: ``explore`` banned reused skeletons,
+    ``repair`` demanded a parent within 10% of the gate, and ``probe`` capped the
+    batch at 2 - so a Sharpe -1.60 or +0.95 lead (the actual research frontier)
+    could not be simulated at all. ``diagnose`` legalises controlled variation on
+    a known parent: sign flip / neutralization / decay / truncation only.
+    """
+    eg = cfg.get("expression_gate") or {}
+    errors: list[str] = []
+    parent = str(draft.get("parent_alpha_id") or "")
+    if not parent:
+        return ["--mode diagnose requires --parent-alpha-id (the alpha being diagnosed)"]
+    cap = int(eg.get("precheck_diagnose_max_variants", 6))
+    exprs = [str(e) for e in (draft.get("expressions") or [])]
+    if not exprs:
+        exprs = [
+            str(it.get("expression") or "") if isinstance(it, dict) else str(it)
+            for it in (draft.get("batch") or [])
+        ]
+    if len(exprs) > cap:
+        errors.append(
+            f"diagnose batch has {len(exprs)} variants > {cap} per-parent cap"
+        )
+    # The batch may only vary ONE axis per variant relative to the parent.
+    parent_rec = _parent_expression(campaign_dir, parent)
+    if parent_rec:
+        p_expr = str(parent_rec.get("expression") or "")
+        p_set = parent_rec.get("settings") or {}
+        for expr in exprs:
+            if not expr or expr == p_expr:
+                continue
+            changed = _single_axis_change(p_expr, expr, draft.get("settings") or {}, p_set)
+            if not changed:
+                errors.append(
+                    "diagnose variant changes multiple axes at once; move one "
+                    "variable (sign / neutralization / decay / truncation) per variant"
+                )
+                break
+    return errors
+
+
+def _parent_expression(campaign_dir: str | Path | None, parent: str) -> dict[str, Any] | None:
+    """Locate one parent record (expression + settings) in the campaign batches."""
+    if not campaign_dir:
+        return None
+    batches = Path(campaign_dir) / "batches"
+    if not batches.is_dir():
+        return None
+    for path in sorted(batches.glob("batch_*_results.json"), reverse=True):
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            continue
+        for rec in (payload.get("results") or []) if isinstance(payload, dict) else []:
+            if isinstance(rec, dict) and str(rec.get("alpha_id")) == str(parent):
+                return rec
+    return None
+
+
+def _single_axis_change(
+    parent_expr: str, child_expr: str,
+    child_settings: dict[str, Any], parent_settings: dict[str, Any],
+) -> bool:
+    """True when exactly ONE control axis differs (sign / neut / decay / trunc)."""
+    axes = 0
+    if str(parent_expr).strip() != str(child_expr).strip():
+        # A sign flip (or reverse(...) wrap) is the ONE permitted expression edit.
+        neg = f"-1 * ({parent_expr})"
+        rev = f"reverse({parent_expr})"
+        if str(child_expr).strip() not in {neg, rev, f"multiply(-1, {parent_expr})"}:
+            axes += 2  # any other edit counts as a structural change, not a control
+    for key in ("neutralization", "decay", "truncation"):
+        if str(child_settings.get(key, parent_settings.get(key))) != str(
+            parent_settings.get(key, child_settings.get(key))
+        ):
+            axes += 1
+    return axes <= 1
+
+
+def _robust_mode_errors(
+    draft: dict[str, Any], cfg: dict[str, Any],
+    campaign_dir: str | Path | None,
+) -> list[str]:
+    """L4: ``robust`` may ONLY run the deterministic torture-test variants.
+
+    Without this, "robust" is a privileged hole in precheck: an agent could smuggle
+    arbitrary new formulas past the finetune/skeleton gates by labelling the batch
+    ``--mode robust``. Accepted = the exact strings produced by
+    ``build_neighbor_grid`` / ``build_decay_batch`` / ``build_triple_batch`` for the
+    declared parent.
+    """
+    errors: list[str] = []
+    parent = str(draft.get("parent_alpha_id") or "")
+    if not parent:
+        return ["--mode robust requires --parent-alpha-id (the alpha under audit)"]
+    rec = _parent_expression(campaign_dir, parent)
+    if rec is None:
+        return [f"--mode robust: parent {parent} not found in campaign batches"]
+    from wqb_harness.robustness_audit import (
+        build_decay_batch, build_neighbor_grid, build_triple_batch, decay_variant_key,
+        decay_grid_for,
+    )
+
+    expr = str(rec.get("expression") or "")
+    settings = rec.get("settings") or {}
+    try:
+        decay = int(settings.get("decay") or 0)
+    except (TypeError, ValueError):
+        decay = 0
+    allowed: set[str] = set(build_neighbor_grid(expr))
+    allowed |= set(build_triple_batch(expr))
+    for point in build_decay_batch(expr, current_decay=decay):
+        allowed.add(decay_variant_key(expr, int(point["settings"]["decay"])))
+
+    exprs = [str(e) for e in (draft.get("expressions") or [])]
+    if not exprs:
+        exprs = [
+            str(it.get("expression") or "") if isinstance(it, dict) else str(it)
+            for it in (draft.get("batch") or [])
+        ]
+    for e in exprs:
+        if e and e not in allowed:
+            errors.append(
+                "--mode robust only accepts deterministic audit variants "
+                "(neighbour grid / decay platform / rank-sign-winsorize triple); "
+                f"rejected foreign expression: {e[:80]}"
+            )
+            break
+    return errors
+
+
 def precheck_batch(
     draft: dict[str, Any],
     *,
@@ -398,6 +601,7 @@ def precheck_batch(
     mode: str = "probe",
     strict_catalogue: bool = False,
     campaign_dir: str | Path | None = None,
+    sim_mode: str | None = None,
 ) -> PrecheckReport:
     """Precheck every expression in a draft batch. Pure and offline.
 
@@ -410,6 +614,11 @@ def precheck_batch(
         {"expressions": ["expr1", ...]}  or  {"batch": [{"expression": "..."}, ...]}
     """
     cfg = cfg if cfg is not None else load_settings()
+    # L4: probe used to be its own 2-expression dead zone. It is now an ALIAS of
+    # diagnose whenever a parent is declared, so old commands keep working while a
+    # real controlled-variation batch becomes legal.
+    if str(mode) == "probe" and str(draft.get("parent_alpha_id") or ""):
+        mode = "diagnose"
     raw = draft.get("expressions")
     if raw is None:
         batch = draft.get("batch") or []
@@ -419,11 +628,27 @@ def precheck_batch(
     db_path = Path(fingerprint_db or DEFAULT_FINGERPRINT_DB)
     conn = _init_fingerprint_store(db_path)
     settings = _fingerprint_settings(cfg, draft)
-    seen: set[str] = {row[0] for row in conn.execute("SELECT md5 FROM fingerprints")}
+    # L2: mode-aware dedup. ``seen_full`` holds MD5s that were ALREADY simulated at
+    # FULL quality; ``seen_modes`` keeps the weaker QUICK record so a FULL upgrade
+    # is allowed exactly once.
+    incoming_mode = "QUICK" if str(sim_mode or "").strip().upper() == "QUICK" else "FULL"
+    seen_modes: dict[str, str] = {}
+    for _md5, _m in conn.execute(
+        "SELECT md5, COALESCE(sim_mode, 'FULL') FROM fingerprints"
+    ):
+        seen_modes[str(_md5)] = str(_m or "FULL").upper()
+    seen: set[str] = set(seen_modes)
     # Skeleton HISTORY (prior batches) is immutable during this run; in-batch
     # duplicates are arbitrated by _same_skeleton_window_flood, not 1-strike kills.
-    history_skeletons: set[str] = {
-        row[0] for row in conn.execute("SELECT skeleton_hash FROM skeletons")
+    history_skeletons: dict[str, str] = {
+        str(row[0]): str(row[1] or "FULL").upper()
+        for row in conn.execute(
+            "SELECT skeleton_hash, COALESCE(sim_mode, 'FULL') FROM skeletons"
+        )
+    }
+    # Only FULL skeletons are hard history; a QUICK skeleton may be promoted once.
+    history_skeletons_full = {
+        sk for sk, mode in history_skeletons.items() if mode == "FULL"
     }
     # Dual-read candidate MD5s against the historical wqb_state.db (if provided).
     history_hits: set[str] = set()
@@ -468,9 +693,12 @@ def precheck_batch(
             errors.extend(gate.errors)
             warnings.extend(gate.warnings)
             repaired = gate.repaired_expression or expr
-            errors.extend(_check_channel(
-                repaired, channel, delay=settings.delay, allow_ppa_dual=allow_ppa_dual, cfg=cfg,
-            ))
+            _ch_errors, _ch_warnings, _route_hint = _check_channel(
+                repaired, channel, delay=settings.delay,
+                allow_ppa_dual=allow_ppa_dual, cfg=cfg, mode=mode,
+            )
+            errors.extend(_ch_errors)
+            warnings.extend(_ch_warnings)
             # P1-5: a [PPA+ATOM] DUAL alpha is still a Pure-ATOM submission, so the
             # implied-pv1 guard must run for it too. The old condition skipped the
             # check exactly when allow_ppa_dual was set, which is the only case the
@@ -481,23 +709,48 @@ def precheck_batch(
                 errors.extend(_atom_contamination(repaired, cfg))
 
             md5 = compute_alpha_md5(repaired, settings)
-            if md5 in seen or md5 in history_hits:
-                errors.append("Duplicate MD5 fingerprint (already simulated or earlier in batch)")
+            _prior_mode = seen_modes.get(md5)
+            if md5 in history_hits:
+                errors.append(
+                    "Duplicate MD5 fingerprint (already simulated or earlier in batch)"
+                )
+            elif _prior_mode is not None:
+                # L2: FULL may legitimately upgrade a QUICK record (the promotion
+                # path), while a repeated QUICK is still a duplicate.
+                if incoming_mode == "FULL" and _prior_mode == "QUICK":
+                    warnings.append(
+                        "Upgrading prior QUICK simulation to FULL (mode-aware MD5)"
+                    )
+                elif incoming_mode == "QUICK":
+                    errors.append(
+                        "Duplicate MD5 fingerprint (already simulated or earlier in batch)"
+                    )
+                else:
+                    errors.append(
+                        "Duplicate FULL MD5 fingerprint (this expression already has a "
+                        "FULL simulation; change the structure or open a new campaign)"
+                    )
             seen.add(md5)
+            seen_modes.setdefault(md5, incoming_mode)
             try:
                 sk = skeleton_hash(repaired, settings)
                 # FIX: only a skeleton simulated in a PREVIOUS batch blocks here.
                 # Intra-batch duplicates are arbitrated by _same_skeleton_window_flood
                 # (<= max_same per field+skeleton), so the documented "<=2 window
                 # variants per batch" allowance is no longer welded to a 1-strike kill.
-                if str(mode) == "explore" and sk in history_skeletons:
+                # L2: a QUICK skeleton is NOT permanent history - the FULL promotion
+                # of that very skeleton has to get through.
+                if str(mode) == "explore" and sk in history_skeletons_full:
                     errors.append("Skeleton already simulated in an earlier batch (same region/delay/universe)")
             except Exception:
                 sk = ""
 
             # FIX: in explore mode the window-flood guard (<=2 per skeleton) owns
             # intra-batch arbitration; a hard 1-strike kill here contradicted it.
-            if str(mode) != "explore":
+            # L4: robust is a deterministic torture test whose whole point IS the
+            # +-1 window / decay-grid neighbours, and diagnose controls variation on
+            # ONE parent - a finetune ban is meaningless in both.
+            if str(mode) not in {"explore", "robust", "diagnose"}:
                 for prev in expressions[:idx]:
                     if prev != expr and is_pure_parameter_finetune(prev, expr):
                         errors.append("Pure parameter finetune of an earlier batch item")
@@ -508,16 +761,23 @@ def precheck_batch(
                 index=idx, expression=expr, ok=ok,
                 repaired_expression=repaired if repaired != expr else "",
                 errors=errors, warnings=warnings, md5=md5,
+                route_hint=_route_hint if ok else "",
             ))
             if ok and persist:
                 conn.execute(
-                    "INSERT OR IGNORE INTO fingerprints(md5, expression) VALUES (?, ?)",
-                    (md5, repaired),
+                    "INSERT INTO fingerprints(md5, expression, sim_mode) VALUES (?, ?, ?) "
+                    "ON CONFLICT(md5) DO UPDATE SET "
+                    "sim_mode = CASE WHEN excluded.sim_mode = 'FULL' THEN 'FULL' "
+                    "ELSE COALESCE(fingerprints.sim_mode, 'FULL') END",
+                    (md5, repaired, incoming_mode),
                 )
                 if sk:
                     conn.execute(
-                        "INSERT OR IGNORE INTO skeletons(skeleton_hash, expression, exact_md5) "
-                        "VALUES (?, ?, ?)", (sk, repaired, md5),
+                        "INSERT INTO skeletons(skeleton_hash, expression, exact_md5, sim_mode) "
+                        "VALUES (?, ?, ?, ?) ON CONFLICT(skeleton_hash) DO UPDATE SET "
+                        "sim_mode = CASE WHEN excluded.sim_mode = 'FULL' THEN 'FULL' "
+                        "ELSE COALESCE(skeletons.sim_mode, 'FULL') END",
+                        (sk, repaired, md5, incoming_mode),
                     )
         if persist:
             conn.commit()
@@ -544,12 +804,16 @@ def precheck_batch(
                     if _lines:
                         _hdr = _lines[0].split("\t")
                         _rows = [dict(zip(_hdr, ln.split("\t"))) for ln in _lines[1:]]
-                _land = compute_memory_landscape(_rows)
+                _land = compute_memory_landscape(
+                    _rows, channel=channel, dataset_id=_dataset_hint(draft),
+                )
                 _cooldown = set(_land.get("cooldown_buckets") or [])
                 _hot = dict(_land.get("hot_skeletons") or {})
-                from wqb_harness.core.optimization_guard import expression_structural_skeleton
+                # L3: the campaign's own history is judged on the operator topology,
+                # matching what the diversity gate now compares against.
+                from wqb_harness.core.optimization_guard import expression_topology_skeleton
                 _known = {
-                    expression_structural_skeleton(str(r.get("expression") or ""))
+                    expression_topology_skeleton(str(r.get("expression") or ""))
                     for r in _rows
                 }
             except Exception:
@@ -568,6 +832,10 @@ def precheck_batch(
             batch_errors.append("explore batch rejected: >2 same-field same-skeleton window-only variants")
     elif str(mode) == "repair":
         batch_errors.extend(_repair_mode_errors(draft, cfg, campaign_dir))
+    elif str(mode) == "diagnose":
+        batch_errors.extend(_diagnose_mode_errors(draft, cfg, campaign_dir))
+    elif str(mode) == "robust":
+        batch_errors.extend(_robust_mode_errors(draft, cfg, campaign_dir))
     return PrecheckReport(
         channel=channel, total=len(items), passed=passed,
         rejected=len(items) - passed, items=items, batch_errors=batch_errors,

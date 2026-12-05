@@ -63,9 +63,12 @@
 `wqb-skeptic-gate`（出口裁决）→ `wqb-migrate`（跨区放大）/ `wqb-session-close`（收尾固化）。
 
 ### 2.2 状态主干（单 trunk，不可回退）
-`DRAFT` → `PRECHECKED` → `SIMULATED` → `SCREENED`（EndGate + LocalSC）→ `PC_PASSED` →
+`DRAFT` → `PRECHECKED` → `QUICK_SIMULATED` →（`wqb sim --upgrade-full <id>`）→
+`SIMULATED(FULL)` → `SCREENED`（EndGate + LocalSC）→ `PC_PASSED` →
 `ROBUST_PASSED` → `SKEPTIC_APPROVED` → `HUMAN_SUBMITTED`。
 每级只前进；任一闸门 `UNKNOWN`/`REJECT` 即停，不允许跨级或回退。
+**QUICK→FULL 升阶**是唯一合法的"同式重跑"：指纹表记录 `sim_mode`，FULL 可覆盖
+同一 MD5 的 QUICK 记录一次，第二次 FULL 才判重。
 
 ### 2.3 不可跳闸门（缺一即停）
 - **开工闸**：`uv run wqb state check-constitution` + `campaigns/<id>/CURRENT.json` SHA256 校验；不符 fail-closed，不按旧快照续跑。
@@ -101,11 +104,18 @@
 
 ## 4. 通道门槛
 
-### 4.1 算子上限按通道分流
-- **PPA 槽**：强制 `genius_distinct_ops ≤ 8` 且 `fields ≤ 3`（平台原生限制）。
+### 4.1 算子上限按通道分流（**分两期**）
+**搜索期（`explore`/`diagnose`/`repair`/`robust`/`probe`）**：Lesson 61 只打路由标签
+`route_hint="PPA_NATIVE_SHAPE"`，**绝不阻断回测**。1~2 字段裸探针与
+`verified_skeletons.md` 全部定版骨架在 RA/ATOM 搜索中一律合法——绝不为了躲
+强制分流去硬拼垃圾字段（这会直接毁掉归因）。
+**提交期（`preflight_check_alpha`）**：路由在此一次性裁决。仅当目标为纯 RA 且
+当日/当月纯 PPA 额度已满（或未勾选允许 PPA 路由）时，才拦截
+`ppa_forced_route == True` 的候选，并提示改用正交双腿扩宽或走 PPA 通道。
+- **PPA 槽**：始终强制 `genius_distinct_ops ≤ 8` 且 `fields ≤ 3`（平台硬限制）。
 - **非 PPA 槽（RA/ATOM）**：`wqb_harness/core/op_compressor.py:measure_expression_complexity`
-  校验 `ppa_forced_route == False`，即 `unique_ops > 8` **或** `non_group_fields > 3`
-  （总调用 ≤ 24；常规 10–16 算子、4–6 字段）。
+  的 `ppa_forced_route == False`（即 `unique_ops > 8` **或** `non_group_fields > 3`）
+  仅在**提交期**作为准入条件（总调用 ≤ 24；常规 10–16 算子、4–6 字段）。
   `ts_backfill`/`group_backfill` 免计唯一算子，六个分组字段
   （market/sector/industry/subindustry/country/exchange）不计字段数。
 - **双标豁免**：`[Power Pool + ATOM]` 单字段 Pure ATOM 可用 `--allow-ppa-dual` 显式豁免强制分流；

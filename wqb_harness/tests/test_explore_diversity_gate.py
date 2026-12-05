@@ -1,14 +1,14 @@
 """Tests for evaluate_explore_batch_diversity (explore-only AST diversity gate).
 
 This is a pure function: no AI source-field trust, no simulator. Template skeletons
-come from expression_structural_skeleton (numeric constants masked), and novelty
+come from expression_topology_skeleton (numeric constants masked), and novelty
 rejection uses bucket cooldowns plus hot-skeleton reuse counts.
 """
 from __future__ import annotations
 
 from wqb_harness.core.optimization_guard import (
     evaluate_explore_batch_diversity,
-    expression_structural_skeleton,
+    expression_topology_skeleton,
 )
 from wqb_harness.core.expr_shape import compute_memory_landscape
 
@@ -21,7 +21,7 @@ def test_landscape_hot_skeletons_reject_overused_skeleton() -> None:
     flowing out of compute_memory_landscape must be rejected by the diversity gate.
     """
     expr = "rank(close)"
-    sk = expression_structural_skeleton(expr)
+    sk = expression_topology_skeleton(expr)
     rows = [
         {
             "alpha_id": f"a{i}",
@@ -114,7 +114,7 @@ def test_template_skeleton_ratio_above_half_is_rejected() -> None:
     """Templates are matched purely by numeric-masked AST skeleton (never by any
     AI-authored template id / source field). Three of four expressions match."""
     template_expr = "rank(ts_delta(close, 20))"
-    skeleton = expression_structural_skeleton(template_expr)
+    skeleton = expression_topology_skeleton(template_expr)
 
     expressions = [
         template_expr,
@@ -125,9 +125,9 @@ def test_template_skeleton_ratio_above_half_is_rejected() -> None:
         "group_neutralize(rank(high), sector)",
     ]
     # The skeleton masks numeric constants (window 20/60/5 collapse to __NUM__).
-    assert expression_structural_skeleton(expressions[1]) == skeleton
-    assert expression_structural_skeleton(expressions[2]) == skeleton
-    assert expression_structural_skeleton(expressions[3]) != skeleton
+    assert expression_topology_skeleton(expressions[1]) == skeleton
+    assert expression_topology_skeleton(expressions[2]) == skeleton
+    assert expression_topology_skeleton(expressions[3]) != skeleton
 
     result = evaluate_explore_batch_diversity(
         expressions,
@@ -184,7 +184,7 @@ def test_cooldown_bucket_expressions_are_rejected() -> None:
 
 def test_skeleton_reuse_at_or_above_threshold_is_rejected() -> None:
     """A skeleton with reuse count >= max_skeleton_recent_reuse is rejected."""
-    sk = expression_structural_skeleton("rank(ts_delta(close, 20))")
+    sk = expression_topology_skeleton("rank(ts_delta(close, 20))")
     expressions = ["rank(ts_delta(close, 20))", "hump(close, 0.01)"]
 
     at_limit = evaluate_explore_batch_diversity(
@@ -215,7 +215,7 @@ def test_gate_is_called_only_in_explore_mode_by_ast_sandbox() -> None:
     We exercise the caller pure decision here (no simulator involved)."""
     from wqb_harness.ast_sandbox import _batch_quota_errors
 
-    known = {expression_structural_skeleton("rank(ts_delta(close, 20))")}
+    known = {expression_topology_skeleton("rank(ts_delta(close, 20))")}
     # A deliberately BAD batch: template skeleton + cooldown bucket + hot skeleton.
     bad = [{"expression": "rank(ts_delta(close, 20))"}]
     kwargs = dict(

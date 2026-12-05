@@ -768,12 +768,17 @@ def evaluate_income_quality(sim: SimResult, cfg: dict[str, Any] | None = None) -
     """
     full = cfg if cfg is not None else load_settings()
     g = full.get("income_quality_gate") or {}
-    min_returns = float(g.get("min_returns", 0.05))
+    # L5: absolute return / drawdown / turnover cut-offs are scale-free nonsense.
+    # A 4%-return, 1.5%-drawdown ballast alpha (Calmar 2.67, Sharpe 2.4) is
+    # excellent, and a 25%-return, 11%-drawdown attacker (Calmar 2.27) is too - yet
+    # both were killed by min_returns=5% / max_drawdown=10%. Risk normalisation now
+    # comes from the Calmar ratio, with only genuine zombie conditions hard-failing.
+    min_returns = g.get("min_returns")           # None = disabled (legacy configs)
     min_product = float(g.get("min_margin_tvr_product", 100.0))
-    min_tvr_hard = float(g.get("min_turnover_hard", 0.05))
-    warn_below = float(g.get("low_turnover_warn_below", 0.10))
-    low_tvr_min_returns = float(g.get("low_turnover_min_returns", 0.08))
-    max_dd = float(g.get("max_drawdown", 0.10))
+    min_tvr_hard = float(g.get("min_turnover_hard", 0.01))
+    warn_below = float(g.get("low_turnover_warn_below", 0.05))
+    low_tvr_min_returns = float(g.get("low_turnover_min_returns", 0.02))
+    max_dd = g.get("max_drawdown")               # None = disabled
     min_ratio = float(g.get("min_ret_dd_ratio", 1.0))
     stale_tvr_max = float(g.get("stale_trade_when_max_tvr", 0.08))
 
@@ -818,17 +823,23 @@ def evaluate_income_quality(sim: SimResult, cfg: dict[str, Any] | None = None) -
         # Missing evidence is UNKNOWN, never a fabricated REJECT (§1.1.3).
         # The caller increments missing_count; no hard reason is emitted.
         pass
-    elif effective < min_returns or low_margin_product:
+    elif low_margin_product or (min_returns is not None
+                                and effective < float(min_returns)):
+        # ``min_returns`` stays supported but OPT-IN: the shipped config no
+        # longer sets it, so a low-volatility ballast alpha is judged on Calmar.
         hard.append("LOW_RETURNS")
         zombie = True
     elif (turnover is not None and float(turnover) < warn_below
           and effective < low_tvr_min_returns):
         warnings.append("LOW_TURNOVER_RETURNS_SHORTFALL")
 
+    # L5: the REAL risk gate is Calmar (returns / max drawdown). Only a drawdown
+    # configuration that explicitly sets ``max_drawdown`` keeps the absolute cap,
+    # and it is applied AFTER the ratio so the reason names the true defect.
     if drawdown is not None:
         try:
             dd = float(drawdown)
-            if dd > max_dd:
+            if max_dd is not None and dd > float(max_dd):
                 hard.append("HIGH_DRAWDOWN")
             if effective is not None and dd > 0 and effective / dd < min_ratio:
                 hard.append("LOW_RET_DD_RATIO")
@@ -842,8 +853,15 @@ def evaluate_income_quality(sim: SimResult, cfg: dict[str, Any] | None = None) -
 
     # No income metrics at all -> the gate has no opinion (legacy/synthetic SimResults).
     evaluable = any(v is not None for v in (returns, turnover, margin_bps, drawdown))
+    calmar = None
+    try:
+        if effective is not None and drawdown is not None and float(drawdown) > 0:
+            calmar = float(effective) / max(float(drawdown), 1e-6)
+    except (TypeError, ValueError):
+        calmar = None
     return {
         "evaluable": evaluable,
+        "calmar": calmar,
         "passed": not hard,
         "hard_reasons": hard if evaluable else [],
         "warnings": warnings if evaluable else [],

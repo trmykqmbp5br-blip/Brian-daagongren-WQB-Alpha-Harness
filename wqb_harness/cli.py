@@ -7,6 +7,7 @@ UTF-8 output is forced for Windows consistency.
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
 from typing import Any
@@ -48,8 +49,14 @@ def build_parser() -> argparse.ArgumentParser:
             sub.add_argument("--fingerprint-db", default=None, help="Fingerprint SQLite path")
             sub.add_argument("--campaign", default=None,
                              help="Campaign dir (required for --mode repair round/gap checks)")
-            sub.add_argument("--mode", default="probe", choices=("probe", "explore", "repair"),
-                             help="explore=diversity quota + skeleton hard-block; repair=near-gate polish")
+            sub.add_argument("--mode", default="probe",
+                             choices=("explore", "diagnose", "repair", "robust", "probe"),
+                             help="explore=new topology; diagnose=one-variable control on "
+                                  "a parent; repair=near-gate polish; robust=deterministic "
+                                  "audit variants; probe=canary (auto-upgrades to diagnose "
+                                  "when --parent-alpha-id is given)")
+            sub.add_argument("--parent-alpha-id", default=None,
+                             help="Required for --mode diagnose|robust (the alpha under test)")
             sub.add_argument("--strict-catalogue", action="store_true",
                              help="Fail-closed when the field catalogue is not fully synced")
             sub.add_argument("--json", action="store_true", help="Emit full JSON report")
@@ -62,7 +69,13 @@ def build_parser() -> argparse.ArgumentParser:
             sub.add_argument("--allow-ppa-dual", action="store_true",
                              help="Exempt [Power Pool + ATOM] single-field Pure ATOM from forced-route padding")
             sub.add_argument("--fingerprint-db", default=None)
-            sub.add_argument("--mode", default="probe", choices=("probe", "explore", "repair"))
+            sub.add_argument("--mode", default="probe",
+                             choices=("explore", "diagnose", "repair", "robust", "probe"))
+            sub.add_argument("--parent-alpha-id", default=None,
+                             help="Required for --mode diagnose|robust")
+            sub.add_argument("--upgrade-full", default=None, metavar="ALPHA_ID",
+                             help="L2: promote a QUICK-screened alpha to FULL by rebuilding "
+                                  "its draft from the campaign batches")
             sub.add_argument("--precheck-token", default=None,
                              help="One-time signed precheck_ok token (JSON or nonce)")
             sub.add_argument("--live", action="store_true",
@@ -197,6 +210,68 @@ def _num_or_none(value: Any) -> float | None:
     return num if num == num and abs(num) != float("inf") else None
 
 
+def _inject_parent(draft_path: str | Path, parent: str | None) -> None:
+    """Write --parent-alpha-id INTO the draft so precheck/sim read one source.
+
+    L4: ``diagnose`` and ``robust`` are defined relative to a parent; passing it on
+    the command line only would let the two stages disagree about which alpha the
+    batch belongs to.
+    """
+    if not parent:
+        return
+    path = Path(draft_path)
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return
+    if not isinstance(doc, dict) or doc.get("parent_alpha_id") == parent:
+        return
+    doc["parent_alpha_id"] = str(parent)
+    path.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def _batch_record_for_alpha(camp: Path, alpha_id: str) -> dict[str, Any] | None:
+    """One raw SimResult record from the campaign batches (L2 upgrade path)."""
+    batches = Path(camp) / "batches"
+    if not batches.is_dir():
+        return None
+    for path in sorted(batches.glob("batch_*_results.json"), reverse=True):
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            continue
+        for rec in (payload.get("results") or []) if isinstance(payload, dict) else []:
+            if isinstance(rec, dict) and str(rec.get("alpha_id")) == str(alpha_id):
+                return rec
+    return None
+
+
+def _decay_for_alpha(camp: Path, alpha_id: str) -> float | None:
+    """Read the decay an alpha was actually simulated with (batch JSON).
+
+    L5: the robust audit needs the SELECTED decay to build a local platform. The
+    compact index does not carry it, so the raw batch record is consulted (still
+    a single small field, never a PnL series).
+    """
+    batches = Path(camp) / "batches"
+    if not batches.is_dir():
+        return None
+    for path in sorted(batches.glob("batch_*_results.json"), reverse=True):
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            continue
+        for rec in (payload.get("results") or []) if isinstance(payload, dict) else []:
+            if not isinstance(rec, dict) or str(rec.get("alpha_id")) != str(alpha_id):
+                continue
+            settings = rec.get("settings") or {}
+            try:
+                return float(settings.get("decay"))
+            except (TypeError, ValueError):
+                return None
+    return None
+
+
 def _index_row_for_review(camp: Path, alpha_id: str) -> dict[str, str]:
     """Read one alpha's row from alpha-index.tsv by HEADER name (never by position)."""
     idx = Path(camp) / "alpha-index.tsv"
@@ -261,6 +336,7 @@ def main(argv: list[str] | None = None) -> int:
         # T1.2: explore/repair default to fail-closed catalogue; probe stays lenient
         # unless the operator explicitly opts in with --strict-catalogue.
         _strict = bool(getattr(args, "strict_catalogue", False)) or _pmode in {"explore", "repair"}
+        _inject_parent(args.draft, getattr(args, "parent_alpha_id", None))
         report = precheck_from_file(
             args.draft, channel=args.channel,
             allow_ppa_dual=getattr(args, "allow_ppa_dual", False),
@@ -298,6 +374,39 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "sim":
         from wqb_harness.sim_runner import run_sim
+
+        # L2: --upgrade-full <alpha_id> rebuilds a FULL draft from the campaign's own
+        # batch record. Without this there was NO legal way to promote a QUICK
+        # candidate: its MD5 was already on record and precheck rejected the re-run.
+        _upgrade = getattr(args, "upgrade_full", None)
+        if _upgrade:
+            _rec = _batch_record_for_alpha(Path(args.campaign), str(_upgrade))
+            if _rec is None:
+                print(
+                    f"sim FAILED: --upgrade-full {_upgrade} not found in "
+                    f"{args.campaign}/batches",
+                    file=sys.stderr,
+                )
+                return 2
+            _draft = {
+                "expressions": [str(_rec.get("expression") or "")],
+                "settings": dict(_rec.get("settings") or {}),
+                "parent_alpha_id": str(_upgrade),
+                # L7: marks this run as an Audit Reserve draw, not discovery.
+                "upgrade_full": True,
+            }
+            _draft["settings"]["simulation_mode"] = "FULL"
+            _draft_path = Path(args.campaign) / f"upgrade_full_{_upgrade}.json"
+            _draft_path.write_text(
+                json.dumps(_draft, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+            args.draft = str(_draft_path)
+            args.sim_mode = "FULL"
+            # A promotion is a single-expression run; the exploration quotas do not
+            # apply, and the audit reserve (not the discovery pool) foots the bill.
+            args.mode = "repair"
+            args.parent_alpha_id = str(_upgrade)
+            print(f"sim upgrade-full alpha={_upgrade} draft={_draft_path.name}")
 
         _tok = getattr(args, "precheck_token", None)
         _live = getattr(args, "live", False)
@@ -339,6 +448,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"sim FAILED stage=precheck_token reason={_reason}", file=sys.stderr)
                 return 1
 
+        _inject_parent(args.draft, getattr(args, "parent_alpha_id", None))
         result = run_sim(
             args.campaign, args.draft,
             channel=args.channel,
@@ -466,7 +576,7 @@ def main(argv: list[str] | None = None) -> int:
         elif cmd == "prune":
             result = qg.prune(sims)
         elif cmd == "end-gate":
-            result = qg.end_gate(sims[0])
+            result = qg.end_gate(sims[0], channel=args.channel)
         elif cmd == "selfcorr":
             os_pnls = (
                 _json.loads(Path(args.os_pnls).read_text(encoding="utf-8-sig"))
@@ -694,9 +804,13 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 2
         vs = _json.loads(Path(args.variant_sharpes).read_text(encoding="utf-8-sig")) if args.variant_sharpes else None
+        # L5: the decay cliff is measured around the decay this alpha actually
+        # uses, so a slow event factor is not "collapsed" against decay=0.
+        _decay = _decay_for_alpha(Path(args.campaign), args.alpha_id)
         result = audit(
             args.alpha_id, _expr, campaign_dir=args.campaign,
             orig_sharpe=float(_orig), variant_sharpes=vs,
+            current_decay=None if _decay is None else int(_decay),
         )
         print(
             f"robust alpha={result['alpha_id']} verdict={result['verdict']} "

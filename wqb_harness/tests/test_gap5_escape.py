@@ -19,7 +19,9 @@ def _camp(tmp_path):
     return camp
 
 
-def test_escape_to_dual_ra_after_two_batches(tmp_path):
+def test_escape_to_dual_ra_after_three_batches(tmp_path):
+    """L7: atom_stuck_batches is now 3 - one neutralization/decay diagnosis round
+    must be allowed BEFORE abandoning the Single-Dataset exemption."""
     camp = _camp(tmp_path)
     checks = [{"name": "LOW_2Y_SHARPE", "result": "WARNING"}]
     for _ in range(2):
@@ -27,7 +29,14 @@ def test_escape_to_dual_ra_after_two_batches(tmp_path):
             camp, dataset="ds1", checks=checks, full_sharpe_ok=True,
             two_year_sharpe=0.4, full_gate_passed=False,
         )
+    # Two stuck batches are no longer enough.
     assert doc["extra"]["atom_2y_stuck_batches"]["ds1"] == 2
+    assert "ESCAPE_TO_DUAL_RA" not in doc["extra"].get("escape_directives", [])
+    doc = state_gov.update_campaign_counters(
+        camp, dataset="ds1", checks=checks, full_sharpe_ok=True,
+        two_year_sharpe=0.4, full_gate_passed=False,
+    )
+    assert doc["extra"]["atom_2y_stuck_batches"]["ds1"] == 3
     assert "ESCAPE_TO_DUAL_RA" in doc["extra"]["escape_directives"]
 
 

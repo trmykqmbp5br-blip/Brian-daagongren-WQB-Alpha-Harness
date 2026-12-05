@@ -50,7 +50,10 @@ def test_budget_no_escalation_and_default_cap(tmp_path):
     camp2.mkdir()
     res2 = _enforce_track_budget(camp2, 1, max_legs=None, cfg={})
     assert res2["ok"] is True
-    assert res2["max_legs"] == 40
+    # L7: the discovery pool default is 100 (was 120 with a 40 fallback), and the
+    # audit reserve is a SEPARATE account.
+    assert res2["max_legs"] == 100
+    assert res2["pool"] == "discovery"
 
 
 def test_signed_audit_tamper_disables_submit(tmp_path):

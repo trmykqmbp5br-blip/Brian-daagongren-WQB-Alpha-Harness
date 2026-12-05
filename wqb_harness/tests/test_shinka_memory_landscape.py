@@ -43,10 +43,10 @@ def test_ten_same_bucket_rows_are_capped_at_max_per_bucket() -> None:
     rows = [_row(f"a{i}", expr, 100.0 - i) for i in range(10)]
     result = _landscape(rows, max_per_bucket=2)
 
-    from wqb_harness.core.optimization_guard import expression_structural_skeleton
+    from wqb_harness.core.optimization_guard import expression_topology_skeleton
     assert result["bucket_counts"] == {bucket: 10}
     # BUG-2: hot_skeletons is keyed by the AST skeleton, not the shape bucket.
-    assert result["hot_skeletons"] == {expression_structural_skeleton(expr): 10}
+    assert result["hot_skeletons"] == {expression_topology_skeleton(expr): 10}
 
     top = result["memory_top"]
     assert len(top) <= 2
@@ -63,13 +63,13 @@ def test_hot_skeleton_is_discounted_by_reuse_and_ranks_after_less_reused() -> No
     a lower-score, less-reused skeleton."""
     hot_expr = "hump(close, 0.01)"
     low_expr = "rank(close)"
-    from wqb_harness.core.optimization_guard import expression_structural_skeleton
+    from wqb_harness.core.optimization_guard import expression_topology_skeleton
     hot_bucket = expression_shape(hot_expr)["bucket"]
     low_bucket = expression_shape(low_expr)["bucket"]
     assert hot_bucket == "1f/flat/raw"
     assert low_bucket == "1f/flat/xsec"
-    hot_sk = expression_structural_skeleton(hot_expr)
-    low_sk = expression_structural_skeleton(low_expr)
+    hot_sk = expression_topology_skeleton(hot_expr)
+    low_sk = expression_topology_skeleton(low_expr)
 
     # Hot skeleton has the highest raw score (1.5) but N = 5 in its bucket.
     # Less-reused skeleton has a lower raw score (0.9) but N = 1.
@@ -142,10 +142,16 @@ def test_cooldown_after_zero_pass_chunks_and_rows_outside_window_forgotten() -> 
 def test_output_schema() -> None:
     """The returned dict exposes exactly the documented keys with sane types."""
     result = _landscape([_row("a", "rank(close)", 1.0)])
+    # L3/L7 added: flip_candidates (negative leads), expected_buckets (the channel
+    # targets actually used) and the channel/dataset scope of the view.
     assert set(result) == {
         "memory_top",
+        "flip_candidates",
         "bucket_counts",
         "empty_buckets",
+        "expected_buckets",
+        "channel",
+        "dataset_id",
         "cooldown_buckets",
         "hot_skeletons",
     }

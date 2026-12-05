@@ -131,43 +131,92 @@ def expression_shape(expr: str, *, delay: int = 1) -> dict[str, Any]:
 
 
 
-def compute_memory_landscape(
-    index_rows: list[dict[str, str]],
-    *,
-    window_rows: int = 80,
-    max_per_bucket: int = 2,
-    cooldown_zero_batches: int = 3,
-    expected_buckets: tuple[str, ...] = (
+# L7: the exploration target set is CHANNEL-SPECIFIC. Telling a PPA campaign to
+# fill "4-5f/*" buckets directly contradicts the PPA lane hard limit
+# (fields <= 3), so `wqb brief` used to advertise buckets that precheck rejects.
+EXPECTED_BUCKETS_BY_CHANNEL: dict[str, tuple[str, ...]] = {
+    "PPA": (
+        "1f/flat/raw",
+        "1f/ts/xsec",
+        "2-3f/flat/grp",
+        "2-3f/ts/xsec",
+        "2-3f/ts/grp+xsec",
+    ),
+    "RA": (
         "1f/flat/raw",
         "2-3f/ts/xsec",
         "2-3f/ts/grp+xsec",
         "4-5f/flat/grp",
         "4-5f/ts/grp+xsec",
     ),
+}
+EXPECTED_BUCKETS_BY_CHANNEL["ATOM"] = EXPECTED_BUCKETS_BY_CHANNEL["RA"]
+
+
+def expected_buckets_for_channel(channel: str | None) -> tuple[str, ...]:
+    """Exploration bucket targets legal for ``channel`` (PPA never 4-5 fields)."""
+    return EXPECTED_BUCKETS_BY_CHANNEL.get(
+        str(channel or "RA").strip().upper(), EXPECTED_BUCKETS_BY_CHANNEL["RA"]
+    )
+
+
+def _sharpe_of(row: dict[str, str]) -> float | None:
+    try:
+        val = float(row.get("sharpe") or "")
+    except (TypeError, ValueError):
+        return None
+    return val if val == val else None
+
+
+def compute_memory_landscape(
+    index_rows: list[dict[str, str]],
+    *,
+    window_rows: int = 80,
+    max_per_bucket: int = 2,
+    cooldown_zero_batches: int = 3,
+    expected_buckets: tuple[str, ...] | None = None,
+    channel: str = "RA",
+    dataset_id: str = "",
 ) -> dict[str, Any]:
     """Derive a Shinka-style reuse-decay view from alpha-index rows.
 
-    Weight w_i = s_i / (1 + N_W(P_i)) — the more a structural bucket has been
+    Weight w_i = s_i / (1 + N_W(P_i)) - the more a structural bucket has been
     reused in the recent window, the less its historical score counts.
     Everything is a stateless function of the on-disk ledger (no vector DB, no
     LLM judge, no multi-table state machine).
+
+    L3/L7: ``memory_top`` only admits POSITIVE candidates, strongly negative ones
+    are surfaced separately as ``flip_candidates`` (a -3 Sharpe is a lead, not a
+    recommendation), hot-skeleton reuse is counted on the operator-topology
+    skeleton, and cooldown is scoped to ``(dataset_id, bucket)`` so a bucket that
+    died in one library never blocks a fresh one.
     """
     recent = list(index_rows[-int(window_rows):]) if window_rows > 0 else list(index_rows)
+    targets = tuple(expected_buckets) if expected_buckets is not None \
+        else expected_buckets_for_channel(channel)
     bucket_counts: dict[str, int] = {}
     hot: dict[str, int] = {}
-    by_bucket: dict[str, list[tuple[float, str, str]]] = {}
+    by_bucket: dict[str, list[tuple[float, str, str, dict[str, str]]]] = {}
+    flip_candidates: list[dict[str, Any]] = []
 
     def _score(row: dict[str, str]) -> float:
         raw = row.get("rank_score")
         if raw in (None, ""):
             try:
-                raw = float(row.get("sharpe") or 0) * float(row.get("fitness") or 0)
+                sh = float(row.get("sharpe") or 0)
+                fit = float(row.get("fitness") or 0)
             except (TypeError, ValueError):
-                raw = 0.0
+                return 0.0
+            # Same signed rule as ledger_digest._rank_score (never +*+ from -*-).
+            sign = 1.0 if sh > 0 else (-1.0 if sh < 0 else 0.0)
+            return sign * abs(sh * fit)
         try:
             return float(raw)
         except (TypeError, ValueError):
             return 0.0
+
+    def _row_dataset(row: dict[str, str]) -> str:
+        return str(row.get("dataset") or row.get("dataset_id") or "").strip().lower()
 
     for row in recent:
         expr = str(row.get("expression") or "")
@@ -177,39 +226,64 @@ def compute_memory_landscape(
         except Exception:
             bucket = "unparsed"
         bucket_counts[bucket] = bucket_counts.get(bucket, 0) + 1
-        # BUG-2: hot_skeletons must be keyed by the SAME AST skeleton that
-        # evaluate_explore_batch_diversity looks up (not by shape bucket).
+        # BUG-2/L3: hot_skeletons must be keyed by the SAME skeleton
+        # evaluate_explore_batch_diversity looks up - the operator TOPOLOGY, so
+        # field swaps cannot launder a repeated template.
         try:
-            from wqb_harness.core.optimization_guard import expression_structural_skeleton
-            sk = expression_structural_skeleton(expr)
+            from wqb_harness.core.optimization_guard import expression_topology_skeleton
+            sk = expression_topology_skeleton(expr)
         except Exception:
             sk = bucket
         hot[sk] = hot.get(sk, 0) + 1
-        by_bucket.setdefault(bucket, []).append((_score(row), str(row.get("alpha_id") or ""), sk))
+        score = _score(row)
+        by_bucket.setdefault(bucket, []).append(
+            (score, str(row.get("alpha_id") or ""), sk, row)
+        )
+        # L3: a strongly NEGATIVE signal is a research lead (reverse it), never a
+        # recommendation. It is tracked separately so it cannot pollute memory_top.
+        if _sharpe_of(row) is not None and float(_sharpe_of(row)) <= -1.0:
+            flip_candidates.append({
+                "alpha_id": str(row.get("alpha_id") or ""),
+                "bucket": bucket,
+                "sharpe": _sharpe_of(row),
+                "expression": expr,
+                "hint": "reverse(...) / flip sign, then re-test as a fresh candidate",
+            })
+    # Strongest negative first: the biggest inversion is the biggest opportunity.
+    flip_candidates.sort(key=lambda d: float(d.get("sharpe") or 0.0))
 
     memory_top: list[dict[str, Any]] = []
     for bucket, items in by_bucket.items():
         n = bucket_counts.get(bucket, 0)
         scored = sorted(
             ({"bucket": bucket, "alpha_id": aid, "score": s, "reuse": n,
-              "weight": s / (1.0 + n)} for s, aid, _ in items),
+              "weight": s / (1.0 + n)}
+             for s, aid, _sk, _row in items if s > 0),
             key=lambda d: d["weight"], reverse=True,
         )
         memory_top.extend(scored[:int(max_per_bucket)])
     memory_top.sort(key=lambda d: d["weight"], reverse=True)
 
-    empty = [b for b in expected_buckets if bucket_counts.get(b, 0) == 0]
+    empty = [b for b in targets if bucket_counts.get(b, 0) == 0]
     # Thin buckets first, then completely absent ones.
     empty.sort(key=lambda b: bucket_counts.get(b, 0))
     # Cooldown: buckets with zero PASS rows across the last N batches. Bucket
     # membership "batches" are approximated by slicing the window into N chunks.
     cooldown: list[str] = []
     if cooldown_zero_batches > 0 and recent:
-        chunk = max(1, len(recent) // int(cooldown_zero_batches))
-        for bucket in expected_buckets:
+        # L7: cooldown is scoped to (dataset_id, bucket). A bucket that died in one
+        # library says nothing about a fresh library - cross-library poisoning was
+        # blacklisting the classic 2-3f/ts/grp+xsec structure everywhere.
+        if dataset_id:
+            _want_ds = str(dataset_id).strip().lower()
+            scoped = [r for r in recent if _row_dataset(r) == _want_ds]
+        else:
+            scoped = list(recent)
+        chunk = max(1, len(scoped) // int(cooldown_zero_batches))
+        for bucket in targets:
             absent_chunks = 0
             for ci in range(int(cooldown_zero_batches)):
-                part = recent[ci * chunk:(ci + 1) * chunk]
+                part = scoped[ci * chunk:(ci + 1) * chunk]
                 attempts = 0
                 hits = 0
                 for row in part:
@@ -239,7 +313,7 @@ def compute_memory_landscape(
             # Minimum adjudicated sample count before a bucket may be blacklisted:
             # 1-2 fresh batches must not nuke the main attack structure.
             adjudicated = 0
-            for r in recent:
+            for r in scoped:
                 if not str(r.get("gate_status") or "").strip():
                     continue
                 try:
@@ -253,11 +327,18 @@ def compute_memory_landscape(
 
     return {
         "memory_top": memory_top,
+        "flip_candidates": flip_candidates[:10],
         "bucket_counts": bucket_counts,
         "empty_buckets": empty[:3],
+        "expected_buckets": list(targets),
+        "channel": str(channel or "RA").upper(),
+        "dataset_id": str(dataset_id or ""),
         "cooldown_buckets": cooldown,
         "hot_skeletons": hot,
     }
 
 
-__all__ = ["expression_shape", "compute_memory_landscape"]
+__all__ = [
+    "expression_shape", "compute_memory_landscape",
+    "expected_buckets_for_channel", "EXPECTED_BUCKETS_BY_CHANNEL",
+]

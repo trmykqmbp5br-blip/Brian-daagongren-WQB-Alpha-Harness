@@ -20,7 +20,28 @@ from wqb_harness.core.gates import (
 )
 from wqb_harness.core.task_exchange import write_signed_audit
 
-DECAY_GRID = (0, 3, 9, 20)
+# L5: a fixed (0, 3, 9, 20) grid assumes every alpha is a fast factor. Testing
+# decay=0 on an event-diffusion alpha (d=66/128) is testing a DIFFERENT strategy,
+# so a good slow signal was scored as "collapsing" against a grid it never used.
+# The grid is now a LOCAL platform around the currently selected decay.
+DECAY_GRID = (0, 3, 9, 20)  # legacy fast-factor grid (still used when decay <= 2)
+
+
+def decay_grid_for(current_decay: int | None) -> tuple[int, ...]:
+    """Relative decay platform for one alpha (L5).
+
+    * ``current_decay <= 2``  -> fast factor: (0, 2, 5, 10)
+    * ``current_decay > 2``   -> slow/event factor: a platform AROUND d, never 0.
+    """
+    try:
+        d = int(current_decay or 0)
+    except (TypeError, ValueError):
+        d = 0
+    if d <= 2:
+        return (0, 2, 5, 10)
+    return tuple(sorted({
+        max(1, d // 2), max(1, int(d * 0.75)), d, max(d + 2, int(d * 1.5)), d * 2,
+    }))
 
 
 def _replace_window(expr: str, old: int, new: int) -> str:
@@ -112,15 +133,29 @@ def decay_variant_key(expr: str, decay: int) -> str:
     return f"{expr.strip()} [decay={decay}]"
 
 
-def build_decay_batch(expr: str, *, grid: tuple[int, ...] = DECAY_GRID) -> list[dict[str, Any]]:
-    """Decay settings sweep (the cliff test); each point gets a unique key."""
+def build_decay_batch(
+    expr: str, *, grid: tuple[int, ...] | None = None,
+    current_decay: int | None = None,
+) -> list[dict[str, Any]]:
+    """Decay sweep around the SELECTED decay; each point gets a unique key.
+
+    L5: passing ``current_decay`` switches to the relative platform so a slow
+    event factor is never re-tested at decay=0.
+    """
+    if grid is not None:
+        points = tuple(grid)
+    elif current_decay is None:
+        # Backward compatible default: no declared decay -> the legacy fast grid.
+        points = DECAY_GRID
+    else:
+        points = decay_grid_for(current_decay)
     return [
         {
             "key": decay_variant_key(expr, d),
             "expression": expr,
             "settings": {"decay": d},
         }
-        for d in grid
+        for d in points
     ]
 
 
@@ -137,6 +172,7 @@ def audit(
     campaign_dir: str | Path,
     orig_sharpe: float,
     variant_sharpes: dict[str, float] | None = None,
+    current_decay: int | None = None,
 ) -> dict[str, Any]:
     """Build the full audit payload and persist it to audits/robust_<alpha_id>.json.
 
@@ -148,7 +184,8 @@ def audit(
     audits.mkdir(parents=True, exist_ok=True)
 
     neighbors = build_neighbor_grid(expr)
-    decay_batch = build_decay_batch(expr)
+    # L5: the decay cliff is measured on a platform AROUND the selected decay.
+    decay_batch = build_decay_batch(expr, current_decay=current_decay)
     triple = build_triple_batch(expr)
     decay_keys = [item["key"] for item in decay_batch]
     all_variants = neighbors + decay_keys + triple
@@ -212,6 +249,7 @@ def audit(
 
 
 __all__ = [
+    "decay_grid_for",
     "build_neighbor_grid", "build_decay_batch", "decay_variant_key",
     "build_triple_batch", "audit", "DECAY_GRID",
 ]

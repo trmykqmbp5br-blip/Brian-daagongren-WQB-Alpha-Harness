@@ -18,8 +18,12 @@ http:                                  # T02 健壮 HTTP 层
 
 simulation:
   # P0(V5): 单赛道默认硬上限——未传 --max-legs 时也永不为 0（防预算默认关闭）
-  default_track_max_legs: 120            # 单赛道默认腿数硬上限（对齐 AGENTS.md §3.3 的 100-200 次止损节奏）
+  # L7: 单池共用会让探索把预算烧光，然后临门一脚的 FULL 升阶/稳健审计撞 exit 42。
+  # 拆成两个独立账户：探索池 + 出库验证预留池（专款专用）。
+  default_track_max_legs: 100            # 探索+诊断+精修预算池（discovery）
+  audit_reserve_legs: 30                 # 出库验证预留池：仅 --upgrade-full 与 --mode robust 可支取
   default_max_polish_legs_per_seed: 8    # 单父代精修腿数默认上限
+  default_max_diagnose_legs_per_seed: 6  # 单父代控变诊断上限
   # 多回测批大小（旧 Exact-4 已废除）：任意 2..max 条均可整批发 POST，严禁降级单跑
   min_batch_size: 2                    # 单批下限：低于 2 条不得发（禁止 single-sim 降级）
   default_batch_size: 10               # 非 GLB 单区默认 10 条/批
@@ -179,9 +183,10 @@ run_wave:                              # P0: run-wave 接入配额账本与硬�
   default_quick_max_sims: 800          # QUICK 默认上限；实测 8.2 sims/min 下 800 条约 98 分钟，与单次挖掘窗口匹配
 
 escape_ladder:                         # Gap 5: 阶梯逃生阀（全部确定性计数器）
-  atom_stuck_batches: 2                # 连续 N 批卡 LOW_2Y_SHARPE -> ESCAPE_TO_DUAL_RA
-  cooldown_zero_pass_batches: 2        # 同矿连续 N 批零过门 -> ROTATE_TO_COOLDOWN
-  cooldown_min_legs: 32                # 或累计 >=N 腿无全门候选
+  # L7: 原 2/2/32 过早换库——新库动辄上百字段，探针+诊断轮次还没跑完就被判死。
+  atom_stuck_batches: 3                # 连续 N 批卡 LOW_2Y_SHARPE -> ESCAPE_TO_DUAL_RA（先做完中性化/Decay 诊断）
+  cooldown_zero_pass_batches: 4        # 同矿连续 N 批零过门 -> ROTATE_TO_COOLDOWN
+  cooldown_min_legs: 48                # 或累计 >=N 腿无全门候选
   atom_recovery_s_a_max: 0.50          # 30 日 S_A 低于此值开启 ATOM_RECOVERY_PRIORITY
   pyramid_p_max: 67                    # S_P = P/P_max 的金字塔桶总数（Post 34407009062167）
   resume_cooldown_s: 300               # 异常退出后续跑冷却
@@ -189,7 +194,15 @@ escape_ladder:                         # Gap 5: 阶梯逃生阀（全部确定�
   exhaustion_min_legs: 8               # P0-2: 声称"枯竭"前磁盘上至少要有这么多已跑腿数
 
 prodcorr_funnel:                       # Gap 4: ProdCorr 四级漏斗（零额度前置）
-  end_segment_min_sharpe: 1.4          # 近 2–3 年 Sharpe 低于此值淘汰
+  # L5: 单一 1.4 硬卡要求"近 3 年每年都 >=1.4"，是真夏普 2.0 因子也会被年际噪声
+  # 误杀的统计学错误判据。改为「近 3 年均值达通道门槛 + 单年不显著为负」。
+  end_segment_min_sharpe_by_channel:   # 近 3 年均值门槛（按通道）
+    RA: 1.25
+    PPA: 1.00
+    ATOM: 1.10
+    D0: 1.40
+  end_segment_single_year_floor: 0.0   # 近 3 年单年防坍塌底线（<0 才拒）
+  end_segment_min_sharpe: 1.4          # 旧单值兜底（分通道缺项时才用）
   end_segment_stale_days: 60           # 末端停更天数阈值
   batch_cluster_corr: 0.90             # 同批候选 |corr|>=0.90 聚类，每簇 1 名代表查 PC
   pc_lower_bound_ceiling: 0.70         # 三角不等式下限超过此值跳过平台 PC
@@ -504,14 +517,15 @@ delta_distiller:
   stale_alert_hours: 12                # 突破滞留超过这个时长就在 handoff 里标红
 
 # P0 §1.2: 收益质量门（单一边界；core/gates.py 唯一实现）
-income_quality_gate:
-  min_returns: 0.05                 # 年化收益硬下限 5%
+income_quality_gate:              # L5: 风险归一化（Calmar），废除脱离波动率的绝对门槛
+  # 已废除 min_returns: 0.05 与 max_drawdown: 0.10 —— 它们按绝对尺度误杀低波高夏普
+  # 压舱石（returns 4% / dd 1.5% / Calmar 2.67 / Sharpe 2.4）与高收益进攻型因子
+  # （returns 25% / dd 11% / Calmar 2.27）。核心硬门槛改为 Calmar 比率。
+  min_ret_dd_ratio: 1.0             # 核心：returns / drawdown >= 1.0（Calmar）
   min_margin_tvr_product: 100.0     # margin(bp) * turnover(%) >= 100（无 returns 字段时兜底）
-  min_turnover_hard: 0.05           # 换手 < 5% 直接判 LOW_TVR_ZOMBIE
-  low_turnover_warn_below: 0.10     # 5%-10% 告警，要求 returns >= 0.08
-  low_turnover_min_returns: 0.08
-  max_drawdown: 0.10                # 最大回撤硬上限 10%
-  min_ret_dd_ratio: 1.0             # returns / drawdown >= 1.0
+  min_turnover_hard: 0.01           # 对齐平台原生 1% 下限：<1% 才是死因子僵尸
+  low_turnover_warn_below: 0.05     # 1%~5% 仅打 LOW_TURNOVER 信息标签
+  low_turnover_min_returns: 0.02    # 低换手告警档的收益参考线（仅 info）
   stale_trade_when_max_tvr: 0.08    # trade_when(..., -1) 且换手 < 8% 标 STALE_HOLDING_RISK
 
 datafields_cache:
