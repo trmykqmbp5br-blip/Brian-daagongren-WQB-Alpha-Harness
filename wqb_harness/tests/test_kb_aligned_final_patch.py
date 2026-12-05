@@ -1110,6 +1110,51 @@ def test_v10_force_pivot_freezes_the_axis_and_precheck_blocks_it(tmp_path):
     assert not any("axis FROZEN" in e for e in report2.batch_errors), report2.batch_errors
 
 
+def test_v10_stall_streak_is_per_axis_not_campaign_global(tmp_path):
+    """Pivoting to a fresh axis must give it a fresh 5-batch allowance.
+
+    Regression: axis A stalls 5 batches and gets frozen; the miner pivots to
+    axis B and its FIRST bad batch used to inherit the global streak (=6) and
+    get frozen too, emptying the campaign before L3 coverage was possible.
+    """
+    from wqb_harness.brief import _stall_brake
+    from wqb_harness.core.axis_freeze import read_frozen
+
+    camp = tmp_path / "c"
+    camp.mkdir()
+    # Axis A: 5 stalled batches, all rank(ts_delta(close,...)) / SUBINDUSTRY.
+    rows = [
+        {"alpha_id": f"A{i}", "expression": "rank(ts_delta(close,5))",
+         "neutralization": "SUBINDUSTRY", "next_action": "DROP_WEAK",
+         "mode": "explore", "batch": str(i)}
+        for i in range(1, 6)
+    ]
+    _ledger_at(camp, rows)
+    alerts = _stall_brake(camp)
+    assert any("FORCE_PIVOT" in a for a in alerts), alerts
+    assert len(read_frozen(camp)) == 1
+
+    # Miner honestly pivots to axis B (different field family AND skeleton) and
+    # has ONE unproductive batch. It must NOT be frozen -- new axis, streak 0.
+    rows.append({"alpha_id": "B1", "expression": "rank(ts_corr(volume, returns, 20))",
+                 "neutralization": "INDUSTRY", "next_action": "DROP_WEAK",
+                 "mode": "explore", "batch": "6"})
+    _ledger_at(camp, rows)
+    alerts = _stall_brake(camp)
+    assert not any("FORCE_PIVOT" in a for a in alerts), alerts
+    assert len(read_frozen(camp)) == 1, "fresh axis must not be frozen on batch 1"
+
+    # Only after 5 stalled batches on axis B does it freeze too.
+    for i in range(7, 11):
+        rows.append({"alpha_id": f"B{i}", "expression": "rank(ts_corr(volume, returns, 20))",
+                     "neutralization": "INDUSTRY", "next_action": "DROP_WEAK",
+                     "mode": "explore", "batch": str(i)})
+    _ledger_at(camp, rows)
+    alerts = _stall_brake(camp)
+    assert any("FORCE_PIVOT" in a for a in alerts), alerts
+    assert len(read_frozen(camp)) == 2, "axis B freezes only after its own 5 stalls"
+
+
 def test_v10_near_gate_repair_is_exempt_from_the_stall(tmp_path):
     """A live repair round is not a stall - freezing it would kill the best seed."""
     from wqb_harness.brief import _stall_brake
