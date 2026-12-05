@@ -43,9 +43,10 @@ uv run python -m wqb_harness.web.server
 
 - 宪法与规则：[AGENTS.md](AGENTS.md)
 - 文档索引：[docs/README.md](docs/README.md)
-- DEU 结论：[knowledge/canonical/DEU_model.md](knowledge/canonical/DEU_model.md)
+- 平台细则：[wqb_harness/kb/rules/](wqb_harness/kb/rules/)
+- 定版结论纪律：[knowledge/canonical/POLICY.md](knowledge/canonical/POLICY.md)
 - 有效骨架：[knowledge/templates/verified_skeletons.md](knowledge/templates/verified_skeletons.md)
-- 证死清单：[.agents/skills/wqb-repair/references/dead-paths.md](.agents/skills/wqb-repair/references/dead-paths.md)
+- 平台机制死路：[.agents/skills/wqb-repair/references/dead-paths.md](.agents/skills/wqb-repair/references/dead-paths.md)
 - 旧材料归档：[docs/archive/](docs/archive/)（只读，勿照做）
 
 ## 运行期产物（不入库）

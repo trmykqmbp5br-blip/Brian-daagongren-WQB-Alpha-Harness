@@ -14,9 +14,12 @@
 
 ## 结论性知识
 
-- [DEU `model` 域结论](../knowledge/canonical/DEU_model.md)
+- [定版结论收录纪律](../knowledge/canonical/POLICY.md)
 - [已验证表达式骨架](../knowledge/templates/verified_skeletons.md)
-- [证死清单](../.agents/skills/wqb-repair/references/dead-paths.md)
+- [平台机制死路](../.agents/skills/wqb-repair/references/dead-paths.md)
+- 平台细则：[`kb/rules/`](../wqb_harness/kb/rules/)（赛道 / 卫生法 / 探针纪律 / GLB）
+
+> 历史战役跑出的经验结论已按新纪律清除，理由见 POLICY.md 的「清理记录」。
 
 ## 历史归档（只读，勿照做）
 

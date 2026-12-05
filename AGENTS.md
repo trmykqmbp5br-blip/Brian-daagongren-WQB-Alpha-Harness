@@ -162,8 +162,9 @@
   Theme 与 Pyramid 乘数叠加，选道先看 `radar`。
 
 ### 5.2 DEU / ATOM / ASI 备忘
-- 区域/赛道结论读 `knowledge/canonical/` 下对应文档；已证死读
-  `.agents/skills/wqb-repair/references/dead-paths.md`；有效骨架读 `knowledge/templates/verified_skeletons.md`。
+- 平台机制读 `wqb_harness/kb/rules/`；机制死路读 `.agents/skills/wqb-repair/references/dead-paths.md`；
+  有效骨架读 `knowledge/templates/verified_skeletons.md`。`knowledge/canonical/` 只收经复核的定版结论
+  （门槛见其 `POLICY.md`），空目录是正常状态，不要去翻历史战役笔记。
 - ATOM 单数据集免 IS-LADDER、天然高 Margin 低换手；`inst_pnl`/`convert` 会隐式破坏资格。
 - ASI/MEA 迁移目标必须 `maxTrade=ON`；慢信号 `maxTrade=OFF` 豁免不适用 ASI。
 - `wqb_harness/core/portfolio_score.py` 仅作 `campaigns/<id>/alpha-index.tsv` 的 `rank_score`

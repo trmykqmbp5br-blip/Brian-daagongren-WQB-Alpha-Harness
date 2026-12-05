@@ -24,9 +24,20 @@ def _sandbox(tmp_path):
 
 
 def test_kb_status_reports_layers(tmp_path):
+    """Layer 1 must be non-empty, but its SIZE is not a contract.
+
+    The old assertion pinned ">= 4 canonical docs", which was really pinning the
+    five campaign-derived canonical files. Those were removed on purpose (see
+    knowledge/canonical/POLICY.md), so the test now asserts the STRUCTURE: the
+    canonical policy and the skeleton library are present, Layer 2 is empty, and
+    search correctly reports itself as not ready.
+    """
     _cfg, store = _sandbox(tmp_path)
     st = store.kb_status()
-    assert st["layer1_count"] >= 4           # canonical/*.md are in the repo
+    assert st["layer1_count"] >= 2
+    files = [str(f).replace("\\", "/") for f in st["layer1_files"]]
+    assert "canonical/POLICY.md" in files
+    assert "templates/verified_skeletons.md" in files
     assert st["layer2_items"] == 0
     assert st["ready_for_search"] is False
 
@@ -71,8 +82,8 @@ def test_kb_search_fails_closed_on_empty_layer2(tmp_path, monkeypatch):
 
 def test_kb_get_accepts_knowledge_prefix():
     from wqb_harness import cli
-    assert cli.main(["kb", "get", "knowledge/canonical/DEU_model.md", "--lines", "1:2"]) == 0
-    assert cli.main(["kb", "get", "canonical/DEU_model.md", "--lines", "1:2"]) == 0
+    assert cli.main(["kb", "get", "knowledge/canonical/POLICY.md", "--lines", "1:2"]) == 0
+    assert cli.main(["kb", "get", "canonical/POLICY.md", "--lines", "1:2"]) == 0
 
 
 def test_kb_sync_requires_source_dir():

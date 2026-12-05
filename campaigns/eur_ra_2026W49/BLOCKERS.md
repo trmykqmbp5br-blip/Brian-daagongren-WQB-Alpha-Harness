@@ -1,4 +1,1 @@
-[2026-12-05 16:30] uv run wqb state sync-fields --targets EUR/1/TOP800 => exit 1 | WQBAuthError: BRAIN authentication connection failed (SSL UNEXPECTED_EOF_WHILE_READING on POST /authentication). 绕开：跳过字段缓存刷新，改用本地 datafields_cache。
-[2026-12-05 17:05] uv run wqb precheck --mode explore => bucket 4-5f/ts/grp+xsec cooldown 约束（batch2/b5 先后占满该桶），绕开：改写骨架至 ts/xsec、flat/raw、纯 xsec 桶，winner 改用 settings.neutralization=COUNTRY 承载国家轴。
-[2026-12-05 17:12] uv run wqb state save-current --campaign ... (无 --input) => exit 2 用法错误，绕开：手工构建 current_input.json 后成功冻结 sha256=d99299070dec。
-[2026-12-05 16:39] sim --precheck-token 一次性令牌失败一次 (sim FAILED stage=precheck errors=[])，绕开：precheck→sim 同脚本链式执行解决。
+[2026-12-05 21:55] uv run wqb sim --campaign campaigns/eur_ra_2026W49 --draft batch_draft_b8.json --mode explore --live --precheck-token ... --max-legs 8 => exit 42 | TRACK_BUDGET_EXHAUSTED used=8 max=8（b7 修复批已用尽 track 预算 8 腿，b8 探索批 8 腿未能模拟，precheck token b08b400f 已作废）。绕开：按宪法 §0.1 刚性停机交卷。

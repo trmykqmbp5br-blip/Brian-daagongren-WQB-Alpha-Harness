@@ -1,0 +1,26 @@
+{
+  "alpha_index": {
+    "batches": 5,
+    "index_file": "alpha-index.tsv",
+    "rows": 40
+  },
+  "campaign": "deu_2026W49",
+  "do_not_reload": [
+    "batches/",
+    "pnl_store/"
+  ],
+  "extra": {
+    "budget": {
+      "max_legs": 8,
+      "used_legs": 0,
+      "max_polish_legs_per_seed": 8,
+      "status": "ACTIVE",
+      "note": "R2 reset 2026-12-05: round-2 budget 8 legs, per-batch --max-legs 8 mandatory"
+    },
+    "note": "DEU analyst/fundamental/model/pv 四类覆盖; 顶备选 vRZwe9dr(1.45/1.31/27bps) O0RQbMEd(1.52/1.39/30bps) npmxzkMd(1.71/1.29) zqgKjv0E(1.69/1.22)",
+    "region": "DEU",
+    "track": "deu_new_track",
+    "round": 2
+  },
+  "sha256": "c0ed65461adf17a62d2c57a3b29fbdc7bc52bf4179d4708541c6c73238abe787"
+}

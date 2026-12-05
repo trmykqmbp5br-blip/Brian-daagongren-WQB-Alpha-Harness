@@ -666,7 +666,7 @@ def test_kb_get_slice_and_search_summary(tmp_path):
     assert isinstance(rows, list)
     for row in rows:
         assert set(row) == {"item_id", "title", "tags", "snippet_80c"}
-    text = kb.read_doc_slice("canonical/DEU_model.md", 1, 5)
+    text = kb.read_doc_slice("canonical/POLICY.md", 1, 5)
     assert len(text.splitlines()) <= 5
     with pytest.raises(ValueError):
         kb.read_doc_slice("../AGENTS.md", 1, 5)

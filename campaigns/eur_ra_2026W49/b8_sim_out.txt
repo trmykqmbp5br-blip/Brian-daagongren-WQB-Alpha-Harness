@@ -1,0 +1,1 @@
+sim BUDGET TRACK_BUDGET_EXHAUSTED used=8 max=8
