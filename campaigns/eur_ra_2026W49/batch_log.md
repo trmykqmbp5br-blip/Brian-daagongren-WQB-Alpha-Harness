@@ -1,1 +1,11 @@
 - batch_001_results: 8 alphas
+- batch_002_results: 8 alphas
+- batch_003_results: 8 alphas
+- batch_004_results: 8 alphas
+- batch_005_results: 8 alphas
+- batch_006_results: 8 alphas
+- batch_002_results: 8 alphas (anl4/anl11/anl69/fnd28/mdl50/mdl77/pv106) best Sh 0.66
+- batch_003_results: 8 alphas (anl69x2/afs/inst6x2/psm/anl4) best Sh 0.81 e7Nk2vAO + 0.80 QPOZlgmX
+- batch_004_results: 8 alphas (anl69x3/acons/m28/m30/f17) best Sh 0.81 RR9jkEoj
+- batch_005_results: 8 alphas (anl69x8) BREAKTHROUGH 9q8Za72x Sh 1.04/Fit 0.92/Mgn 89bps COUNTRY-axis rank spread; LLEVgd26 0.64/60bps
+- batch_006_results: 8 alphas COUNTRY-neutralization variants all < winner (best 0.61)

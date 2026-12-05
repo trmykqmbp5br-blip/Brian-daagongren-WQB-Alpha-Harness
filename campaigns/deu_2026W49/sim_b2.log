@@ -1,0 +1,2 @@
+sim batch=2 simulated=8 results=batches\batch_002_results.json channel=RA mode=WQBAdapter index=alpha-index.tsv rows=16
+EXIT=0

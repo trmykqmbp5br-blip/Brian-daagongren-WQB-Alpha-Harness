@@ -1,0 +1,5 @@
+- batch_001_results: 8 alphas
+- batch_002_results: 8 alphas
+- batch_003_results: 8 alphas
+- batch_004_results: 8 alphas
+- batch_005_results: 8 alphas

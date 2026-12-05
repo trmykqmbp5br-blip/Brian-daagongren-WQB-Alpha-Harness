@@ -16,3 +16,6 @@
 - batch_016_results: 2 alphas
 - batch_017_results: 2 alphas
 - batch_018_results: 2 alphas
+- batch_019_results: 5 alphas
+- batch_020_results: 5 alphas
+- batch_021_results: 5 alphas

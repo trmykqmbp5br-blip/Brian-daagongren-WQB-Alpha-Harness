@@ -1,0 +1,21 @@
+{
+ "campaign": "eur_ra_2026W49",
+ "alpha_index": {
+  "batches": 6,
+  "index_file": "alpha-index.tsv",
+  "rows": 48
+ },
+ "do_not_reload": [
+  "batches/",
+  "pnl_store/"
+ ],
+ "extra": {
+  "best_candidate": "9q8Za72x",
+  "best_sharpe": 1.04,
+  "best_fitness": 0.92,
+  "best_margin_bps": 89.16,
+  "end_gate": "CLOSE (LOW_SHARPE 1.04 < 1.25)",
+  "last_batch": "batch_006_results.json",
+  "note": "b2-b6 explore RA EUR/TOP800 D1; winner family analyst69 country-axis rank spread"
+ }
+}
