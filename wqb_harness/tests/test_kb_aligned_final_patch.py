@@ -1197,3 +1197,183 @@ def test_v10_legacy_dead_rows_warn_but_do_not_block(tmp_path, monkeypatch):
     monkeypatch.setattr(sg, "DEAD_PATHS_FILE", dp)
     assert sg.dead_path_status(dp.read_text(encoding="utf-8").splitlines()[0]) == "LEGACY"
     assert sg.dead_path_hits(["rank(close)"]) == [("LEGACY", "close")]
+
+# ---------------------------------------------------------------------------
+# V11: three defects that made GLB measurement and the whole robust stage
+# unreachable. Each is a "hard-wired bound that is shorter than reality" bug, so
+# each test asserts the BOUND, not just the happy path.
+# ---------------------------------------------------------------------------
+def test_v11_corr_polling_uses_the_whole_time_budget():
+    """A GLB corr takes 30-120s; the old 4-attempt cap gave up after ~21s.
+
+    Reproduces the reported failure: the platform keeps saying "still computing"
+    past the old attempt cap, then answers. Polling must reach that answer.
+    """
+    from wqb_harness.core.brain_api import _poll_corr_endpoint
+
+    class _Resp:
+        def __init__(self, payload):
+            self.text = json.dumps(payload)
+            self.status_code = 200
+            self.headers = {}
+            self._p = payload
+
+        def json(self):
+            return self._p
+
+    class _Http:
+        def __init__(self, empty_calls):
+            self.calls = 0
+            self.empty_calls = empty_calls
+            self.slept = 0.0
+
+        def _sleep(self, secs):
+            self.slept += secs
+
+        def poll(self, url, *, max_wait_s, done):
+            self.calls += 1
+            if self.calls <= self.empty_calls:
+                # The platform's real "still computing" shape.
+                return _Resp({"schema": {"max": None}, "records": []})
+            return _Resp({"schema": {"max": 0.31}, "records": []})
+
+    # 8 empty answers is well past the old max_retries=4: this is the exact case
+    # that used to surface as NEEDS_EVIDENCE on a healthy GLB factor.
+    http = _Http(empty_calls=8)
+    out = _poll_corr_endpoint(http, "/alphas/X/correlations/self", max_wait_s=60.0)
+    assert out["schema"]["max"] == 0.31
+    assert http.calls == 9
+
+
+def test_v11_corr_backoff_is_the_documented_curve():
+    from wqb_harness.core.brain_api import CORR_BACKOFF_S
+
+    assert CORR_BACKOFF_S == (3.0, 5.0, 8.0, 10.0)
+    assert max(CORR_BACKOFF_S) <= 10.0, "a longer last step wastes the tail of the budget"
+
+
+def test_v11_robust_accepts_a_decay_grid_point(tmp_path):
+    """Every decay grid was rejected: `allowed` held "expr [decay=N]", compared to a
+    BARE expression. Decay lives in settings, so the check must use settings.
+    """
+    from wqb_harness.ast_sandbox import _robust_mode_errors
+    from wqb_harness.robustness_audit import build_decay_batch, decay_grid_for
+
+    expr = "rank(ts_delta(close, 5))"
+    camp = tmp_path / "camp"
+    (camp / "batches").mkdir(parents=True)
+    (camp / "batches" / "batch_001_results.json").write_text(json.dumps({
+        "batch": 1, "results": [{
+            "alpha_id": "P1", "expression": expr,
+            "settings": {"region": "USA", "delay": 1, "decay": 6},
+        }],
+    }), encoding="utf-8")
+
+    grid = decay_grid_for(6)
+    point = grid[len(grid) // 2]
+    draft = {
+        "parent_alpha_id": "P1",
+        "settings": {"region": "USA", "delay": 1, "decay": point},
+        "expressions": [expr],
+    }
+    errors = _robust_mode_errors(draft, load_settings(), camp)
+    assert not errors, errors
+
+
+def test_v11_robust_still_rejects_a_foreign_expression_and_an_off_grid_decay(tmp_path):
+    from wqb_harness.ast_sandbox import _robust_mode_errors
+    from wqb_harness.robustness_audit import decay_grid_for
+
+    expr = "rank(ts_delta(close, 5))"
+    camp = tmp_path / "camp"
+    (camp / "batches").mkdir(parents=True)
+    (camp / "batches" / "batch_001_results.json").write_text(json.dumps({
+        "batch": 1, "results": [{
+            "alpha_id": "P1", "expression": expr,
+            "settings": {"region": "USA", "delay": 1, "decay": 6},
+        }],
+    }), encoding="utf-8")
+    cfg = load_settings()
+
+    foreign = {"parent_alpha_id": "P1",
+               "settings": {"region": "USA", "delay": 1},
+               "expressions": ["rank(ts_mean(volume, 40))"]}
+    assert _robust_mode_errors(foreign, cfg, camp), "robust must stay a closed set"
+
+    # Bare parent expression, but a decay the platform will never be tested at.
+    off = {"parent_alpha_id": "P1",
+           "settings": {"region": "USA", "delay": 1, "decay": 999},
+           "expressions": [expr]}
+    errs = _robust_mode_errors(off, cfg, camp)
+    assert errs and "decay=999" in errs[0], errs
+
+
+def test_v11_robust_decay_points_may_submit_one_expression():
+    """One settings block per multi-sim task means decay points cannot be packed."""
+    from wqb_harness.core.batch_policy import chunk_expressions
+    from wqb_harness.core.wqb_adapter import BatchSizeError, WQBAdapter
+
+    # The ordinary packer still refuses a single expression...
+    with pytest.raises(Exception):
+        chunk_expressions(["rank(close)"], 10, min_size=2)[0][0]
+    # ...and the adapter still refuses it unless the caller opted in.
+    import inspect
+
+    sig = inspect.signature(WQBAdapter.__init__)
+    assert "allow_single_sim" in sig.parameters
+    assert sig.parameters["allow_single_sim"].default is False, (
+        "the single-sim window must be opt-in per construction, never a default"
+    )
+    assert BatchSizeError is not None
+
+def test_v11_empty_selfcorr_payload_records_unknown_not_a_crash(tmp_path, monkeypatch, capsys):
+    """The reported failure: empty /correlations payload -> no signed sidecar.
+
+    parse_prod_corr_payload RAISES on an empty payload (by design). Uncaught, that
+    aborted `gate selfcorr --live` before write_signed_audit ran, so the NEXT step
+    failed with "selfcorr sidecar missing/unsigned" - reporting an unfinished
+    measurement as an integrity violation, on a healthy GLB factor.
+    """
+    from wqb_harness import cli as cli_mod
+    import wqb_harness.core.wqb_adapter as adapter_mod
+
+    camp = tmp_path / "c"
+    (camp / "batches").mkdir(parents=True)
+    (camp / "batches" / "batch_001_results.json").write_text(json.dumps({
+        "batch": 1, "results": [{
+            "alpha_id": "G1", "expression": "rank(close)",
+            "settings": {"region": "USA", "delay": 1, "universe": "TOP3000"},
+            "sharpe": 1.9, "pnl_series": {"2024-01-01": 0.0, "2024-01-02": 1.0},
+        }],
+    }), encoding="utf-8")
+
+    class _FakeAdapter:
+        def __init__(self, *a, **kw):
+            pass
+
+        def check_self_correlation(self, alpha_id):
+            # Exactly what the real parser does for an empty payload.
+            raise ValueError("Empty production correlation DataFrame (NEEDS_EVIDENCE)")
+
+    monkeypatch.setattr(adapter_mod, "WQBAdapter", _FakeAdapter)
+    monkeypatch.setattr(cli_mod, "create_session_cached",
+                        lambda *a, **kw: None, raising=False)
+    import wqb_harness.core.auth as auth_mod
+
+    monkeypatch.setattr(auth_mod, "create_session_cached", lambda *a, **kw: None)
+
+    rc = cli_mod.main([
+        "gate", "selfcorr", "--alpha-id", "G1", "--campaign", str(camp),
+        "--channel", "RA", "--live",
+    ])
+    # The command must COMPLETE (with a non-PASS verdict), not blow up.
+    assert rc in (0, 1), rc
+    audit = camp / "audits" / "selfcorr_G1.json"
+    assert audit.is_file(), "an empty payload must still leave a signed sidecar"
+    from wqb_harness.core.task_exchange import verify_signed_audit
+
+    ok, payload, why = verify_signed_audit(audit)
+    assert ok, why
+    assert str(payload.get("verdict")).upper() == "UNKNOWN"
+    # And it must NOT carry a fabricated number.
+    assert payload.get("max_corr") is None

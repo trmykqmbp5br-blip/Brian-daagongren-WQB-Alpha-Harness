@@ -82,78 +82,126 @@ def get_alpha_yearly_stats(http: BrainHttp, alpha_id: str, *, max_wait_s: float 
     return []
 
 
-def get_prod_corr_with_headers(
-    http: BrainHttp,
-    alpha_id: str,
-    *,
-    max_wait_s: float = 15.0,
-    max_retries: int = 4,
-    retry_delay_s: float = 3.0,
-) -> tuple[Any, dict[str, str]]:
-    """Fetch production correlation with bounded transient-empty retries.
+# Correlation endpoints are ASYNC on the platform: a GLB factor routinely needs
+# 30-120s before /correlations/* returns a real payload, and in between it serves
+# an empty body or a still-computing record set. Retrying a FIXED number of times
+# (4 x geometric 3/6/12s = 21s) therefore gave up while the platform was still
+# working, and the empty payload surfaced as NEEDS_EVIDENCE - a measurement
+# failure reported as a verdict. The budget is now TIME-based: keep polling until
+# max_wait_s is spent, honouring Retry-After when the platform sends one.
+CORR_DEFAULT_WAIT_S = 180.0
+CORR_BACKOFF_S = (3.0, 5.0, 8.0, 10.0)   # then stays at the last value
 
-    Default budget is ~15s (was 80s with 5x20s). Retries back off geometrically
-    and stop early when the empty payload is stable (no sign of progressing),
-    which avoids burning the whole budget on alphas that will never get a corr.
+
+def _corr_empty(payload: Any, raw_text: str, status_code: int) -> bool:
+    """Is this response a transient "still computing" state?
+
+    Only an EMPTY body, a 202, or a payload that EXPLICITLY reports `max: null`
+    with no records means the platform is still working. A payload that simply
+    does not carry the `max` key (e.g. the multi-sim `{results, count, children}`
+    envelope) is a real answer from a different endpoint shape - treating it as
+    transient made the (now time-based) loop spin for the whole budget.
+    """
+    if not (raw_text or "").strip() or status_code == 202:
+        return True
+    if not isinstance(payload, dict) or not payload:
+        return True
+    schema = payload.get("schema") if isinstance(payload.get("schema"), dict) else {}
+    # A NUMERIC max is a real answer, whatever else the envelope carries.
+    for value in (payload.get("max"), schema.get("max")):
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return False
+    # No number yet. Two shapes still mean "computing":
+    #   * a `records` key that is empty (the endpoint exists but has no rows yet);
+    #   * an explicit `max: null` (the field is there, the value is not).
+    # A payload with NEITHER key is a different endpoint shape (e.g. the multi-sim
+    # {results, count, children} envelope) and must be returned as-is - treating it
+    # as transient made the time-based loop spin for the whole budget.
+    if "records" in payload or "records" in schema:
+        return True
+    if "max" in payload or "max" in schema:
+        return True
+    return False
+
+
+def _poll_until_payload(
+    http: BrainHttp,
+    path: str,
+    *,
+    max_wait_s: float,
+    attempt_cap: int | None = None,
+) -> tuple[Any, dict[str, str]]:
+    """Poll one correlation endpoint until it yields a payload or the time is up.
+
+    ``attempt_cap`` exists only for callers that pass an explicitly tiny budget
+    (tests); the production paths are bounded by TIME, never by attempt count.
     """
     import time
 
-    elapsed = 0.0
+    budget = max(1.0, float(max_wait_s))
+    deadline = time.monotonic() + budget
     last_payload: Any = {}
     last_headers: dict[str, str] = {}
     sleep_fn = getattr(http, "_sleep", None) or time.sleep
-
-    for attempt in range(max(1, int(max_retries))):
-        remaining = max(1.0, float(max_wait_s) - elapsed)
+    attempt = 0
+    last_now = time.monotonic()
+    while True:
+        remaining = max(1.0, deadline - time.monotonic())
         resp = http.poll(
-            API + "/alphas/" + alpha_id + "/correlations/prod",
+            API + path,
             max_wait_s=remaining,
-            done=lambda r: bool((r.text or "").strip()) and float((getattr(r, "headers", None) or {}).get("Retry-After", 0) or 0) <= 0,
+            done=lambda r: bool((r.text or "").strip())
+                          and float((getattr(r, "headers", None) or {}).get("Retry-After", 0) or 0) <= 0,
         )
         raw_text = (getattr(resp, "text", "") or "").strip()
         status_code = int(getattr(resp, "status_code", 200) or 200)
         last_headers = dict(getattr(resp, "headers", None) or {})
-        payload: Any = resp.json() if raw_text else {}
-
-        is_transient_empty = False
-        if not raw_text or status_code == 202:
-            is_transient_empty = True
-        elif isinstance(payload, dict):
-            schema = payload.get("schema") if isinstance(payload.get("schema"), dict) else {}
-            records = payload.get("records")
-            if payload.get("max") is None and schema.get("max") is None and not records:
-                is_transient_empty = True
-
-        last_payload = payload
-        if not is_transient_empty:
-            return payload, last_headers
-
-        if attempt + 1 >= int(max_retries) or elapsed >= float(max_wait_s):
+        try:
+            last_payload = resp.json() if raw_text else {}
+        except ValueError:
+            last_payload = {}
+        if not _corr_empty(last_payload, raw_text, status_code):
+            return last_payload, last_headers
+        attempt += 1
+        left = deadline - time.monotonic()
+        if left <= 0 or (attempt_cap is not None and attempt >= int(attempt_cap)):
             break
-        # Geometric backoff: 3s, 6s, 12s ... clipped by remaining budget.
-        wait_s = min(float(retry_delay_s) * (2 ** attempt), max(0.0, float(max_wait_s) - elapsed))
-        if wait_s > 0:
-            sleep_fn(wait_s)
-            elapsed += wait_s
+        retry_after = float(last_headers.get("Retry-After", 0) or 0)
+        if retry_after > 0:
+            wait_s = min(retry_after, left)
+        else:
+            step = CORR_BACKOFF_S[min(attempt - 1, len(CORR_BACKOFF_S) - 1)]
+            wait_s = min(step, left)
+        if wait_s <= 0:
+            break
+        sleep_fn(wait_s)
     return last_payload, last_headers
+
+
+def get_prod_corr_with_headers(
+    http: BrainHttp,
+    alpha_id: str,
+    *,
+    max_wait_s: float = CORR_DEFAULT_WAIT_S,
+) -> tuple[Any, dict[str, str]]:
+    """Fetch production correlation, polling for as long as the budget allows.
+
+    See the CORR_DEFAULT_WAIT_S note: the old bound was ~15-21s, which is shorter
+    than the platform's own compute time for GLB factors.
+    """
+    return _poll_until_payload(
+        http, "/alphas/" + alpha_id + "/correlations/prod", max_wait_s=max_wait_s,
+    )
 
 
 def get_prod_corr(
     http: BrainHttp,
     alpha_id: str,
     *,
-    max_wait_s: float = 15.0,
-    max_retries: int = 4,
-    retry_delay_s: float = 3.0,
+    max_wait_s: float = CORR_DEFAULT_WAIT_S,
 ) -> Any:
-    """Fetch production correlation with bounded (~15s) transient-empty retries."""
-    payload, _ = get_prod_corr_with_headers(
-        http,
-        alpha_id,
-        max_wait_s=max_wait_s,
-        max_retries=max_retries,
-        retry_delay_s=retry_delay_s,
-    )
+    """Production correlation payload (time-bounded, not attempt-bounded)."""
+    payload, _ = get_prod_corr_with_headers(http, alpha_id, max_wait_s=max_wait_s)
     return payload
 
 
@@ -165,46 +213,18 @@ def _abort_kwargs(http: BrainHttp, abort_event: Any | None) -> dict[str, Any]:
 
 def _poll_corr_endpoint(
     http: BrainHttp, path: str, *, max_wait_s: float = 300.0,
-    max_retries: int = 4, retry_delay_s: float = 3.0,
 ) -> Any:
-    """FIX(#8): poll a correlation endpoint with bounded empty-payload retries.
+    """Poll a correlation endpoint until it settles or the TIME budget is spent.
 
     A 200 with an empty body or a still-computing records set is a transient
-    state; retry up to max_retimes honoring Retry-After, then return the empty
-    payload so the caller reports UNKNOWN / NEEDS_EVIDENCE (never a faked 0.0).
+    state - the platform is still computing, which for self/power-pool routinely
+    takes 30-120s. The previous attempt cap (4 tries, ~21s total) cut that short
+    and returned an empty payload, so the caller reported NEEDS_EVIDENCE for a
+    measurement that simply had not finished. Returning empty after the FULL
+    budget is still correct: the caller reports UNKNOWN, never a faked 0.0.
     """
-    import time
-
-    elapsed = 0.0
-    sleep_fn = getattr(http, "_sleep", None) or time.sleep
-    last: Any = {}
-    for attempt in range(max(1, int(max_retries))):
-        remaining = max(1.0, float(max_wait_s) - elapsed)
-        resp = http.poll(
-            API + path,
-            max_wait_s=remaining,
-            done=lambda r: bool((r.text or "").strip())
-                          and float((getattr(r, "headers", None) or {}).get("Retry-After", 0) or 0) <= 0,
-        )
-        headers = dict(getattr(resp, "headers", None) or {})
-        raw = (getattr(resp, "text", "") or "").strip()
-        last = resp.json() if raw else {}
-        transient = not raw
-        if isinstance(last, dict) and last:
-            schema = last.get("schema") if isinstance(last.get("schema"), dict) else {}
-            if last.get("max") is None and schema.get("max") is None and not last.get("records"):
-                transient = True
-        if not transient:
-            return last
-        if attempt + 1 >= int(max_retries) or elapsed >= float(max_wait_s):
-            break
-        retry_after = float(headers.get("Retry-After", 0) or 0)
-        wait_s = min(retry_after or float(retry_delay_s) * (2 ** attempt),
-                     max(0.0, float(max_wait_s) - elapsed))
-        if wait_s > 0:
-            sleep_fn(wait_s)
-            elapsed += wait_s
-    return last
+    payload, _ = _poll_until_payload(http, path, max_wait_s=max_wait_s)
+    return payload
 
 
 def get_self_corr(http: BrainHttp, alpha_id: str, *, max_wait_s: float = 300.0) -> Any:

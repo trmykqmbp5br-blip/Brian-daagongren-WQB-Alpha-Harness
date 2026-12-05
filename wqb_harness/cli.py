@@ -891,15 +891,40 @@ def main(argv: list[str] | None = None) -> int:
 
                 _cfg = _get_cfg()  # FIX: single config source for the SC ceiling.
                 adapter = WQBAdapter(config=_cfg, session=create_session_cached(_cfg))
-                self_corr_val = adapter.check_self_correlation(alpha_id)
                 source = "platform_live"
                 sc_max = self_corr_hard_max(_cfg)
-                result = {
-                    "verdict": "PASS" if self_corr_val < sc_max else "REJECT",
-                    "max_corr": self_corr_val, "self_corr": self_corr_val,
-                    "limit": sc_max,
-                    "source": source, "evidence_rows": [], "missing_count": 0,
-                }
+                # parse_prod_corr_payload RAISES on an empty/pending payload
+                # (NEEDS_EVIDENCE) precisely so a missing measurement is never
+                # fabricated as 0.0. Uncaught, that exception aborted the whole
+                # command: no signed audits/selfcorr_<id>.json was ever written, and
+                # the NEXT step (prodcorr) then failed with "selfcorr sidecar
+                # missing/unsigned (audit_hmac_mismatch)" - reporting a measurement
+                # that had not finished as an integrity violation. Catch it, record
+                # UNKNOWN, and let the sidecar carry that honest fact.
+                try:
+                    self_corr_val = adapter.check_self_correlation(alpha_id)
+                except Exception as exc:  # noqa: BLE001 - any failure means UNMEASURED
+                    print(f"gate selfcorr WARN: live query yielded no payload ({exc})",
+                          file=sys.stderr)
+                    self_corr_val = None
+                if self_corr_val is None:
+                    result = {
+                        "verdict": "UNKNOWN",
+                        "max_corr": None,
+                        "self_corr": None,
+                        "limit": sc_max,
+                        "source": source,
+                        "evidence_rows": [],
+                        "missing_count": 1,
+                        "reason": "platform returned no self-correlation payload",
+                    }
+                else:
+                    result = {
+                        "verdict": "PASS" if self_corr_val < sc_max else "REJECT",
+                        "max_corr": self_corr_val, "self_corr": self_corr_val,
+                        "limit": sc_max,
+                        "source": source, "evidence_rows": [], "missing_count": 0,
+                    }
             else:
                 if not os_pnls and sims:
                     # Local OS PnL cache (4-year window) from SQLite.
@@ -978,8 +1003,22 @@ def main(argv: list[str] | None = None) -> int:
                         file=sys.stderr,
                     )
                     return EXIT_PRODCORR_BUSY
+                except Exception as exc:  # noqa: BLE001 - empty payload = UNMEASURED
+                    # Same contract as selfcorr: a payload that is still computing
+                    # raises rather than returning 0.0, and that must land as
+                    # UNKNOWN below, not as an aborted command with no audit.
+                    print(f"gate prodcorr WARN: live query yielded no payload ({exc})",
+                          file=sys.stderr)
+                    prod_corr_val = None
                 if str(getattr(args, "channel", "RA")).upper() == "PPA":
-                    ppac_val = adapter.check_power_pool_correlation(alpha_id)
+                    try:
+                        ppac_val = adapter.check_power_pool_correlation(alpha_id)
+                    except Exception as exc:  # noqa: BLE001
+                        print(
+                            f"gate prodcorr WARN: no power-pool payload ({exc})",
+                            file=sys.stderr,
+                        )
+                        ppac_val = None
             result = qg.prodcorr(sims[0] if sims else SimResult(
                 expression="", settings=SimSettings()
             ), prod_corr=prod_corr_val)

@@ -792,8 +792,22 @@ def _robust_mode_errors(
         decay = 0
     allowed: set[str] = set(build_neighbor_grid(expr))
     allowed |= set(build_triple_batch(expr))
-    for point in build_decay_batch(expr, current_decay=decay):
-        allowed.add(decay_variant_key(expr, int(point["settings"]["decay"])))
+
+    # A decay sweep keeps the EXPRESSION identical and varies settings.decay, so a
+    # decay point is identified by the (expression, decay) PAIR - never by the
+    # expression string alone. The old code added `decay_variant_key(expr, d)`
+    # (= "expr [decay=N]") to `allowed` and then compared the DRAFT's bare
+    # expression against it, so the two could never match and 100% of decay grids
+    # were rejected as "foreign". Decay is judged on the settings channel below.
+    allowed_decays: set[int] = {
+        int(point["settings"]["decay"])
+        for point in build_decay_batch(expr, current_decay=decay)
+    }
+    draft_settings = draft.get("settings") or {}
+    try:
+        draft_decay = int(draft_settings.get("decay") or 0)
+    except (TypeError, ValueError):
+        draft_decay = 0
 
     exprs = [str(e) for e in (draft.get("expressions") or [])]
     if not exprs:
@@ -801,12 +815,23 @@ def _robust_mode_errors(
             str(it.get("expression") or "") if isinstance(it, dict) else str(it)
             for it in (draft.get("batch") or [])
         ]
+    # Only a BARE expression equal to the parent is a legal decay point; anything
+    # else (a neighbour or triple variant) must match the expression set exactly.
+    is_decay_point = bool(exprs) and all(e.strip() == expr.strip() for e in exprs if e)
+    if is_decay_point and draft_decay in allowed_decays:
+        return errors
+    for point in build_decay_batch(expr, current_decay=decay):
+        allowed.add(decay_variant_key(expr, int(point["settings"]["decay"])))
     for e in exprs:
         if e and e not in allowed:
             errors.append(
                 "--mode robust only accepts deterministic audit variants "
                 "(neighbour grid / decay platform / rank-sign-winsorize triple); "
                 f"rejected foreign expression: {e[:80]}"
+                + (
+                    f" (decay={draft_decay} is not in the platform {sorted(allowed_decays)})"
+                    if is_decay_point else ""
+                )
             )
             break
     return errors

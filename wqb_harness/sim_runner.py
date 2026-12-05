@@ -532,7 +532,14 @@ def run_sim(
             from wqb_harness.core.wqb_adapter import WQBAdapter
 
             session = create_session_cached(cfg)
-            adapter = WQBAdapter(config=cfg, storage=history_storage, session=session)
+            # §2.2: a robust decay sweep submits one point per task, because the
+            # platform shares one settings block per multi-sim and decay lives in
+            # settings. The flag is scoped to this construction - no other caller
+            # gets a single-expression window.
+            adapter = WQBAdapter(
+                config=cfg, storage=history_storage, session=session,
+                allow_single_sim=(str(mode) == "robust"),
+            )
 
             # 401 -> drop the shared session cache and re-login exactly once.
             def _reauth_once() -> None:
@@ -547,7 +554,17 @@ def run_sim(
 
             adapter = DryRunWQBAdapter(data_dir=camp, config=cfg)
     _min, _default, max_size = batch_bounds(cfg, settings.region)
-    chunks, _remainder = chunk_expressions(accepted, max_size, min_size=_min)
+    if str(mode) == "robust" and len(accepted) < _min:
+        # §2.2: a robust decay sweep varies settings.decay one point at a time, so a
+        # single-point batch is the NORMAL shape here, not a violation. The platform
+        # shares one settings block per multi-sim task, which is exactly why decay
+        # points cannot be packed together - refusing <2 would make the whole grid
+        # unreachable. The adapter accepts a one-expression task for this mode only;
+        # a single-sim is still refused everywhere else (see chunk_expressions).
+        chunks = [[e] for e in accepted]
+        _remainder: list[str] = []
+    else:
+        chunks, _remainder = chunk_expressions(accepted, max_size, min_size=_min)
     if _remainder:
         return {
             "ok": False, "stage": "pack",

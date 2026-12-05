@@ -170,6 +170,8 @@ def test_corr_retry_on_empty_then_valid():
             return _Resp(json.dumps({"schema": {"max": 0.31}, "records": []}))
 
     http = _Http()
-    out = _poll_corr_endpoint(http, "/alphas/X/correlations/self", retry_delay_s=0.01)
+    # The default budget (300s) is a TIME bound now; the fake returns instantly, so
+    # this exercises the transient-empty retry, not a sleep schedule.
+    out = _poll_corr_endpoint(http, "/alphas/X/correlations/self", max_wait_s=5.0)
     assert out["schema"]["max"] == 0.31
     assert http.calls == 2

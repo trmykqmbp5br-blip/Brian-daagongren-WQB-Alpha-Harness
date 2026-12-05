@@ -562,6 +562,7 @@ class WQBAdapter:
         storage: Any | None = None,
         enforce_official_settings: bool = False,
         region: str | None = None,
+        allow_single_sim: bool = False,
     ) -> None:
         self.cfg = config if config is not None else load_settings(config_path)
         self.data_dir = Path(data_dir) if data_dir is not None else DEFAULT_DATA_DIR
@@ -574,6 +575,8 @@ class WQBAdapter:
         self._credentials = credentials
         self.storage = storage
         self.enforce_official_settings = enforce_official_settings
+        # Only a robust decay sweep sets this (see _submit_multi_simulation_impl).
+        self.allow_single_sim = bool(allow_single_sim)
         # KB 44644492783255: the remaining daily simulation count rides ONLY the
         # batch-submit POST response headers, so it is captured here and stashed in
         # ``daemon_state`` for QuotaGuard even when wave_executor owns the ledger.
@@ -990,7 +993,17 @@ class WQBAdapter:
             self._sync_pool_limit()
 
         min_size, _default_size, max_size = batch_bounds(self.cfg, shared_settings.region)
-        if not (min_size <= len(expressions) <= max_size):
+        # A robust decay sweep varies settings.decay ONE POINT AT A TIME, and the
+        # platform shares a single settings block across a multi-sim task - so decay
+        # points physically cannot be packed together. Refusing len==1 here made the
+        # entire decay grid unreachable, which is why every robust run died on the
+        # batch window instead of measuring anything.
+        #
+        # The exemption is OPT-IN per call, never a relaxed default: a one-expression
+        # task is still refused for every ordinary submit, so "single-alpha
+        # degradation" (an accidental drop to one sim) stays impossible.
+        _single_ok = bool(getattr(self, "allow_single_sim", False)) and len(expressions) == 1
+        if not (_single_ok or min_size <= len(expressions) <= max_size):
             raise BatchSizeError(
                 f"Multi-simulation requires {min_size}..{max_size} expressions for region "
                 f"{shared_settings.region}, got {len(expressions)}. "
