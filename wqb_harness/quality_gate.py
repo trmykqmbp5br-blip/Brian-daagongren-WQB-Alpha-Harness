@@ -877,10 +877,31 @@ def selfcorr(
     candidate: SimResult,
     os_pnls: dict[str, dict[str, float]],
     *, cfg: dict[str, Any] | None = None,
+    region_book_verified_empty: bool = False,
 ) -> dict[str, Any]:
-    """Local vectorized SelfCorr (max + min), dual-mode aware."""
+    """Local vectorized SelfCorr (max + min), dual-mode aware.
+
+    A newly opened region (GLB / EUR / ASI) has no submitted OS alphas yet.
+    With an EMPTY correlation pool the platform self-correlation is exactly
+    0.0, so treating "no OS book" as UNKNOWN deadlocks every candidate in those
+    regions. The caller may pass region_book_verified_empty=True ONLY when it
+    has verified the local OS ledger is synced (non-empty globally) yet this
+    region genuinely holds 0 alphas. Without that proof the gate stays closed.
+    """
     cfg = cfg or load_settings()
-    if not candidate.pnl_series or not os_pnls:
+    if not candidate.pnl_series:
+        return {
+            "verdict": "UNKNOWN", "reason": "missing candidate PnL",
+            "evidence_rows": [], "missing_count": 1,
+        }
+    if not os_pnls:
+        if region_book_verified_empty:
+            return {
+                "verdict": "PASS", "max_corr": 0.0, "min_corr": 0.0,
+                "limit": self_corr_hard_max(cfg),
+                "source": "local_empty_region_book",
+                "evidence_rows": [], "missing_count": 0,
+            }
         return {
             "verdict": "UNKNOWN", "reason": "missing PnL or OS book",
             "evidence_rows": [], "missing_count": 1,

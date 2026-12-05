@@ -941,7 +941,18 @@ def main(argv: list[str] | None = None) -> int:
                     os_pnls = _storage.get_os_pnls(
                         str(sims[0].settings.region), delay=sims[0].settings.delay
                     )
-                result = qg.selfcorr(sims[0], os_pnls)
+                # A verified-empty region: local OS ledger IS synced (holds
+                # alphas elsewhere) yet this region has 0 rows. The platform
+                # self-correlation pool is empty -> 0.0; allow qg.selfcorr to
+                # sign a PASS instead of deadlocking a newly opened region.
+                _region_empty_verified = bool(
+                    not os_pnls and sims
+                    and _SM(config=_ls()).get_all_os_pnls()
+                )
+                result = qg.selfcorr(
+                    sims[0], os_pnls,
+                    region_book_verified_empty=_region_empty_verified,
+                )
                 result["source"] = source
                 self_corr_val = result.get("max_corr")
         elif cmd == "prodcorr":

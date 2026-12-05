@@ -1110,6 +1110,32 @@ def test_v10_force_pivot_freezes_the_axis_and_precheck_blocks_it(tmp_path):
     assert not any("axis FROZEN" in e for e in report2.batch_errors), report2.batch_errors
 
 
+def test_selfcorr_empty_region_verified_vs_unknown():
+    """A verified-empty region gets PASS/0.0; an unsynced book stays UNKNOWN."""
+    from wqb_harness.quality_gate import selfcorr
+
+    cand = _sim()
+    pnls = {"OS1": _healthy_pnls(400)}
+    # No candidate PnL -> always UNKNOWN, even when the book is verified empty.
+    no_pnl = _sim(pnl_series={})
+    assert selfcorr(no_pnl, {}, region_book_verified_empty=True)["verdict"] == "UNKNOWN"
+
+    # Empty book WITHOUT proof -> fail-closed UNKNOWN.
+    unknown = selfcorr(cand, {})
+    assert unknown["verdict"] == "UNKNOWN"
+
+    # Verified empty book -> deterministic PASS / 0.0 (empty correlation pool).
+    passed = selfcorr(cand, {}, region_book_verified_empty=True)
+    assert passed["verdict"] == "PASS"
+    assert passed["max_corr"] == 0.0
+    assert passed["min_corr"] == 0.0
+    assert passed.get("source") == "local_empty_region_book"
+    assert passed["missing_count"] == 0
+
+    # A real OS book still takes the normal vectorized path.
+    assert selfcorr(cand, pnls)["verdict"] in {"PASS", "REJECT"}
+
+
 def test_v10_stall_streak_is_per_axis_not_campaign_global(tmp_path):
     """Pivoting to a fresh axis must give it a fresh 5-batch allowance.
 

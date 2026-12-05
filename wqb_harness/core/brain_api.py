@@ -144,6 +144,7 @@ def _poll_until_payload(
     last_headers: dict[str, str] = {}
     sleep_fn = getattr(http, "_sleep", None) or time.sleep
     attempt = 0
+    stable_empty_polls = 0
     # Single-layer polling: the old inner http.poll(max_wait_s=remaining) clamped
     # the remaining time to >=1.0s and raised WQBPollTimeoutError just before the
     # response arrived, turning a slow correlation into a 1.0s timeout. One GET per
@@ -158,6 +159,28 @@ def _poll_until_payload(
             last_payload = resp.json() if raw_text else {}
         except ValueError:
             last_payload = {}
+        # A 200 JSON with records: [] and NO Retry-After is a settled EMPTY
+        # pool (new regions with no submitted OS alphas), not a "still
+        # computing" state. Two stable consecutive empty reads avoid burning
+        # the whole time budget waiting for rows that will never arrive.
+        _schema = last_payload.get("schema") if isinstance(last_payload, dict) else None
+        _is_stable_empty = (
+            status_code == 200
+            and not last_headers.get("Retry-After")
+            and isinstance(last_payload, dict)
+            and isinstance(last_payload.get("records"), list)
+            and not last_payload["records"]
+            # A still-computing payload carries schema.max=None (or max=None).
+            # A genuinely empty correlation pool has NO max field at all.
+            and "max" not in last_payload
+            and not (isinstance(_schema, dict) and "max" in _schema)
+        )
+        if _is_stable_empty:
+            stable_empty_polls += 1
+            if stable_empty_polls >= 2:
+                return last_payload, last_headers
+        else:
+            stable_empty_polls = 0
         if not _corr_empty(last_payload, raw_text, status_code):
             return last_payload, last_headers
         attempt += 1
