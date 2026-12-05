@@ -213,9 +213,15 @@ def main(argv: list[str] | None = None) -> int:
 
         _pmode = getattr(args, "mode", "probe")
         # T1.4: repair mode must know which campaign to audit for round/gap limits.
-        if _pmode == "repair" and not getattr(args, "campaign", None):
-            print("precheck FAILED: --mode repair requires --campaign", file=sys.stderr)
-            return 2
+        if _pmode in {"explore", "repair"} and not getattr(args, "campaign", None):
+            # Fall back to the newest campaign so precheck and sim share one
+            # campaign_dir for cooldown/hot/template checks.
+            from wqb_harness.brief import _latest_campaign
+            _auto = _latest_campaign()
+            if _auto is None:
+                print(f"precheck FAILED: --mode {_pmode} requires --campaign", file=sys.stderr)
+                return 2
+            args.campaign = str(_auto)
         # T1.2: explore/repair default to fail-closed catalogue; probe stays lenient
         # unless the operator explicitly opts in with --strict-catalogue.
         _strict = bool(getattr(args, "strict_catalogue", False)) or _pmode in {"explore", "repair"}
@@ -287,8 +293,11 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         if _tok:
             from wqb_harness.core.precheck_token import verify_token
+            # FIX(#1/#5): only verify the signature here; consume the token
+            # later in run_sim just before the real adapter submission.
             _ok, _reason = verify_token(
                 _tok, args.draft, channel=args.channel, mode=getattr(args, "mode", "probe"),
+                consume=False,
             )
             if not _ok:
                 print(f"sim FAILED stage=precheck_token reason={_reason}", file=sys.stderr)
@@ -304,6 +313,9 @@ def main(argv: list[str] | None = None) -> int:
             mode=getattr(args, "mode", "probe"),  # FIX: pass mode through to precheck
             sim_mode=getattr(args, "sim_mode", None),
             max_legs=getattr(args, "max_legs", None),
+            precheck_token=_tok if _live else None,
+            token_channel=args.channel,
+            token_mode=getattr(args, "mode", "probe"),
         )
         if result.get("stage") == "budget":
             print(f"sim BUDGET {result.get('code')} "
@@ -382,26 +394,34 @@ def main(argv: list[str] | None = None) -> int:
                 raw = raw["results"]
             items = raw if isinstance(raw, list) else [raw]
             sims = [SimResult.model_validate(i) for i in items]
-        # FIX(68ee2fa): selfcorr with only --alpha-id (no --input/--live) must
-        # resolve the SimResult from the campaign's batch_*_results.json instead
-        # of blowing up on sims[0] with IndexError.
-        if (not sims and cmd == "selfcorr" and not getattr(args, "live", False)
-                and getattr(args, "alpha_id", None) and getattr(args, "campaign", None)):
-            _want = str(args.alpha_id)
+        # FIX(#4): every gate subcommand can load SimResults from a campaign
+        # when --input is omitted. With --alpha-id, select that alpha; otherwise
+        # load the newest batch_*_results.json in full (matches _next_cmd output).
+        if (not sims and cmd in {"screen", "prune", "end-gate", "selfcorr", "evidence"}
+                and getattr(args, "campaign", None)):
+            _want = str(getattr(args, "alpha_id", None) or "")
+            _batches = sorted((Path(args.campaign) / "batches").glob("batch_*_results.json"))
             _hits: list[SimResult] = []
-            for _bf in sorted((Path(args.campaign) / "batches").glob("batch_*_results.json")):
-                try:
-                    _payload = _json.loads(_bf.read_text(encoding="utf-8-sig"))
-                except (OSError, ValueError):
-                    continue
-                for _rec in (_payload.get("results", []) if isinstance(_payload, dict) else []):
-                    if str(_rec.get("alpha_id")) == _want:
-                        _hits.append(SimResult.model_validate(_rec))
-            if _hits:
+            if _want:
+                for _bf in _batches:
+                    try:
+                        _payload = _json.loads(_bf.read_text(encoding="utf-8-sig"))
+                    except (OSError, ValueError):
+                        continue
+                    for _rec in (_payload.get("results", []) if isinstance(_payload, dict) else []):
+                        if str(_rec.get("alpha_id")) == _want:
+                            _hits.append(SimResult.model_validate(_rec))
+                if not _hits:
+                    print(f"gate: alpha_id={_want} not found in campaign batches", file=sys.stderr)
+                    return 2
                 sims = _hits[:1]
-            else:
-                print(f"gate: alpha_id={_want} not found in campaign batches", file=sys.stderr)
-                return 2
+            elif _batches:
+                try:
+                    _payload = _json.loads(_batches[-1].read_text(encoding="utf-8-sig"))
+                    _recs = _payload.get("results", []) if isinstance(_payload, dict) else []
+                    sims = [SimResult.model_validate(r) for r in _recs]
+                except (OSError, ValueError):
+                    pass
         if not sims and not _no_input:
             print("gate: empty input", file=sys.stderr)
             return 2

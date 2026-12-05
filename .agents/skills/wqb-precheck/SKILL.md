@@ -11,19 +11,19 @@ description: Deterministic pre-simulation guard. Activate before any expression 
 ## 输入契约
 - `campaigns/<id>/batch_draft.json`（`expressions` 或 `batch`）+ `--channel RA|ATOM|PPA`。
 - 单字段 Pure ATOM 双标可加 `--allow-ppa-dual`（或 `delay==0` 自动豁免），免于为躲强制分流硬堆 9+ 算子。
-- `--mode probe|explore|repair`（默认 probe）：explore 触发 5 模板+3 原创+骨架 ≥4 硬配额；repair 为近门腿打磨（≤3 轮、差距 ≤10%）。
+- `--mode probe|explore|repair`（默认 probe）：explore 触发 模板≤50%（AST 骨架实测） + 原创/空桶≥4 + AST 多样性硬门；repair 为近门腿打磨（≤3 轮、差距 ≤10%）。
 - 配额与令牌 TTL 取自 `settings.yaml -> expression_gate`（`precheck_token_ttl_s: 900`）。
 
 ## 核心命令（precheck → sim）
 ```bash
 # 1) 预检：ok 时 stdout 打印 precheck_ok token=<nonce>；--json 时输出 precheck_token 字段
-uv run wqb precheck --draft batch.json --channel RA --mode explore
+uv run wqb precheck --draft batch.json --channel RA --mode explore --campaign campaigns/<id>
 # 2) 离线 sim（DryRun 默认）：token 可选，传入则按 draft/channel/mode 校验
 uv run wqb sim --campaign campaigns/<id> --draft batch.json --channel RA --mode explore --precheck-token <nonce>
 # 3) 实盘 sim（--live）：硬性要求 --precheck-token，缺失即 fail closed（exit 1）
 uv run wqb sim --campaign campaigns/<id> --draft batch.json --channel RA --mode explore --precheck-token <nonce> --live
 # 修复批：--mode repair，同样把 token 传给 sim
-uv run wqb precheck --draft repaired.json --channel RA --mode repair
+uv run wqb precheck --draft repaired.json --channel RA --mode repair --campaign campaigns/<id>
 uv run wqb sim --campaign campaigns/<id> --draft repaired.json --channel RA --mode repair --precheck-token <nonce> --live
 ```
 - `--precheck-token` 是 **sim** 的参数（不是 precheck 的）：一次性签名令牌，绑定 draft/channel/mode，有效期 900 秒；失配/过期即 `sim FAILED stage=precheck_token`。

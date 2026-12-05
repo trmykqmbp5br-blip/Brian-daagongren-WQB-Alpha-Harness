@@ -23,7 +23,7 @@ description: Symptom-driven single-variable repair for WQB alphas. Activate when
 uv run wqb gate screen --input sim.json --channel RA --campaign campaigns/<id>
 uv run wqb gate end-gate --input sim.json --channel RA --campaign campaigns/<id>
 # 2) 修复批预检（mode=repair），拿到一次性令牌
-uv run wqb precheck --draft repaired.json --channel RA --mode repair
+uv run wqb precheck --draft repaired.json --channel RA --mode repair --campaign campaigns/<id>
 # 3) 复测（live 必须带 --precheck-token）
 uv run wqb sim --campaign campaigns/<id> --draft repaired.json --channel RA --mode repair --precheck-token <nonce> --live
 # 4) 过门复核：自相关 / 零额度 PC 前置 / ProdCorr / 稳健三件套

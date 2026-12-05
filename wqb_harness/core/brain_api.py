@@ -163,15 +163,48 @@ def _abort_kwargs(http: BrainHttp, abort_event: Any | None) -> dict[str, Any]:
             if abort_event is not None and isinstance(http, BrainHttp) else {})
 
 
-def _poll_corr_endpoint(http: BrainHttp, path: str, *, max_wait_s: float = 300.0) -> Any:
-    """Poll a correlation endpoint, reusing get_prod_corr Retry-After logic."""
-    resp = http.poll(
-        API + path,
-        max_wait_s=max_wait_s,
-        done=lambda r: bool((r.text or "").strip())
-                      and float((getattr(r, "headers", None) or {}).get("Retry-After", 0) or 0) <= 0,
-    )
-    return resp.json() if (resp.text or "").strip() else {}
+def _poll_corr_endpoint(
+    http: BrainHttp, path: str, *, max_wait_s: float = 300.0,
+    max_retries: int = 4, retry_delay_s: float = 3.0,
+) -> Any:
+    """FIX(#8): poll a correlation endpoint with bounded empty-payload retries.
+
+    A 200 with an empty body or a still-computing records set is a transient
+    state; retry up to max_retimes honoring Retry-After, then return the empty
+    payload so the caller reports UNKNOWN / NEEDS_EVIDENCE (never a faked 0.0).
+    """
+    import time
+
+    elapsed = 0.0
+    sleep_fn = getattr(http, "_sleep", None) or time.sleep
+    last: Any = {}
+    for attempt in range(max(1, int(max_retries))):
+        remaining = max(1.0, float(max_wait_s) - elapsed)
+        resp = http.poll(
+            API + path,
+            max_wait_s=remaining,
+            done=lambda r: bool((r.text or "").strip())
+                          and float((getattr(r, "headers", None) or {}).get("Retry-After", 0) or 0) <= 0,
+        )
+        headers = dict(getattr(resp, "headers", None) or {})
+        raw = (getattr(resp, "text", "") or "").strip()
+        last = resp.json() if raw else {}
+        transient = not raw
+        if isinstance(last, dict) and last:
+            schema = last.get("schema") if isinstance(last.get("schema"), dict) else {}
+            if last.get("max") is None and schema.get("max") is None and not last.get("records"):
+                transient = True
+        if not transient:
+            return last
+        if attempt + 1 >= int(max_retries) or elapsed >= float(max_wait_s):
+            break
+        retry_after = float(headers.get("Retry-After", 0) or 0)
+        wait_s = min(retry_after or float(retry_delay_s) * (2 ** attempt),
+                     max(0.0, float(max_wait_s) - elapsed))
+        if wait_s > 0:
+            sleep_fn(wait_s)
+            elapsed += wait_s
+    return last
 
 
 def get_self_corr(http: BrainHttp, alpha_id: str, *, max_wait_s: float = 300.0) -> Any:

@@ -118,9 +118,8 @@ def test_cooldown_after_zero_pass_chunks_and_rows_outside_window_forgotten() -> 
     assert result["bucket_counts"] == {"1f/ts/xsec": 6}
     assert {item["bucket"] for item in result["memory_top"]} == {"1f/ts/xsec"}
 
-    # BUG-1: only buckets ACTUALLY TRIED in every chunk with 0 PASS go cold.
-    # The 1f/ts/xsec bucket had attempts in all 3 chunks and 0 PASS -> cold.
-    assert result["cooldown_buckets"] == ["1f/ts/xsec"]
+    # FIX(#6): 6 adjudicated FAIL rows is below the 12-sample floor, so no cooldown.
+    assert result["cooldown_buckets"] == []
     # Never-attempted empty buckets must stay available for exploration.
     for b in ("1f/flat/raw", "2-3f/ts/xsec", "2-3f/ts/grp+xsec",
               "4-5f/flat/grp", "4-5f/ts/grp+xsec"):

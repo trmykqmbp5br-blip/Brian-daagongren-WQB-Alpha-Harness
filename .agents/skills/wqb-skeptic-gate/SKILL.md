@@ -10,8 +10,8 @@ description: Independent adversarial verdict at the submission exit. Activate wh
 - Agent 宣称穷尽、要求换库/换赛道时（`--mode exhaustion`）：须交五维探索证据 + 正反举证词。
 
 ## 输入契约
-- ≤8KB 任务包：`wqb state pack-skeptic --alpha-id <ID> --input bundle.json --campaign <dir>`
-  → `audits/skeptic_pack_<ID>.json`（含 `pack_sha256`，只读）。
+- ≤8KB 任务包：`wqb state pack-skeptic --alpha-id <ID> --campaign <dir>`
+  → `audits/skeptic_pack_<ID>.json`（含 `pack_sha256`，只读）；readiness 证据直接取自磁盘上已签名的 audits，不再依赖手工填写的 bundle.json。
 - 子代理**必须**由宿主真实 Subagent 派发（本宿主为 Antigravity 的 `subagent` 工具，
   派发时**只传** `audits/skeptic_pack_<ID>.json` 路径 + `pack_sha256`，不继承主会话上下文）。
   **禁止**主会话“切换审计官视角”自问自答；宿主无子代理能力时 `skeptic` 维度保持红灯，**严禁跳过**。

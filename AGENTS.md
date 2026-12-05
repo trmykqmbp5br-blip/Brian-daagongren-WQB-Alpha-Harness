@@ -20,7 +20,7 @@
 **明令禁止**在挖矿中途停下来向用户出选择题（如"选 1 还是 2 / 是否继续"）；只要 `wqb review` 返回 `next_cmd` 就自主推进到底。
 
 ### 1.3 多赛道并行派发协议（对齐外环边界）
-用户一次下发 `>= 2` 条赛道时，主会话切换为顶层调度者：为每条赛道各自初始化独立 `campaigns/<track_id>/` 与均分 `budget.max_legs`，并行派生独立子代理各自跑完单赛道内环闭环；主会话禁止亲自调 `wqb sim`，只汇总各赛道最终结果表。单赛道直接续跑原 campaign。
+用户一次下发 `>= 2` 条赛道时，主会话切换为顶层调度者：为每条赛道各自初始化独立 `campaigns/<track_id>/` 与**独立 `budget.max_legs`**（不再均分切碎单赛道预算），并行派生独立子代理各自跑完单赛道内环闭环；主会话禁止亲自调 `wqb sim`，只汇总各赛道最终结果表。单赛道直接续跑原 campaign。
 
 **KB 并发边界**：并行子代理可并发**只读** Layer 1 与 Layer 2（`wqb kb search` / `wqb kb get` / `wqb kb read`，依托 SQLite WAL 并发读）；**严禁**在并行子代理内执行 `wqb kb sync` 或并发改写共享 Layer 1 文件。`wqb state kb-append` 等知识回写统一由顶层主控在汇总收尾时**串行**执行。对抗审查子代理（`wqb-skeptic-gate`）严格只读 `audits/skeptic_pack_<ID>.json`（`<= 8KB`），不查论坛、不继承主会话上下文。
 
@@ -121,7 +121,7 @@
 | Fitness | 0.75 / 1.00 | 同 RA 基线；失败项 limit ×0.68 | 0.60 | `quick_mode.promote_ra_min_fitness` / `promote_d0_ra_min_fitness` / `promote_ppa_min_fitness` |
 | Turnover | 软上限 0.40 / 提示 0.20 | 同 RA | 同 RA | `anti_overfit_and_dedup.max_turnover` / `soft_turnover_hint`（硬拦截走官方 HIGH_TURNOVER） |
 | Margin bps | USA/EUR 10；GBR/DEU/ASI/GLB 15；IND/MEA 20 | 同区域底线 | `max(5, 区域底线×0.5)` | `regions.<R>.margin_min_bps`；`pipelines/quick_promoter.py` |
-| PC | 理想 0.55 / 可接受 0.60 / 硬 0.70 | 同 RA | 同 RA | `family_strategy.pc_ideal_max|pc_acceptable_max|pc_hard_max` |
+| PC | 理想 0.55 / 可接受 0.60 / 硬 0.70 | 同 RA | **< 0.50（PPAC, `ppac_hard_max`）** | `family_strategy.pc_ideal_max|pc_acceptable_max|pc_hard_max` / `ppac_hard_max` |
 | SC | 硬 0.50（严格 0.45） | 同 RA | 同 RA | `family_strategy.self_corr_hard_max|self_corr_strict_max` |
 
 > ATOM 免普通 `IS_LADDER_SHARPE`，但 `LOW_2Y_SHARPE` 始终严格；PPA 不套用 RA 的 `SUBMISSION_LIMIT`（独立配额）。

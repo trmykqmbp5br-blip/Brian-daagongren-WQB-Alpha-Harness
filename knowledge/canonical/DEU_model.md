@@ -31,3 +31,4 @@
 - `evaluate_ra_checks(res.checks or [])` 返回 3 元组 `(fail_cnt, failed_checks, diag_warns)`。
 - 相关性必须基于日增量收益（`.diff()`），复用 `wqb_harness.core.local_corr`，严禁对累计 PnL 算相关性。
 - 历史报告：`wqb_harness/reports/deu_model_human_review_report.md`。
+- 平台数据事实（卡点 #10）：DEU 宇宙**无 `pv1` 基础字段**（`close/volume/vwap` 在 DEU 不可直接用）；价格/量能代理改用 `ibes` 等可用字段，避免在 `precheck` 阶段被字段目录判为虚构字段。

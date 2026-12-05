@@ -163,6 +163,9 @@ def run_sim(
     slot_token_dir: Path | None = None,  # live-only: override the shared slot dir
     sim_mode: str | None = None,  # explicit QUICK|FULL override for this batch
     max_legs: int | None = None,  # P1 §3.2: first write/update budget.max_legs
+    precheck_token: str | dict[str, Any] | None = None,  # consumed just before submit
+    token_channel: str = "RA",
+    token_mode: str = "explore",
 ) -> dict[str, Any]:
     """Run one campaign batch end-to-end and return a compact summary.
 
@@ -217,7 +220,10 @@ def run_sim(
         return {
             "ok": False, "stage": "precheck",
             "rejected": report.rejected, "total": report.total,
-            "errors": [e for i in report.items for e in i.errors],
+            # FIX(#1): batch-level gate errors (cooldown/hot/template) must
+            # surface too — never an empty errors=[] on a precheck FAILED.
+            "errors": ([e for i in report.items for e in i.errors]
+                       + list(report.batch_errors)),
         }
 
     accepted = [i.repaired_expression or i.expression for i in report.items]
@@ -278,8 +284,23 @@ def run_sim(
     _slot_timeout_s = float((cfg.get("expression_gate") or {}).get("sim_slot_timeout_s", 120.0))
     _slots_needed = 2 if settings.region.upper() == "GLB" else 1
 
+    _token_consumed = False
+
     def _submit_chunk(chunk: list[str]) -> None:
         """Submit one chunk under ``_slots_needed`` semaphore slot(s)."""
+        # FIX(#1/#5): consume the one-time precheck token at the LAST possible
+        # moment — only after budget/pack/slot gates pass and right before the
+        # real network submission. A non-submit failure must not burn the token.
+        nonlocal _token_consumed
+        if (precheck_token is not None and live and not _token_consumed):
+            from wqb_harness.core.precheck_token import verify_token
+            _ok, _reason = verify_token(
+                precheck_token, str(draft_path), channel=token_channel,
+                mode=token_mode, consume=True,
+            )
+            if not _ok:
+                raise RuntimeError(f"precheck token rejected at submit time: {_reason}")
+            _token_consumed = True
         if _sem is None:
             all_results.extend(adapter.submit_multi_simulation(chunk, settings))
             return
@@ -300,6 +321,9 @@ def run_sim(
         except TimeoutError as exc:
             # Fail closed: no slot means no submission, never a silent queue-jump.
             return {"ok": False, "stage": "slot", "errors": [str(exc)]}
+        except RuntimeError as exc:
+            # Token rejected at submit time -> fail closed before any quota burn.
+            return {"ok": False, "stage": "precheck_token", "errors": [str(exc)]}
 
     # Stage 3: persist facts on disk (raw JSON), compact summary to caller.
     batch_no = len(list(batches_dir.glob("batch_*_results.json"))) + 1

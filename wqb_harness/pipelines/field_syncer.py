@@ -11,6 +11,7 @@ from typing import Any, Sequence
 
 from wqb_harness.core.brain_api import get_datafields, get_datasets
 from wqb_harness.core.config import load_settings
+from wqb_harness.core.http_client import WQBAuthError
 from wqb_harness.core.storage import StorageManager
 
 logger = logging.getLogger("wqb_harness.field_syncer")
@@ -21,6 +22,51 @@ DEFAULT_SYNC_TARGETS: tuple[str, ...] = (
     "EUR/1/TOP800",
     "USA/1/TOP3000",
 )
+
+
+def _fetch_datafields_with_retry(adapter, *, region: str, delay: int, universe: str,
+                                 dataset_id: str, cfg: dict[str, Any] | None = None,
+                                 max_retries: int = 3) -> list[dict[str, Any]]:
+    """FIX(#3): bounded exponential backoff for one dataset field fetch.
+
+    SSL/connection blips and a single auth expiry must not abort the whole bulk
+    sync. WQBAuthError refreshes the shared session before the next retry.
+    """
+    import time
+
+    full_cfg = cfg if cfg is not None else load_settings()
+    sync_cfg = (full_cfg.get("datafields_cache") or {})
+    max_retries = int(sync_cfg.get("sync_max_retries", max_retries))
+    base_delay = float(sync_cfg.get("sync_retry_base_delay_s", 1.0))
+    transient = (ConnectionError, TimeoutError, OSError)
+    try:
+        from requests.exceptions import ConnectionError as _RConn, SSLError as _RSSL
+        transient = transient + (_RConn, _RSSL)
+    except Exception:
+        pass
+
+    last_exc: Exception | None = None
+    for attempt in range(max(1, max_retries)):
+        try:
+            return get_datafields(
+                adapter.http, region=region, delay=delay, universe=universe,
+                dataset_id=dataset_id, data_type="ALL",
+            )
+        except WQBAuthError as exc:
+            last_exc = exc
+            try:
+                from wqb_harness.core.auth import invalidate_session_cache
+                invalidate_session_cache()
+                adapter._ensure_session()
+            except Exception:
+                pass
+        except transient as exc:
+            last_exc = exc
+        if attempt + 1 >= max_retries:
+            break
+        time.sleep(base_delay * (2 ** attempt))
+    raise last_exc if last_exc is not None else RuntimeError("sync fetch failed")
+
 
 
 def parse_target(spec: str) -> tuple[str, int, str]:
@@ -99,13 +145,12 @@ def sync_target_fields(
                 continue
 
         try:
-            fields = get_datafields(
-                adapter.http,
-                region=reg,
-                delay=dly,
-                universe=univ,
+            # FIX(#3): retry transient SSL/auth blips; each dataset upsert
+            # commits via its own connection, so a later interruption resumes
+            # without refetching completed datasets.
+            fields = _fetch_datafields_with_retry(
+                adapter, region=reg, delay=dly, universe=univ,
                 dataset_id=ds_id,
-                data_type="ALL",
             )
             n = storage.upsert_datafields_cache(
                 region=reg,

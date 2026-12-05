@@ -24,8 +24,12 @@ def _gate(region, universe):
 
 
 def test_no_catalogue_means_no_field_error():
-    """Unknown scope stays silent rather than guessing."""
-    assert _gate("DEU", "TOP500").errors == []
+    """Unknown scope stays silent rather than guessing.
+
+    Use a synthetic region that live mining can never populate (DEU/TOP500
+    is a real sync target and may be fully cached at runtime).
+    """
+    assert _gate("ZZZ", "NOPE").errors == []
 
 
 def test_partial_catalogue_does_not_flag_real_fields():
@@ -39,6 +43,7 @@ def test_partial_catalogue_does_not_flag_real_fields():
     ).fetchone()
     if int(complete["n"] or 0) > 0 and int(complete["ok"] or 0) == int(complete["n"]):
         pytest.skip("EUR/TOP800 catalogue is fully synced; partial case not reproducible")
+    # Only assert when the scope is genuinely unsynced at runtime.
     assert _gate("EUR", "TOP800").errors == []
 
 

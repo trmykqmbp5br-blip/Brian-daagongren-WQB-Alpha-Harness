@@ -136,7 +136,9 @@ def save_current_from_input(
     for key in REQUIRED_CURRENT_FIELDS:
         if key == "sha256":
             continue
-        if key not in doc or doc[key] in (None, {}, []):
+        # Empty lists/dicts are legitimate values for fields like do_not_reload;
+        # only a missing key or an explicit None is a hard error.
+        if key not in doc or doc[key] is None:
             raise ValueError(f"CURRENT.json missing required field: {key}")
     body_doc = {k: v for k, v in doc.items() if k != "sha256"}
     body = json.dumps(body_doc, ensure_ascii=False, sort_keys=True, indent=2)

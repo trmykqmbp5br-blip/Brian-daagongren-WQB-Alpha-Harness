@@ -18,7 +18,7 @@ http:                                  # T02 健壮 HTTP 层
 
 simulation:
   # P0(V5): 单赛道默认硬上限——未传 --max-legs 时也永不为 0（防预算默认关闭）
-  default_track_max_legs: 40             # 单赛道默认腿数硬上限
+  default_track_max_legs: 120            # 单赛道默认腿数硬上限（对齐 AGENTS.md §3.3 的 100-200 次止损节奏）
   default_max_polish_legs_per_seed: 8    # 单父代精修腿数默认上限
   # 多回测批大小（旧 Exact-4 已废除）：任意 2..max 条均可整批发 POST，严禁降级单跑
   min_batch_size: 2                    # 单批下限：低于 2 条不得发（禁止 single-sim 降级）
@@ -113,7 +113,7 @@ regions:
     allowed_neutralizations: ["INDUSTRY", "SUBINDUSTRY", "STATISTICAL", "REVERSION_AND_MOMENTUM"]
   ASI:
     margin_min_bps: 15.0
-    max_trade: "OFF"
+    max_trade: "ON"   # 与 AGENTS.md §3.2/§5.2 与 wqb-migrate 对齐
     allowed_neutralizations: ["INDUSTRY", "SUBINDUSTRY", "COUNTRY", "MARKET", "STATISTICAL"]
   GLB:
     batch_size: 5                      # GLB 单批 4–5 条：1 个任务占 2 个并发槽
@@ -151,8 +151,6 @@ expression_gate:                       # 统一表达式守门员（所有生成
   precheck_token_ttl_s: 900            # 一次性 precheck_ok 令牌有效期（秒）
   ppa_max_distinct_ops: 8              # PPA 原生上限：唯一算子数（含通道判定唯一口径）
   ppa_max_fields: 3                    # PPA 原生上限：非豁免字段数
-  precheck_explore_min_templates: 5    # 探索批 5 模板配额
-  precheck_explore_min_originals: 3    # 探索批 >=3 裸信号/原创配额
   precheck_explore_min_skeletons: 4    # 探索批批内不同骨架签名数硬下限
   precheck_explore_max_same_skeleton: 2 # 同字段+同骨架仅换窗口单批上限
   precheck_repair_max_rounds: 3        # repair 模式近门腿最多打磨轮数

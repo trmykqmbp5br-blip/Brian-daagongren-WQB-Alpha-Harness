@@ -219,6 +219,11 @@ def compute_memory_landscape(
                         b = "unparsed"
                     if b != bucket:
                         continue
+                    # FIX(#6): only rows that actually went through `wqb gate
+                    # screen` (non-empty gate_status) count as adjudicated
+                    # attempts; raw QUICK rows with an empty status are ignored.
+                    if not str(row.get("gate_status") or "").strip():
+                        continue
                     attempts += 1
                     if str(row.get("gate_status") or "").upper() in {
                         "PASS", "PROCEED", "OPEN"
@@ -231,7 +236,19 @@ def compute_memory_landscape(
                     absent_chunks += 1
                 else:
                     absent_chunks = 0
-            if absent_chunks >= int(cooldown_zero_batches):
+            # Minimum adjudicated sample count before a bucket may be blacklisted:
+            # 1-2 fresh batches must not nuke the main attack structure.
+            adjudicated = 0
+            for r in recent:
+                if not str(r.get("gate_status") or "").strip():
+                    continue
+                try:
+                    rb = expression_shape(str(r.get("expression") or "")).get("bucket")
+                except Exception:
+                    rb = "unparsed"
+                if rb == bucket:
+                    adjudicated += 1
+            if adjudicated >= 12 and absent_chunks >= int(cooldown_zero_batches):
                 cooldown.append(bucket)
 
     return {
