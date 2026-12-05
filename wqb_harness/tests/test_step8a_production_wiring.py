@@ -102,26 +102,34 @@ def test_sim_live_uses_keyword_wqb_adapter(tmp_path, monkeypatch):
 
     cfg = load_settings()
     # P0-1: a live run projects into alphas_record, so it must not touch the real
-    # state DB (that is how a test run poisoned the next run's MD5 dedup). The
-    # catalogue still has to resolve, so work on a COPY with history cleared.
+    # state DB. CI has no local catalogue either, so build the smallest complete
+    # snapshot that lets these two expressions through precheck.
     import sqlite3
 
-    from wqb_harness.core.backup import backup_sqlite
-    from wqb_harness.core.config import DEFAULT_DATA_DIR
+    from wqb_harness.core.storage import StorageManager
 
     state_db = tmp_path / "state.db"
-    src_db = DEFAULT_DATA_DIR / "wqb_state.db"
-    if src_db.is_file():
-        backup_sqlite(src_db, tmp_path, keep=1)
-        copied = next(tmp_path.glob("wqb_state_*.db"))
-        copied.replace(state_db)
-        with sqlite3.connect(str(state_db)) as conn:
-            conn.execute("DELETE FROM alphas_record")
-            conn.commit()
+    StorageManager(db_path=state_db)
+    fields = ("close", "volume")
+    with sqlite3.connect(str(state_db)) as conn:
+        conn.executemany(
+            "INSERT INTO datafields_cache(region, delay, universe, dataset_id, "
+            "field_id, field_type, coverage, description, category) "
+            "VALUES ('USA', 1, 'TOP3000', 'pv1', ?, 'MATRIX', 1.0, ?, 'price_volume')",
+            [(f, f) for f in fields],
+        )
+        conn.execute(
+            "INSERT INTO dataset_snapshots(region, delay, universe, instrument_type, "
+            "dataset_id, expected_count, actual_count, payload_sha256, is_complete) "
+            "VALUES ('USA', 1, 'TOP3000', 'EQUITY', 'pv1', ?, ?, 'fixture', 1)",
+            (len(fields), len(fields)),
+        )
+        conn.commit()
     result = sim_runner.run_sim(
         camp, draft, channel="PPA", cfg=cfg, live=True,
         db=str(state_db),
         fingerprint_db=str(tmp_path / "fp2.sqlite"),
+        slot_token_dir=tmp_path / "sim_slots",
     )
     assert result["ok"] is True
     assert result["mode"] == "_FakeLive"
