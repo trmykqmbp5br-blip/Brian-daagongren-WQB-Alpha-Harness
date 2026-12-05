@@ -2,9 +2,9 @@ name: WQB Harness CI
 
 on:
   pull_request:
-    branches: [main, master]
+    branches: [master]
   push:
-    branches: [main, master]
+    branches: [master]
 
 jobs:
   verify:
