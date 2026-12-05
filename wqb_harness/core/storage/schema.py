@@ -30,6 +30,9 @@ CREATE TABLE IF NOT EXISTS alphas_record (
     decay INTEGER NOT NULL,
     truncation REAL NOT NULL,
     max_trade TEXT NOT NULL DEFAULT 'OFF',
+    -- R1: which simulation MODE produced this row. The projection must never
+    -- lock the QUICK -> FULL promotion path (see _COLUMN_MIGRATIONS below).
+    simulation_mode TEXT NOT NULL DEFAULT 'FULL',
     dataset_id TEXT,
     seed_id INTEGER,
     parent_alpha_id TEXT,
@@ -359,6 +362,14 @@ _COLUMN_MIGRATIONS: dict[str, tuple[tuple[str, str], ...]] = {
         ("campaign_dir", "ALTER TABLE alphas_record ADD COLUMN campaign_dir TEXT"),
         ("channel", "ALTER TABLE alphas_record ADD COLUMN channel TEXT"),
         ("power_pool_corr", "ALTER TABLE alphas_record ADD COLUMN power_pool_corr REAL"),
+        # R1: the downstream PROJECTION of a simulation must carry the mode it was
+        # run in. Without it a QUICK row looked identical to a FULL row, so the
+        # mode-aware dedup in ast_sandbox could not tell "already promoted" from
+        # "only pre-screened" and every FULL promotion died on a false duplicate.
+        (
+            "simulation_mode",
+            "ALTER TABLE alphas_record ADD COLUMN simulation_mode TEXT NOT NULL DEFAULT 'FULL'",
+        ),
     ),
     "os_alphas_pnl": (
         ("alpha_type", "ALTER TABLE os_alphas_pnl ADD COLUMN alpha_type TEXT NOT NULL DEFAULT 'REGULAR'"),

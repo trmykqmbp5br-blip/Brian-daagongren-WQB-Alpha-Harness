@@ -14,6 +14,11 @@ from typing import Any
 
 from wqb_harness import state_gov
 
+# S3: the shared 300s ProdCorr lock is BUSY, not failed. A distinct exit code lets a
+# caller (orchestrator / scheduler) retry without treating the candidate as rejected.
+EXIT_PRODCORR_BUSY = 75
+PRODCORR_LOCK_BUSY = "PRODCORR_LOCK_BUSY"
+
 # (name, short help) — 9 skeleton subcommands per refactor manual Step 1.
 SUBCOMMANDS: tuple[tuple[str, str], ...] = (
     ("precheck", "AST self-heal + MD5 dedup + Lesson 61 route guard"),
@@ -27,6 +32,7 @@ SUBCOMMANDS: tuple[tuple[str, str], ...] = (
     ("daemon", "Outer-loop 3+1 slot scheduler"),
     ("brief", "Zero-friction briefing: constitution / campaign / slots / KB"),
     ("review", "Five-dimension confirmation health card (read-only)"),
+    ("skeptic", "R3: black-box Zero-IS adversarial review (Python process, HMAC-signed)"),
 )
 
 
@@ -73,9 +79,10 @@ def build_parser() -> argparse.ArgumentParser:
                              choices=("explore", "diagnose", "repair", "robust", "probe"))
             sub.add_argument("--parent-alpha-id", default=None,
                              help="Required for --mode diagnose|robust")
-            sub.add_argument("--upgrade-full", default=None, metavar="ALPHA_ID",
-                             help="L2: promote a QUICK-screened alpha to FULL by rebuilding "
-                                  "its draft from the campaign batches")
+            sub.add_argument("--upgrade-full", default=None, nargs="+", metavar="ALPHA_ID",
+                             help="L2/R1: promote one or more QUICK-screened alphas to FULL by "
+                                  "rebuilding their draft from the campaign batches. A single id "
+                                  "is paired with its own rank() sibling so the batch stays legal")
             sub.add_argument("--precheck-token", default=None,
                              help="One-time signed precheck_ok token (JSON or nonce)")
             sub.add_argument("--live", action="store_true",
@@ -112,12 +119,24 @@ def build_parser() -> argparse.ArgumentParser:
                 sp.add_argument("--live", action="store_true",
                                 help="Query platform /correlations/* (must be explicitly requested)")
                 sp.add_argument("--campaign", default=None, help="H1: persist verdict to audits/<cmd>_<alpha_id>.json")
+                # S3: multi-campaign input, used by the orchestrator to cluster
+                # siblings before any of them spends the shared ProdCorr lock.
+                sp.add_argument("--campaigns", nargs="+", default=None,
+                                help="S3: prune ACROSS these campaigns (cluster same-PnL "
+                                     "twins into one champion per component)")
                 sp.add_argument("--os-pnls", default=None, help="JSON file of OS PnL dict (selfcorr)")
                 sp.add_argument("--prod-corr", type=float, default=None)
                 sp.add_argument("--prod-corr-reference", default=None, help="JSON: ref -> [corr, known_pc]")
                 sp.add_argument("--self-corr", type=float, default=None)
                 sp.add_argument("--channel", default="RA", choices=("RA", "ATOM", "PPA"),
                                 help="Channel for radar/funnel Failed determination")
+                # S3: bounded wait on the shared 300s ProdCorr lock. A longer
+                # cooldown than this returns exit 75 (PRODCORR_LOCK_BUSY) at once.
+                sp.add_argument("--lock-timeout", type=float, default=None,
+                                dest="lock_timeout",
+                                help="Seconds to wait for the 300s ProdCorr lock "
+                                     "(default from settings.prodcorr_daemon); "
+                                     "exceeding it exits 75 PRODCORR_LOCK_BUSY")
             continue
         if name == "robust":
             sub = subs.add_parser(name, help=help_text)
@@ -188,6 +207,22 @@ def build_parser() -> argparse.ArgumentParser:
             sub = subs.add_parser(name, help="Five-dimension confirmation health card")
             sub.add_argument("--alpha-id", required=True)
             sub.add_argument("--campaign", required=True)
+            continue
+        if name == "skeptic":
+            sub = subs.add_parser(
+                name,
+                help="R3: black-box Zero-IS adversarial review. Runs INSIDE this Python "
+                     "process: pack -> fresh LLM client -> validate -> HMAC-signed verdict. "
+                     "There is no supported path for the agent to author the verdict itself",
+            )
+            sub.add_argument("--alpha-id", required=True)
+            sub.add_argument("--campaign", required=True)
+            sub.add_argument("--mode", default="readiness",
+                             choices=("readiness", "exhaustion"))
+            sub.add_argument("--verdict-file", default=None,
+                             help="TEST ONLY: bypass the LLM with a canned verdict "
+                                  "(requires WQB_ALLOW_OFFLINE_SKEPTIC_MOCK=1)")
+            sub.add_argument("--json", action="store_true", help="Emit JSON summary")
             continue
         sub = subs.add_parser(name, help=help_text)
         # Skeleton: each subcommand accepts pass-through args so later steps can
@@ -272,6 +307,131 @@ def _decay_for_alpha(camp: Path, alpha_id: str) -> float | None:
     return None
 
 
+def _upgrade_pair_expression(expr: str) -> str:
+    """The rank() sibling that makes a 1-alpha promotion a LEGAL 2-expression batch.
+
+    R1: the platform refuses a single-expression batch (``min_batch_size: 2``), so
+    ``--upgrade-full`` used to die with BatchSizeError before any quota was spent.
+    Pairing the promoted expression with its own ``rank(...)`` sibling is not a
+    filler leg: it is the first leg of the robustness triple, so the second slot
+    buys the rank-retention evidence instead of wasting a simulation.
+    """
+    text = str(expr or "").strip()
+    if not text:
+        return ""
+    if text.startswith("rank(") and text.endswith(")"):
+        return f"zscore({text[5:-1].strip()})"
+    return f"rank({text})"
+
+
+def _build_upgrade_draft(
+    camp: Path,
+    alpha_ids: list[str],
+    *,
+    channel: str = "RA",
+    fingerprint_db: str | Path | None = None,
+    db: str | Path | None = None,
+    live: bool = False,
+) -> dict[str, Any]:
+    """Rebuild a legal FULL batch for one or more QUICK-screened alphas (R1).
+
+    Returns ``{"draft": ..., "alpha_ids": [...], "pairs": [...]}`` on success or
+    ``{"error": "..."}`` when any requested alpha has no batch record.
+    """
+    if not alpha_ids:
+        return {"error": "--upgrade-full requires at least one alpha id"}
+    records: list[dict[str, Any]] = []
+    missing: list[str] = []
+    for aid in alpha_ids:
+        rec = _batch_record_for_alpha(camp, aid)
+        if rec is None:
+            missing.append(aid)
+            continue
+        records.append(rec)
+    if missing:
+        return {
+            "error": f"--upgrade-full alpha(s) {missing} not found in {camp}/batches",
+        }
+    settings = dict(records[0].get("settings") or {})
+    # R1: density/liquidity settings must MATCH the QUICK run under promotion, or
+    # the FULL measurement would not describe the same alpha. Only the mode and the
+    # expensive-to-recompute fields are taken from the record verbatim.
+    settings["simulation_mode"] = "FULL"
+    settings.pop("visualization", None)
+    expressions: list[str] = []
+    pairs: list[dict[str, str]] = []
+    for rec in records:
+        expr = str(rec.get("expression") or "").strip()
+        if not expr:
+            continue
+        if expr in expressions:
+            continue
+        expressions.append(expr)
+        pair = _upgrade_pair_expression(expr)
+        if pair and pair not in expressions:
+            expressions.append(pair)
+            pairs.append({"alpha_id": str(rec.get("alpha_id") or ""), "pair": pair})
+    if not expressions:
+        return {"error": "--upgrade-full found no usable expression in the batch record"}
+    # The platform hard floor is 2 expressions per POST; one promoted alpha is
+    # already paired above, so this only guards a pathological single record.
+    if len(expressions) < 2:
+        return {"error": "--upgrade-full could not assemble a >=2 expression batch"}
+    draft = {
+        "expressions": expressions,
+        "settings": settings,
+        "parent_alpha_id": str(records[0].get("alpha_id") or alpha_ids[0]),
+        "channel": str(channel or "RA").upper(),
+        "dataset_id": settings.get("dataset_id") or records[0].get("dataset_id"),
+        # L7/R1: marks this run as an Audit Reserve draw, not discovery.
+        "upgrade_full": True,
+        "upgrade_alpha_ids": list(alpha_ids),
+    }
+    if draft["dataset_id"] is None:
+        draft.pop("dataset_id")
+    return {"draft": draft, "alpha_ids": list(alpha_ids), "pairs": pairs}
+
+
+def _precheck_upgrade_draft(
+    draft_path: str | Path,
+    *,
+    report_ctx: dict[str, Any],
+) -> tuple[bool, str]:
+    """Precheck a generated promotion draft and mint its one-time token (R1).
+
+    Returns ``(ok, nonce_or_reason)``. The token is issued with the SAME channel/
+    mode the sim run will verify against, so the consume step cannot fail on a
+    mismatch that only the manual flow used to avoid.
+    """
+    from wqb_harness.ast_sandbox import precheck_from_file
+    from wqb_harness.core.config import load_settings as _ls
+    from wqb_harness.core.precheck_token import issue_token
+
+    channel = str(report_ctx.get("channel") or "RA").upper()
+    mode = str(report_ctx.get("mode") or "upgrade_full")
+    cfg = _ls()
+    try:
+        report = precheck_from_file(
+            draft_path, channel=channel, cfg=cfg,
+            fingerprint_db=report_ctx.get("fingerprint_db"),
+            mode=mode, strict_catalogue=False,
+            campaign_dir=report_ctx.get("campaign"),
+            sim_mode="FULL",
+        )
+    except (OSError, ValueError) as exc:
+        return False, f"precheck crashed: {exc}"
+    if not report.ok:
+        reasons = [e for item in report.items for e in item.errors]
+        reasons.extend(report.batch_errors)
+        return False, "; ".join(reasons) or "precheck rejected the promotion batch"
+    ttl = int((cfg.get("expression_gate") or {}).get("precheck_token_ttl_s", 900))
+    token = issue_token(
+        draft_path, channel=channel, verdict=report.as_dict(), ttl_s=ttl,
+        fingerprint_db=report_ctx.get("fingerprint_db"), mode=mode,
+    )
+    return True, str(token.get("nonce") or "")
+
+
 def _index_row_for_review(camp: Path, alpha_id: str) -> dict[str, str]:
     """Read one alpha's row from alpha-index.tsv by HEADER name (never by position)."""
     idx = Path(camp) / "alpha-index.tsv"
@@ -323,16 +483,14 @@ def main(argv: list[str] | None = None) -> int:
         from wqb_harness.ast_sandbox import precheck_from_file
 
         _pmode = getattr(args, "mode", "probe")
-        # T1.4: repair mode must know which campaign to audit for round/gap limits.
-        if _pmode in {"explore", "repair"} and not getattr(args, "campaign", None):
-            # Fall back to the newest campaign so precheck and sim share one
-            # campaign_dir for cooldown/hot/template checks.
-            from wqb_harness.brief import _latest_campaign
-            _auto = _latest_campaign()
-            if _auto is None:
-                print(f"precheck FAILED: --mode {_pmode} requires --campaign", file=sys.stderr)
-                return 2
-            args.campaign = str(_auto)
+        # T1.4/R4: the campaign-scoped modes must know WHICH campaign to audit for
+        # round/gap/cooldown limits. Guessing "the newest" silently graded a batch
+        # against another track's history the moment two miners ran in parallel, so
+        # a missing --campaign is now a hard exit 2 with no fallback.
+        if _pmode in {"explore", "repair", "diagnose", "robust"} and not getattr(
+                args, "campaign", None):
+            print(f"precheck FAILED: --mode {_pmode} requires --campaign", file=sys.stderr)
+            return 2
         # T1.2: explore/repair default to fail-closed catalogue; probe stays lenient
         # unless the operator explicitly opts in with --strict-catalogue.
         _strict = bool(getattr(args, "strict_catalogue", False)) or _pmode in {"explore", "repair"}
@@ -375,41 +533,61 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "sim":
         from wqb_harness.sim_runner import run_sim
 
-        # L2: --upgrade-full <alpha_id> rebuilds a FULL draft from the campaign's own
-        # batch record. Without this there was NO legal way to promote a QUICK
-        # candidate: its MD5 was already on record and precheck rejected the re-run.
+        _tok = getattr(args, "precheck_token", None)
+        _live = getattr(args, "live", False)
+        # L2/R1: --upgrade-full <alpha_id ...> rebuilds a FULL draft from the
+        # campaign's own batch record. Without this there was NO legal way to
+        # promote a QUICK candidate: its MD5 was already on record and precheck
+        # rejected the re-run.
         _upgrade = getattr(args, "upgrade_full", None)
         if _upgrade:
-            _rec = _batch_record_for_alpha(Path(args.campaign), str(_upgrade))
-            if _rec is None:
-                print(
-                    f"sim FAILED: --upgrade-full {_upgrade} not found in "
-                    f"{args.campaign}/batches",
-                    file=sys.stderr,
-                )
+            _up_ids = [str(x) for x in (
+                _upgrade if isinstance(_upgrade, (list, tuple)) else [_upgrade]
+            ) if str(x).strip()]
+            _built = _build_upgrade_draft(
+                Path(args.campaign), _up_ids, channel=args.channel,
+                fingerprint_db=getattr(args, "fingerprint_db", None),
+                db=getattr(args, "db", None), live=bool(_live),
+            )
+            if _built.get("error"):
+                print(f"sim FAILED: {_built['error']}", file=sys.stderr)
                 return 2
-            _draft = {
-                "expressions": [str(_rec.get("expression") or "")],
-                "settings": dict(_rec.get("settings") or {}),
-                "parent_alpha_id": str(_upgrade),
-                # L7: marks this run as an Audit Reserve draw, not discovery.
-                "upgrade_full": True,
-            }
-            _draft["settings"]["simulation_mode"] = "FULL"
-            _draft_path = Path(args.campaign) / f"upgrade_full_{_upgrade}.json"
+            _draft_path = Path(args.campaign) / f"upgrade_full_{'_'.join(_up_ids)}.json"
             _draft_path.write_text(
-                json.dumps(_draft, ensure_ascii=False, indent=2), encoding="utf-8"
+                json.dumps(_built["draft"], ensure_ascii=False, indent=2),
+                encoding="utf-8",
             )
             args.draft = str(_draft_path)
             args.sim_mode = "FULL"
-            # A promotion is a single-expression run; the exploration quotas do not
-            # apply, and the audit reserve (not the discovery pool) foots the bill.
-            args.mode = "repair"
-            args.parent_alpha_id = str(_upgrade)
-            print(f"sim upgrade-full alpha={_upgrade} draft={_draft_path.name}")
+            # R1: a promotion is NOT a repair. It has its own internal mode so the
+            # 20% near-gate rule, the polish cap and the exploration quotas cannot
+            # veto it, while the audit reserve (not the discovery pool) pays for it.
+            args.mode = "upgrade_full"
+            args.parent_alpha_id = _up_ids[0] if _up_ids else None
+            # R1: precheck the generated draft HERE and mint its one-time token, so
+            # `--upgrade-full --live` no longer needs a manual precheck of a temp
+            # file the operator never sees (that missing token was one leg of the
+            # three-way deadlock).
+            _uok, _umessage = _precheck_upgrade_draft(
+                args.draft, report_ctx={
+                    "channel": args.channel, "mode": "upgrade_full",
+                    "campaign": args.campaign,
+                    "fingerprint_db": getattr(args, "fingerprint_db", None),
+                    "live": bool(_live),
+                },
+            )
+            if not _uok:
+                print(f"sim FAILED stage=upgrade_precheck {_umessage}", file=sys.stderr)
+                return 1
+            _tok = _umessage
+            # Do NOT print a truncated nonce: the operator cannot use it, and the
+            # token is consumed by THIS call anyway. Say what happened, not a tease.
+            print(
+                f"sim upgrade-full alpha={','.join(_up_ids)} "
+                f"draft={_draft_path.name} batch={len(_built['draft']['expressions'])} "
+                f"pool=audit precheck=ok token=minted"
+            )
 
-        _tok = getattr(args, "precheck_token", None)
-        _live = getattr(args, "live", False)
         _smode = getattr(args, "mode", "probe")
         # T1.1(V1): live probe is a single-point canary only (>2 exprs needs a
         # real explore/repair token), otherwise the whole exploration quota and
@@ -531,6 +709,12 @@ def main(argv: list[str] | None = None) -> int:
 
         # P0 §2.2: selfcorr/prodcorr accept --alpha-id without --input.
         _no_input = cmd in {"selfcorr", "prodcorr"} and bool(getattr(args, "alpha_id", None))
+        # S3: `gate prune --campaigns d1 d2 ...` lets the ORCHESTRATOR de-duplicate
+        # sibling miners that worked the same library before spending any ProdCorr
+        # quota. Clustering happens ACROSS campaigns, so each cluster contributes
+        # one champion and the rest stay unmeasured instead of queueing for the
+        # shared 300s lock.
+        _campaign_list = [str(c) for c in (getattr(args, "campaigns", None) or [])]
         sims: list[SimResult] = []
         if getattr(args, "input", None):
             raw = _json.loads(Path(args.input).read_text(encoding="utf-8-sig"))
@@ -543,6 +727,22 @@ def main(argv: list[str] | None = None) -> int:
         # FIX(#4): every gate subcommand can load SimResults from a campaign
         # when --input is omitted. With --alpha-id, select that alpha; otherwise
         # load the newest batch_*_results.json in full (matches _next_cmd output).
+        if not sims and cmd == "prune" and _campaign_list:
+            for _cd in _campaign_list:
+                _cb = sorted((Path(_cd) / "batches").glob("batch_*_results.json"))
+                for _bf in _cb:
+                    try:
+                        _cp = _json.loads(_bf.read_text(encoding="utf-8-sig"))
+                    except (OSError, ValueError):
+                        continue
+                    for _cr in (_cp.get("results", []) if isinstance(_cp, dict) else []):
+                        try:
+                            sims.append(SimResult.model_validate(_cr))
+                        except Exception:  # noqa: BLE001 - skip malformed rows
+                            continue
+            # The raw campaign is irrelevant for a cross-track cluster, and an
+            # audit written back to one of them would be a lie.
+            args.campaign = None
         if (not sims and cmd in {"screen", "prune", "end-gate", "selfcorr", "evidence"}
                 and getattr(args, "campaign", None)):
             _want = str(getattr(args, "alpha_id", None) or "")
@@ -574,7 +774,12 @@ def main(argv: list[str] | None = None) -> int:
         if cmd == "screen":
             result = qg.screen(sims, channel=args.channel)
         elif cmd == "prune":
-            result = qg.prune(sims)
+            # S3: a multi-campaign prune clusters siblings; a single campaign keeps
+            # the original in-batch multichannel decay pruning.
+            result = (
+                qg.prune_multi_campaign(sims)
+                if getattr(args, "campaigns", None) else qg.prune(sims)
+            )
         elif cmd == "end-gate":
             result = qg.end_gate(sims[0], channel=args.channel)
         elif cmd == "selfcorr":
@@ -620,8 +825,14 @@ def main(argv: list[str] | None = None) -> int:
             ppac_val: float | None = None
             if getattr(args, "live", False) and alpha_id:
                 from wqb_harness.core.auth import create_session_cached
-                from wqb_harness.core.wqb_adapter import WQBAdapter
+                from wqb_harness.core.wqb_adapter import ProdCorrBusy, WQBAdapter
 
+                # S3: never park a miner on the shared 300s lock. Default 60s from
+                # settings; a busy lock is exit 75, not a verdict about the alpha.
+                _lock_timeout = float(
+                    getattr(args, "lock_timeout", None)
+                    or (_get_cfg().get("prodcorr_daemon") or {}).get("lock_timeout_s", 60)
+                )
                 # P0 §2.2: preflight = SC sidecar check + pc_preflight.
                 _cfg = _get_cfg()  # FIX: single config source for every ceiling.
                 _sc_max = self_corr_hard_max(_cfg)
@@ -660,7 +871,19 @@ def main(argv: list[str] | None = None) -> int:
                               file=sys.stderr)
                         return 1
                 adapter = WQBAdapter(config=_cfg, session=create_session_cached(_cfg))
-                prod_corr_val = adapter.check_prod_correlation(alpha_id)
+                try:
+                    prod_corr_val = adapter.check_prod_correlation(
+                        alpha_id, lock_timeout_s=_lock_timeout,
+                    )
+                except ProdCorrBusy as _busy:
+                    # S3: the slot is busy. This is NOT a verdict on the alpha -
+                    # exit 75 so the orchestrator retries later instead of either
+                    # parking a miner for 300s or marking a good alpha REJECT.
+                    print(
+                        f"gate prodcorr BUSY {_busy} pool_concurrency=1",
+                        file=sys.stderr,
+                    )
+                    return EXIT_PRODCORR_BUSY
                 if str(getattr(args, "channel", "RA")).upper() == "PPA":
                     ppac_val = adapter.check_power_pool_correlation(alpha_id)
             result = qg.prodcorr(sims[0] if sims else SimResult(
@@ -1027,6 +1250,47 @@ def main(argv: list[str] | None = None) -> int:
             for _line in render_brief(_b, region=getattr(args, "region", "USA")):
                 print(_line)
         return 0
+
+    if args.command == "skeptic":
+        import json as _json
+
+        from wqb_harness import skeptic_runner
+
+        _vf = getattr(args, "verdict_file", None)
+        _client = None
+        _result: dict[str, Any]
+        if _vf:
+            # TEST ONLY: a canned verdict file. The runner refuses it unless the
+            # explicit offline switch is set, so production cannot be talked into
+            # accepting a hand-written verdict just by passing a flag.
+            try:
+                from wqb_harness.core.llm_client import MockLLMClient
+
+                _section = skeptic_runner._skeptic_cfg(None)
+                _canned = skeptic_runner._load_verdict_injection(_vf, _section)
+                _client = MockLLMClient(responses=[_canned])
+            except Exception as _exc:  # noqa: BLE001
+                print(f"skeptic FAILED: {_exc}", file=sys.stderr)
+                return skeptic_runner.EXIT_BACKEND_UNAVAILABLE
+        _result = skeptic_runner.run_skeptic(
+            args.alpha_id, args.campaign, mode=getattr(args, "mode", "readiness"),
+            client=_client,
+        )
+        if getattr(args, "json", False):
+            print(_json.dumps(_result, ensure_ascii=False))
+        else:
+            print(
+                f"skeptic alpha={args.alpha_id} verdict={_result.get('verdict')} "
+                f"code={_result.get('code')} pack_bytes={_result.get('pack_bytes')} "
+                f"saved={_result.get('saved')}"
+            )
+            for _reason in (_result.get("reasons") or [])[:6]:
+                print(f"  reason: {_reason}")
+        if _result.get("ok"):
+            return skeptic_runner.EXIT_OK
+        if str(_result.get("code") or "") == skeptic_runner.BACKEND_UNAVAILABLE:
+            return skeptic_runner.EXIT_BACKEND_UNAVAILABLE
+        return skeptic_runner.EXIT_REJECT
 
     if args.command == "review":
         from wqb_harness.confirmation_desk import build_health_card, summarize_card

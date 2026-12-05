@@ -21,6 +21,33 @@ from wqb_harness.skeptic_gate import (
     validate_verdict,
 )
 
+def _fake_signed_skeptic(camp, alpha: str = "A1", *, pack_sha: str = "xyz") -> None:
+    """R3: a submit-enabled card needs a SIGNED verdict AND its evidence document.
+
+    These fixtures used to write two UNSIGNED JSON files carrying
+    signed_by="VALIDATE_VERDICT" and expect the submit button to light up - the
+    exact hole the HMAC signature closes. Tests now produce what the Python
+    runner produces, so a real regression still shows up as a red test.
+    """
+    from pathlib import Path as _P
+
+    from wqb_harness.core.task_exchange import write_signed_audit as _wsa
+
+    audits = _P(camp) / "audits"
+    audits.mkdir(parents=True, exist_ok=True)
+    (audits / f"skeptic_pack_{alpha}.json").write_text(
+        json.dumps({"alpha_id": alpha, "pack_sha256": pack_sha}), encoding="utf-8",
+    )
+    _wsa(audits / f"skeptic_verdict_{alpha}.json", {
+        "alpha_id": alpha, "pack_sha256": pack_sha, "verdict": "PASS",
+        "signed_by": "PYTHON_SKEPTIC_RUNNER", "mode": "readiness",
+        "reasons": [], "evidence_rows": [], "missing_count": 0,
+    })
+    _wsa(audits / f"skeptic_evidence_{alpha}.json", {
+        "alpha_id": alpha, "kind": "skeptic_evidence", "pack_sha256": pack_sha,
+        "checks": [], "pending_checks": [],
+        "evidence_completeness": {"complete": True, "missing": []},
+    })
 
 def _signed_pack(camp, alpha="A1", **extra):
     audits = camp / "audits"
@@ -189,8 +216,11 @@ def test_verify_skeptic_and_save_verify_current(tmp_path):
                    encoding="utf-8")
     res = state_gov.verify_skeptic("A1", raw, camp)
     assert res["verdict"] == "PASS" and res["saved"]
-    signed = json.loads((camp / "audits" / "skeptic_verdict_A1.json").read_text(encoding="utf-8"))
-    assert signed["signed_by"] == "VALIDATE_VERDICT"
+    from wqb_harness.core.task_exchange import verify_signed_audit
+
+    ok, signed, _why = verify_signed_audit(camp / "audits" / "skeptic_verdict_A1.json")
+    assert ok, "R3: the verdict must be HMAC-signed, not plain-written"
+    assert signed["signed_by"] == "PYTHON_SKEPTIC_RUNNER"
     assert signed["pack_sha256"] == pack["pack_sha256"]
 
     doc = {"campaign": "camp", "alpha_index": {"rows": 1},
@@ -463,8 +493,11 @@ def test_cli_pack_and_verify_skeptic_exhaustion(tmp_path):
     assert main(["state", "verify-skeptic", "--alpha-id", "E3",
                  "--verdict-file", str(verdict_file),
                  "--campaign", str(camp), "--mode", "exhaustion"]) == 0
-    signed = json.loads((camp / "audits" / "skeptic_verdict_E3.json").read_text(encoding="utf-8"))
-    assert signed["signed_by"] == "VALIDATE_VERDICT"
+    from wqb_harness.core.task_exchange import verify_signed_audit as _vsa2
+
+    _ok2, signed, _why2 = _vsa2(camp / "audits" / "skeptic_verdict_E3.json")
+    assert _ok2, "R3: the verdict must be HMAC-signed, not plain-written"
+    assert signed["signed_by"] == "PYTHON_SKEPTIC_RUNNER"
     assert signed["mode"] == "exhaustion"
     assert signed["pack_sha256"] == pack["pack_sha256"]
 
@@ -610,11 +643,7 @@ def test_kb_append_rejects_tech_fail_and_hit_count(tmp_path, monkeypatch):
         "alpha_id\tgate_status\tprod_corr\tlocal_sc\tend_gate\n"
         "A1\tPASS\t0.30\t0.31\tPASS\n", encoding="utf-8",
     )
-    (audits / "skeptic_pack_A1.json").write_text(
-        json.dumps({"alpha_id": "A1", "pack_sha256": "xyz"}), encoding="utf-8")
-    (audits / "skeptic_verdict_A1.json").write_text(
-        json.dumps({"alpha_id": "A1", "pack_sha256": "xyz", "verdict": "PASS",
-                    "signed_by": "VALIDATE_VERDICT"}), encoding="utf-8")
+    _fake_signed_skeptic(camp)
     assert build_health_card("A1", camp)["submit_enabled"] is True
     rec = {"alpha_id": "A1", "campaign_dir": str(camp),
            "expression": "rank(close)", "note": "S1"}

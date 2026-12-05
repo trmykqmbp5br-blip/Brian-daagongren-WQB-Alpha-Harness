@@ -107,7 +107,10 @@ def _channel_enforcement(channel: str, *, allow_ppa_dual: bool = False,
 # L1: modes that are still SEARCHING. In these a PPA-native shape is a routing
 # fact, not a defect - padding the expression with junk fields to dodge the route
 # trap is exactly what destroyed attribution in the live campaigns.
-SEARCH_MODES = frozenset({"explore", "diagnose", "probe", "repair", "robust"})
+# R1: upgrade_full is the audit-reserve promotion run. It re-runs an ALREADY
+# searched expression, so the lane decision still belongs to the submit stage and
+# must not block the promotion that makes the candidate admissible at all.
+SEARCH_MODES = frozenset({"explore", "diagnose", "probe", "repair", "robust", "upgrade_full"})
 
 
 def _check_channel(
@@ -179,6 +182,80 @@ def _fingerprint_settings(cfg: dict[str, Any], draft: dict[str, Any] | None = No
         truncation=float(sim.get("truncation", 0.08)),
         max_trade=str(sim.get("max_trade", "OFF")),
     )
+
+
+def _strongest_mode(*modes: str | None) -> str | None:
+    """Strongest known simulation mode among the given records (None = unknown).
+
+    R1: the SAME expression can be known to two independent fact stores (the
+    fingerprint DB and the alphas_record projection). FULL always wins, so a row
+    that was pre-screened QUICK and later promoted FULL is treated as permanent
+    history rather than being promotable again.
+    """
+    best: str | None = None
+    for raw in modes:
+        mode = str(raw or "").strip().upper()
+        if mode == "FULL":
+            return "FULL"
+        if mode == "QUICK":
+            best = "QUICK"
+    return best
+
+
+def _init_topology_counts(conn: sqlite3.Connection) -> None:
+    """S3: shared (dataset, topology) counter for ORTHOGONAL hypotheses.
+
+    The per-campaign skeleton store cannot see a sibling campaign. Three miners
+    each running the same template twice stayed under every per-campaign limit
+    while jointly burning six simulations on one idea. This table is keyed by
+    DATASET rather than by campaign, so the ceiling applies across directories.
+    """
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS dataset_topology_counts ("
+        "dataset_id TEXT NOT NULL, "
+        "topology_skeleton TEXT NOT NULL, "
+        "count INTEGER NOT NULL DEFAULT 0, "
+        "updated_at TEXT DEFAULT CURRENT_TIMESTAMP, "
+        "PRIMARY KEY (dataset_id, topology_skeleton))"
+    )
+    conn.commit()
+
+
+def dataset_topology_usage(
+    dataset_id: str,
+    *,
+    fingerprint_db: str | Path | None = None,
+) -> dict[str, int]:
+    """Current cross-campaign reuse count per topology for one dataset."""
+    if not str(dataset_id or "").strip():
+        return {}
+    conn = _init_fingerprint_store(Path(fingerprint_db or DEFAULT_FINGERPRINT_DB))
+    try:
+        _init_topology_counts(conn)
+        rows = conn.execute(
+            "SELECT topology_skeleton, count FROM dataset_topology_counts "
+            "WHERE dataset_id = ?", (str(dataset_id),),
+        ).fetchall()
+        return {str(r[0]): int(r[1] or 0) for r in rows}
+    finally:
+        conn.close()
+
+
+def _bump_dataset_topology(
+    conn: sqlite3.Connection, dataset_id: str, topologies: list[str],
+) -> None:
+    """Record one simulation leg per distinct topology under a dataset."""
+    if not str(dataset_id or "").strip():
+        return
+    _init_topology_counts(conn)
+    for sk in {str(t) for t in topologies if str(t).strip()}:
+        conn.execute(
+            "INSERT INTO dataset_topology_counts(dataset_id, topology_skeleton, count) "
+            "VALUES (?, ?, 1) ON CONFLICT(dataset_id, topology_skeleton) DO UPDATE SET "
+            "count = dataset_topology_counts.count + 1, "
+            "updated_at = CURRENT_TIMESTAMP",
+            (str(dataset_id), sk),
+        )
 
 
 def _init_fingerprint_store(db_path: Path) -> sqlite3.Connection:
@@ -650,8 +727,25 @@ def precheck_batch(
     history_skeletons_full = {
         sk for sk, mode in history_skeletons.items() if mode == "FULL"
     }
-    # Dual-read candidate MD5s against the historical wqb_state.db (if provided).
-    history_hits: set[str] = set()
+    # S3: the CROSS-CAMPAIGN reuse counters are read BEFORE this batch is charged,
+    # otherwise a batch is judged against legs it is itself paying for (an
+    # off-by-one that rejected the second legitimate reuse at limit=2).
+    _shared_topology_before: dict[str, int] = {}
+    _shared_dataset = _dataset_hint(draft)
+    if _shared_dataset:
+        try:
+            _shared_topology_before = dataset_topology_usage(
+                _shared_dataset, fingerprint_db=db_path,
+            )
+        except Exception:  # noqa: BLE001 - advisory counter
+            _shared_topology_before = {}
+    # R1: dual-read candidate MD5s against the historical wqb_state.db. That
+    # projection now carries simulation_mode, so it must be folded into the SAME
+    # mode-aware verdict as the fingerprint store: a QUICK row in alphas_record is
+    # promotable exactly once, while a FULL row is permanent history. Reading it as
+    # a blind hit set (the old behaviour) meant the projection wrote the very row
+    # that then dead-locked the promotion path.
+    history_modes: dict[str, str] = {}
     if history_storage is not None:
         try:
             raw_md5s = {
@@ -667,11 +761,19 @@ def precheck_batch(
                     enforce_lesson61="off",
                 )]
             }
-            history_hits = set(
-                history_storage.get_existing_md5_set(raw_md5s | repaired_md5s)
-            )
+            _wanted = raw_md5s | repaired_md5s
+            _fn = getattr(history_storage, "get_existing_md5_modes", None)
+            if callable(_fn):
+                history_modes = {
+                    str(k): str(v or "FULL").upper() for k, v in _fn(_wanted).items()
+                }
+            else:  # pragma: no cover - older storage without the mode column
+                history_modes = {
+                    str(m): "FULL"
+                    for m in history_storage.get_existing_md5_set(_wanted)
+                }
         except Exception:  # pragma: no cover - defensive: history DB is optional
-            history_hits = set()
+            history_modes = {}
 
     items: list[PrecheckItem] = []
     try:
@@ -709,26 +811,28 @@ def precheck_batch(
                 errors.extend(_atom_contamination(repaired, cfg))
 
             md5 = compute_alpha_md5(repaired, settings)
-            _prior_mode = seen_modes.get(md5)
-            if md5 in history_hits:
+            # R1: ONE mode-aware verdict, fed by BOTH fact sources. The fingerprint
+            # store is the upstream record; alphas_record is the downstream
+            # projection that P0-1 populates. Consulting only one of them (or
+            # treating the projection as an unconditional hit) is what dead-locked
+            # `wqb sim --upgrade-full --live`: the QUICK row it had just written was
+            # read back as "already simulated", before the FULL branch could run.
+            _prior_mode = _strongest_mode(seen_modes.get(md5), history_modes.get(md5))
+            if _prior_mode == "FULL":
                 errors.append(
-                    "Duplicate MD5 fingerprint (already simulated or earlier in batch)"
+                    "Duplicate FULL MD5 fingerprint (this expression already has a "
+                    "FULL simulation; change the structure or open a new campaign)"
                 )
-            elif _prior_mode is not None:
+            elif _prior_mode == "QUICK":
                 # L2: FULL may legitimately upgrade a QUICK record (the promotion
                 # path), while a repeated QUICK is still a duplicate.
-                if incoming_mode == "FULL" and _prior_mode == "QUICK":
+                if incoming_mode == "FULL":
                     warnings.append(
                         "Upgrading prior QUICK simulation to FULL (mode-aware MD5)"
                     )
-                elif incoming_mode == "QUICK":
-                    errors.append(
-                        "Duplicate MD5 fingerprint (already simulated or earlier in batch)"
-                    )
                 else:
                     errors.append(
-                        "Duplicate FULL MD5 fingerprint (this expression already has a "
-                        "FULL simulation; change the structure or open a new campaign)"
+                        "Duplicate MD5 fingerprint (already simulated or earlier in batch)"
                     )
             seen.add(md5)
             seen_modes.setdefault(md5, incoming_mode)
@@ -750,7 +854,12 @@ def precheck_batch(
             # L4: robust is a deterministic torture test whose whole point IS the
             # +-1 window / decay-grid neighbours, and diagnose controls variation on
             # ONE parent - a finetune ban is meaningless in both.
-            if str(mode) not in {"explore", "robust", "diagnose"}:
+            # R1: upgrade_full pairs ONE promoted expression with its own rank()
+            # sibling, which is by construction a same-structure variant. The
+            # finetune ban exists to stop signal hunting, not to veto the audit
+            # batch, so the promotion mode is exempt together with the other
+            # deliberately-varied modes.
+            if str(mode) not in {"explore", "robust", "diagnose", "upgrade_full"}:
                 for prev in expressions[:idx]:
                     if prev != expr and is_pure_parameter_finetune(prev, expr):
                         errors.append("Pure parameter finetune of an earlier batch item")
@@ -780,6 +889,21 @@ def precheck_batch(
                         (sk, repaired, md5, incoming_mode),
                     )
         if persist:
+            # S3: charge the shared dataset budget with the legs this batch actually
+            # accepted, AFTER the diversity gate has read the pre-batch counts.
+            if _shared_dataset:
+                try:
+                    from wqb_harness.core.optimization_guard import (
+                        expression_topology_skeleton as _topo,
+                    )
+
+                    _bump_dataset_topology(
+                        conn, _shared_dataset,
+                        [_topo(i.repaired_expression or i.expression)
+                         for i in items if i.ok],
+                    )
+                except Exception:  # noqa: BLE001 - shared counter is advisory
+                    pass
             conn.commit()
     finally:
         conn.close()
@@ -823,6 +947,14 @@ def precheck_batch(
         # 100% novel, so the template-share check (<=50%) never fired on it.
         # Cached: precheck must stay sub-second, and this file changes rarely.
         _known |= _verified_skeleton_hashes()
+        # S3: fold in the CROSS-CAMPAIGN reuse counts for this dataset. A miner
+        # working alone never sees a sibling track working the same template, so
+        # three orthogonal hypotheses each reused it "only twice" and together
+        # burned six legs on one idea. The count is keyed by dataset, not campaign,
+        # and it is the state BEFORE this batch (see _shared_topology_before).
+        for _sk, _n in _shared_topology_before.items():
+            if int(_n) > int(_hot.get(_sk, 0) or 0):
+                _hot[_sk] = int(_n)
         batch_errors.extend(_batch_quota_errors(
             item_metas, cfg, mode=mode,
             known_template_skeletons=_known, cooldown_buckets=_cooldown,
@@ -853,6 +985,7 @@ def precheck_from_file(
     mode: str = "probe",
     strict_catalogue: bool = False,
     campaign_dir: str | Path | None = None,
+    sim_mode: str | None = None,
 ) -> PrecheckReport:
     """Load a draft JSON file and precheck it."""
     draft = json.loads(Path(path).read_text(encoding="utf-8-sig"))
@@ -860,6 +993,7 @@ def precheck_from_file(
         draft, channel=channel, cfg=cfg, allow_ppa_dual=allow_ppa_dual,
         fingerprint_db=fingerprint_db, history_storage=history_storage, mode=mode,
         strict_catalogue=strict_catalogue, campaign_dir=campaign_dir,
+        sim_mode=sim_mode,
     )
 
 

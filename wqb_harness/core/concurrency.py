@@ -62,6 +62,51 @@ def request_jitter_delay(min_seconds: float = 0.1, max_seconds: float = 0.3) -> 
     return random.uniform(lo, hi)
 
 
+_STATE_PATH_DEFAULT = None  # resolved lazily (repo .state/concurrency_state.json)
+
+
+def _state_path() -> "Path":
+    """Shared cross-process throttle state file (R4).
+
+    Parallel miners each build their own controller, so an in-memory 429 only
+    slowed down the one process that hit it while the others kept hammering the
+    same account. One small JSON file next to the other shared locks fixes that
+    with no new daemon and no new dependency.
+    """
+    from pathlib import Path as _Path
+
+    from wqb_harness.core.config import PACKAGE_ROOT
+
+    return _Path(PACKAGE_ROOT).parent / ".state" / "concurrency_state.json"
+
+
+def _read_shared_state(path: "Path | None" = None) -> dict[str, Any]:
+    """Best-effort read of the shared throttle state (missing/corrupt -> {})."""
+    import json as _json
+
+    p = path or _state_path()
+    try:
+        if not p.is_file():
+            return {}
+        data = _json.loads(p.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_shared_state(state: dict[str, Any], path: "Path | None" = None) -> None:
+    """Atomically publish the shared throttle state; failures are non-fatal."""
+    from wqb_harness.core.task_exchange import atomic_write_text
+
+    import json as _json
+
+    p = path or _state_path()
+    try:
+        atomic_write_text(p, _json.dumps(state, ensure_ascii=False, sort_keys=True, indent=2))
+    except Exception:  # noqa: BLE001 - throttle sharing must never break a submit
+        pass
+
+
 class DynamicConcurrencyController:
     """Promote on 5 consecutive successes, collapse to the floor on 429.
 
@@ -80,6 +125,9 @@ class DynamicConcurrencyController:
         max_wait: float = 600.0,
         low_remaining_threshold: int = 20,
         critical_remaining_threshold: int = 10,
+        state_path: "Path | str | None" = None,
+        shared_ttl_s: float = 1800.0,
+        sync_shared: bool = True,
     ) -> None:
         self.min_concurrent = max(1, int(min_concurrent))
         self.max_concurrent = max(self.min_concurrent, int(max_concurrent))
@@ -98,6 +146,79 @@ class DynamicConcurrencyController:
         self.total_429 = 0
         self.last_remaining: int | None = None
         self._lock = threading.Lock()
+        # R4: cross-process throttle sharing. state_path=None uses the repo's
+        # .state/concurrency_state.json; sync_shared=False keeps the controller
+        # purely in-memory (unit tests, DryRun).
+        self.state_path = state_path
+        self.shared_ttl_s = max(0.0, float(shared_ttl_s))
+        self.sync_shared = bool(sync_shared)
+        self._cooldown_until = 0.0
+        if self.sync_shared:
+            self._adopt_shared_state()
+
+    # -- cross-process sharing (R4) -----------------------------------------
+    def _shared_file(self) -> "Path":
+        if self.state_path is not None:
+            from pathlib import Path as _Path
+
+            return _Path(self.state_path)
+        return _state_path()
+
+    def _adopt_shared_state(self) -> None:
+        """Pull the account-wide throttle level from the shared file.
+
+        A controller created AFTER another process hit a 429 must START at the
+        demoted level: that is the whole point of shared state. A cooldown older
+        than the TTL is treated as expired, so one bad afternoon cannot pin the
+        whole pool at one slot forever.
+        """
+        state = _read_shared_state(self._shared_file())
+        if not state:
+            return
+        now = time.time()
+        try:
+            until = float(state.get("cooldown_until_ts") or 0.0)
+        except (TypeError, ValueError):
+            until = 0.0
+        if until > 0 and until < now - self.shared_ttl_s:
+            return  # expired: ignore the stale demotion
+        try:
+            shared_level = int(state.get("current_concurrent") or 0)
+        except (TypeError, ValueError):
+            shared_level = 0
+        with self._lock:
+            if shared_level > 0:
+                bounded = min(shared_level, self.max_concurrent)
+                self.current_concurrent = max(self.min_concurrent, bounded)
+            if until > now:
+                self._cooldown_until = until
+
+    def _publish_shared_state(self) -> None:
+        """Republish the current level so every other process sees it at once."""
+        if not self.sync_shared:
+            return
+        with self._lock:
+            level = self.current_concurrent
+            until = float(getattr(self, "_cooldown_until", 0.0) or 0.0)
+            streak = self.success_count
+        _write_shared_state(
+            {
+                "current_concurrent": int(level),
+                "success_streak": int(streak),
+                "cooldown_until_ts": round(until, 3),
+                "updated_at": round(time.time(), 3),
+            },
+            self._shared_file(),
+        )
+
+    def shared_cooldown_remaining(self) -> float:
+        """Seconds another process must still wait before its next request."""
+        state = _read_shared_state(self._shared_file())
+        try:
+            until = float(state.get("cooldown_until_ts") or 0.0)
+        except (TypeError, ValueError):
+            until = 0.0
+        return max(0.0, until - time.time())
 
     # -- observation -------------------------------------------------------
     def get_current_concurrent(self) -> int:
@@ -159,7 +280,15 @@ class DynamicConcurrencyController:
                     "[concurrency] 429: %d -> %d (min); waiting %.0fs",
                     old, self.current_concurrent, wait_seconds,
                 )
-            return float(wait_seconds)
+            # R4: publish while holding our own lock is not needed (the helper takes
+            # it again), but the value must be visible to every sibling process the
+            # moment this one backs off - otherwise the other miners keep hammering.
+            self._cooldown_until = max(
+                float(getattr(self, "_cooldown_until", 0.0) or 0.0),
+                time.time() + float(wait_seconds),
+            )
+        self._publish_shared_state()
+        return float(wait_seconds)
 
     def update_from_response_header(self, remaining: int | None) -> None:
         """Pre-emptive slow-down from X-RateLimit-Remaining (KB part 3)."""
@@ -188,6 +317,10 @@ class DynamicConcurrencyController:
                     "[concurrency] quota low (%d): %d -> %d",
                     rem, old, self.current_concurrent,
                 )
+            else:
+                return
+        # R4: only a real change is worth the disk write.
+        self._publish_shared_state()
 
     def reset(self) -> None:
         """Reset the streak counters (a new batch), keeping the learned ceiling."""
@@ -223,6 +356,10 @@ def controller_from_cfg(
         max_wait=float(raw.get("max_wait", 600.0)),
         low_remaining_threshold=int(raw.get("low_remaining_threshold", 20)),
         critical_remaining_threshold=int(raw.get("critical_remaining_threshold", 10)),
+        # R4: share the 429 throttle across processes unless explicitly disabled in
+        # settings (a test harness or an isolated DryRun sets this to false).
+        sync_shared=bool(raw.get("share_across_processes", True)),
+        shared_ttl_s=float(raw.get("shared_state_ttl_s", 1800)),
     )
 
 

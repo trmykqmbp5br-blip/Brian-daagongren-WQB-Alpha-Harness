@@ -22,7 +22,9 @@
 ### 1.3 多赛道并行派发协议（对齐外环边界）
 用户一次下发 `>= 2` 条赛道时，主会话切换为顶层调度者：为每条赛道各自初始化独立 `campaigns/<track_id>/` 与**独立 `budget.max_legs`**（不再均分切碎单赛道预算），并行派生独立子代理各自跑完单赛道内环闭环；主会话禁止亲自调 `wqb sim`，只汇总各赛道最终结果表。单赛道直接续跑原 campaign。
 
-**KB 并发边界**：并行子代理可并发**只读** Layer 1 与 Layer 2（`wqb kb search` / `wqb kb get` / `wqb kb read`，依托 SQLite WAL 并发读）；**严禁**在并行子代理内执行 `wqb kb sync` 或并发改写共享 Layer 1 文件。`wqb state kb-append` 等知识回写统一由顶层主控在汇总收尾时**串行**执行。对抗审查子代理（`wqb-skeptic-gate`）严格只读 `audits/skeptic_pack_<ID>.json`（`<= 8KB`），不查论坛、不继承主会话上下文。
+**矿工职责边界（Stage 3 固化）**：矿工在自己的 `--campaign` 内跑完 `查库→探针→探索→diagnose→repair→upgrade-full→end-gate→本地 SelfCorr→robust` 即交卷；**不抢 300s ProdCorr 锁**（`gate prodcorr --live --lock-timeout 60`，超时 exit `75` `PRODCORR_LOCK_BUSY` 立即交还槽位），**不写全局知识库**。跨支线聚类去重、串行 `prodcorr`、黑盒 `wqb skeptic`、串行知识回写，全部由顶层主控收尾时执行。
+
+**KB 并发边界**：并行子代理可并发**只读** Layer 1 与 Layer 2（`wqb kb search` / `wqb kb get` / `wqb kb read`，依托 SQLite WAL 并发读）；**严禁**在并行子代理内执行 `wqb kb sync` 或并发改写共享 Layer 1 文件。`wqb state kb-append` 等知识回写统一由顶层主控在汇总收尾时**串行**执行。对抗盲审由 Python 进程内部黑盒执行（`uv run wqb skeptic`）：`pack_from_disk` 只出 `audits/skeptic_pack_<ID>.json`（`<= 8KB`，零 IS 数字），确定性核验走独立的 `audits/skeptic_evidence_<ID>.json`（不发给 LLM），裁决由 `write_signed_audit` 落盘。
 
 ## 1. 不变量与技能路由
 

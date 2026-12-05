@@ -74,8 +74,9 @@ class AlphasMixin:
             sharpe, fitness, turnover, margin, long_count, short_count,
             fail_ra_count, self_corr, prod_corr, self_corr_at, prod_corr_at,
             status, checks_json, yearly_stats_json,
-            tier, review_json, rank_sign_ratio, pnl_json, family_id, template_id, slot_type, dsr
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            tier, review_json, rank_sign_ratio, pnl_json, family_id, template_id, slot_type, dsr,
+            simulation_mode
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(md5_hash) DO UPDATE SET
             alpha_id = COALESCE(excluded.alpha_id, alphas_record.alpha_id),
             sharpe = COALESCE(excluded.sharpe, alphas_record.sharpe),
@@ -100,7 +101,10 @@ class AlphasMixin:
             family_id = COALESCE(excluded.family_id, alphas_record.family_id),
             template_id = COALESCE(excluded.template_id, alphas_record.template_id),
             slot_type = COALESCE(excluded.slot_type, alphas_record.slot_type),
-            dsr = COALESCE(excluded.dsr, alphas_record.dsr)
+            dsr = COALESCE(excluded.dsr, alphas_record.dsr),
+            simulation_mode = CASE
+                WHEN excluded.simulation_mode = 'FULL' THEN 'FULL'
+                ELSE COALESCE(alphas_record.simulation_mode, 'FULL') END
         """
         params = (
             md5_hash,
@@ -140,6 +144,7 @@ class AlphasMixin:
             template_id,
             eff_slot_type,
             dsr,
+            str(getattr(result.settings, "simulation_mode", "") or "FULL").strip().upper(),
         )
         with self._connect() as conn:
             conn.execute(sql, params)
@@ -151,6 +156,29 @@ class AlphasMixin:
         )
         return md5_hash
 
+
+    def get_existing_md5_modes(self, md5_hashes: Iterable[str]) -> dict[str, str]:
+        """R1: map every KNOWN md5 -> the STRONGEST simulation mode on record.
+
+        A row that ran FULL reports FULL even if a QUICK run happened first (the
+        column keeps the stronger value on conflict), so the caller only has to
+        answer one question: "has this exact expression already been simulated at
+        FULL quality?" Anything weaker is promotable exactly once.
+        """
+        hashes = [h for h in dict.fromkeys(md5_hashes) if h]
+        if not hashes:
+            return {}
+        placeholders = ",".join("?" for _ in hashes)
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT md5_hash, COALESCE(simulation_mode, 'FULL') AS mode "
+                f"FROM alphas_record WHERE md5_hash IN ({placeholders})",
+                hashes,
+            ).fetchall()
+        return {
+            str(row["md5_hash"]): str(row["mode"] or "FULL").strip().upper()
+            for row in rows
+        }
 
     def get_existing_md5_set(self, md5_hashes: Iterable[str]) -> set[str]:
         hashes = list(set(md5_hashes))

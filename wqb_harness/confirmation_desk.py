@@ -172,14 +172,30 @@ def _end_gate_dimension(    row: dict[str, str], alpha_id: str, campaign_dir: Pa
 
 
 def _skeptic_dimension(alpha_id: str, campaign_dir: Path) -> dict[str, Any]:
-    """Only a validate_verdict-signed PASS with matching pack hash counts."""
+    """Only a validate_verdict-signed PASS with matching pack hash counts.
+
+    R3: the verdict is now HMAC-signed by the Python runner. An unsigned file is
+    treated as ABSENT, so the main agent can no longer hand a "PASS" to the submit
+    button - the signature is the only receipt that validate_verdict actually ran.
+    """
     audits = campaign_dir / "audits"
-    verdict = _read_json(audits / f"skeptic_verdict_{alpha_id}.json")
-    pack = _read_json(audits / f"skeptic_pack_{alpha_id}.json")
-    if verdict is None or pack is None:
+    verdict = _signed_json(audits / f"skeptic_verdict_{alpha_id}.json")
+    pack_path = audits / f"skeptic_pack_{alpha_id}.json"
+    pack = _read_json(pack_path)
+    if pack is None:
         return {
             "status": "UNKNOWN",
             "evidence": {"reasons": ["skeptic verdict or pack missing"]},
+        }
+    if verdict is None:
+        return {
+            "status": "REJECT" if pack_path.is_file() else "UNKNOWN",
+            "evidence": {
+                "reasons": [
+                    "skeptic verdict is unsigned or missing: a hand-written verdict "
+                    "never unlocks submit; run `uv run wqb skeptic`",
+                ]
+            },
         }
     v_hash = verdict.get("pack_sha256")
     p_hash = pack.get("pack_sha256")
@@ -188,10 +204,26 @@ def _skeptic_dimension(alpha_id: str, campaign_dir: Path) -> dict[str, Any]:
             "status": "REJECT",
             "evidence": {"reasons": ["pack_sha256 mismatch (unsigned/tampered verdict)"]},
         }
-    if str(verdict.get("signed_by", "")).upper() != "VALIDATE_VERDICT":
+    from wqb_harness.skeptic_gate import SIGNED_BY
+
+    if str(verdict.get("signed_by", "")).upper() != SIGNED_BY.upper():
         return {
             "status": "REJECT",
-            "evidence": {"reasons": ["verdict not signed by validate_verdict"]},
+            "evidence": {"reasons": [f"verdict not signed by {SIGNED_BY}"]},
+        }
+    # R3: the signed deterministic evidence document must exist and agree on the
+    # pack hash. Without it the PENDING/complete half of the review is unverifiable.
+    evidence_doc = _signed_json(audits / f"skeptic_evidence_{alpha_id}.json")
+    if not evidence_doc:
+        return {
+            "status": "REJECT",
+            "evidence": {"reasons": ["signed skeptic evidence document missing"]},
+        }
+    if str(evidence_doc.get("pack_sha256") or "") and (
+            str(evidence_doc.get("pack_sha256")) != str(p_hash)):
+        return {
+            "status": "REJECT",
+            "evidence": {"reasons": ["evidence pack_sha256 does not match the pack"]},
         }
     status = "PASS" if str(verdict.get("verdict", "")).upper() == "PASS" else "REJECT"
     return {
@@ -232,7 +264,12 @@ def _next_cmd(
             f"uv run wqb gate screen --alpha-id {alpha_id} --campaign {d} --channel {ch}"
         )
     if dims["end_gate"]["status"] not in {"PASS", "PROCEED"}:
-        return f"uv run wqb gate end-gate --alpha-id {alpha_id} --campaign {d}"
+        # R2: the end gate is CHANNEL-specific (PPA 1.00 / ATOM 1.10 / RA 1.25 /
+        # D0 1.40). Dropping --channel silently graded every PPA and ATOM candidate
+        # against the RA floor, so a legal PPA alpha was killed as a false negative.
+        return (
+            f"uv run wqb gate end-gate --alpha-id {alpha_id} --campaign {d} --channel {ch}"
+        )  # order kept stable: alpha-id, campaign, then the channel
     if dims["pc_sc"]["status"] not in {"PASS", "PROCEED"}:
         evidence = dims["pc_sc"].get("evidence") or {}
         reasons = " ".join(str(r) for r in (evidence.get("reasons") or []))
@@ -248,7 +285,10 @@ def _next_cmd(
         # --expr / --original-sharpe are resolved by the CLI from this campaign.
         return f"uv run wqb robust --alpha-id {alpha_id} --campaign {d}"
     if dims["skeptic"]["status"] not in {"PASS", "PROCEED"}:
-        return f"uv run wqb state pack-skeptic --alpha-id {alpha_id} --campaign {d}"
+        # R3: one command performs the WHOLE black-box review (pack -> LLM ->
+        # validate -> signed verdict). Telling the operator to run pack-skeptic and
+        # then hand-author a verdict file was the hole this closes.
+        return f"uv run wqb skeptic --alpha-id {alpha_id} --campaign {d}"
     return "READY_FOR_HUMAN_CONFIRM_DESK"
 
 

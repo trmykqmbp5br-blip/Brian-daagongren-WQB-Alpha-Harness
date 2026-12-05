@@ -115,13 +115,15 @@ def verify_skeptic(
         raise ValueError(f"missing skeptic pack: {pack_path}")
     pack = _read_json(pack_path)
     verdict = _read_json(Path(verdict_file))
-    result = validate_verdict(verdict, pack=pack, mode=mode)
+    result = validate_verdict(verdict, pack=pack, mode=mode, campaign_dir=camp)
     if str(result.get("verdict", "")).upper() != "PASS":
         return {**result, "saved": None, "reason": "validate_verdict rejected"}
     # Carry the pack hash onto the final signed verdict file.
     signed = dict(result)
     signed["pack_sha256"] = pack.get("pack_sha256")
-    path = save_verdict(alpha_id, signed, campaign_dir=camp)
+    # R3: pass the pack so the verdict and its deterministic evidence are signed
+    # together; a verdict without that document is rejected by the confirmation desk.
+    path = save_verdict(alpha_id, signed, campaign_dir=camp, pack=pack)
     return {**result, "saved": str(path)}
 
 

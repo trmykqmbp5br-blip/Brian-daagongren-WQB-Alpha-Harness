@@ -11,6 +11,33 @@ from wqb_harness.core.task_exchange import write_signed_audit
 from wqb_harness.migrate import migrate_expression, migrate_settings
 from wqb_harness.pipelines.alpha_submitter import pure_ppa_cap_blocked
 
+def _fake_signed_skeptic(camp, alpha: str = "A1", *, pack_sha: str = "xyz") -> None:
+    """R3: a submit-enabled card needs a SIGNED verdict AND its evidence document.
+
+    These fixtures used to write two UNSIGNED JSON files carrying
+    signed_by="VALIDATE_VERDICT" and expect the submit button to light up - the
+    exact hole the HMAC signature closes. Tests now produce what the Python
+    runner produces, so a real regression still shows up as a red test.
+    """
+    from pathlib import Path as _P
+
+    from wqb_harness.core.task_exchange import write_signed_audit as _wsa
+
+    audits = _P(camp) / "audits"
+    audits.mkdir(parents=True, exist_ok=True)
+    (audits / f"skeptic_pack_{alpha}.json").write_text(
+        json.dumps({"alpha_id": alpha, "pack_sha256": pack_sha}), encoding="utf-8",
+    )
+    _wsa(audits / f"skeptic_verdict_{alpha}.json", {
+        "alpha_id": alpha, "pack_sha256": pack_sha, "verdict": "PASS",
+        "signed_by": "PYTHON_SKEPTIC_RUNNER", "mode": "readiness",
+        "reasons": [], "evidence_rows": [], "missing_count": 0,
+    })
+    _wsa(audits / f"skeptic_evidence_{alpha}.json", {
+        "alpha_id": alpha, "kind": "skeptic_evidence", "pack_sha256": pack_sha,
+        "checks": [], "pending_checks": [],
+        "evidence_completeness": {"complete": True, "missing": []},
+    })
 
 def test_kb_get_join_returns_real_record(tmp_path):
     """P2-5: insert a real community row so the join([...]) body path runs."""
@@ -59,11 +86,7 @@ def test_kb_append_skeletons_not_4kb_limited(tmp_path, monkeypatch):
         "alpha_id\tgate_status\tprod_corr\tlocal_sc\tend_gate\n"
         "A1\tPASS\t0.30\t0.31\tPASS\n", encoding="utf-8",
     )
-    (audits / "skeptic_pack_A1.json").write_text(
-        json.dumps({"alpha_id": "A1", "pack_sha256": "xyz"}), encoding="utf-8")
-    (audits / "skeptic_verdict_A1.json").write_text(
-        json.dumps({"alpha_id": "A1", "pack_sha256": "xyz", "verdict": "PASS",
-                    "signed_by": "VALIDATE_VERDICT"}), encoding="utf-8")
+    _fake_signed_skeptic(camp)
     assert build_health_card("A1", camp)["submit_enabled"] is True
     rec = {"alpha_id": "A1", "campaign_dir": str(camp),
            "expression": "rank(close)", "note": "S7"}

@@ -173,6 +173,106 @@ def prune(
     }
 
 
+def prune_multi_campaign(
+    sims: list[SimResult], *, cfg: dict[str, Any] | None = None,
+    threshold: float = 0.90,
+) -> dict[str, Any]:
+    """S3: cluster same-PnL twins ACROSS campaigns, keep one champion per cluster.
+
+    Sibling miners working one library routinely land on the same mechanism from
+    different directions. ``prune`` only ever sees ONE batch, while the shared
+    300s ProdCorr lock is the scarcest resource in the system - so duplicates must
+    collapse BEFORE anything queues for a measurement. Each cluster contributes
+    exactly one representative (the member with the largest |sharpe|); the others
+    are reported as duplicates, never silently dropped.
+    """
+    cfg = cfg or load_settings()
+    with_pnl = [s for s in sims if s.pnl_series and s.alpha_id]
+    if len(with_pnl) < 2:
+        return {
+            "verdict": "UNKNOWN",
+            "reason": "fewer than 2 alphas with PnL across the given campaigns",
+            "kept": [str(s.alpha_id) for s in sims],
+            "duplicates": [], "evidence_rows": [],
+            "missing_count": sum(1 for s in sims if not s.pnl_series),
+        }
+    pnls = {str(s.alpha_id): s.pnl_series for s in with_pnl}
+    by_id = {str(s.alpha_id): s for s in with_pnl}
+    reps = cluster_same_batch(pnls, threshold=float(threshold))
+    # cluster_same_batch returns one representative per component. Rebuild the
+    # members from the same correlation matrix so the CHAMPION can be the strongest
+    # member rather than the lexicographically smallest id.
+    members_of = _component_members(pnls, threshold=float(threshold), reps=reps)
+    kept: list[str] = []
+    duplicates: list[dict[str, Any]] = []
+    for root in sorted(members_of):
+        members = members_of[root]
+        ranked = sorted(
+            members,
+            key=lambda aid: -abs(float(by_id[aid].sharpe or 0.0)) if aid in by_id else 0.0,
+        )
+        champion = ranked[0]
+        kept.append(champion)
+        for other in ranked[1:]:
+            duplicates.append({
+                "alpha_id": other,
+                "duplicate_of": champion,
+                "reason": f"|corr| >= {float(threshold):.2f} across campaigns",
+            })
+    return {
+        "verdict": "PASS",
+        "kept": sorted(kept),
+        "duplicates": duplicates,
+        "evidence_rows": [
+            {"alpha_id": str(s.alpha_id), "kept": str(s.alpha_id) in kept}
+            for s in sims
+        ],
+        "missing_count": sum(1 for s in sims if not s.pnl_series),
+    }
+
+
+def _component_members(
+    pnls: dict[str, dict[str, float]], *, threshold: float, reps: list[str],
+) -> dict[str, list[str]]:
+    """Group ids by |corr| >= threshold, rooted at the given representatives."""
+    ids = sorted(pnls)
+    parent = {i: i for i in ids}
+
+    def find(x: str) -> str:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    try:
+        from wqb_harness.core.local_corr import _dict_to_series
+        import pandas as pd
+
+        series = {aid: _dict_to_series(p, is_cumulative=True) for aid, p in pnls.items()}
+        corr = pd.DataFrame(series).sort_index().tail(4 * 252).corr(min_periods=30).abs()
+        for idx, a in enumerate(ids):
+            for b in ids[idx + 1:]:
+                if a not in corr.index or b not in corr.columns:
+                    continue
+                val = corr.loc[a, b]
+                if pd.notna(val) and float(val) >= float(threshold):
+                    ra, rb = find(a), find(b)
+                    if ra != rb:
+                        parent[rb] = ra
+    except Exception:  # noqa: BLE001 - no matrix means singleton clusters
+        pass
+    groups: dict[str, list[str]] = {}
+    rep_set = set(reps)
+    for aid in ids:
+        root = find(aid)
+        groups.setdefault(root, []).append(aid)
+    # Anchor every group on a known representative when one is inside it.
+    out: dict[str, list[str]] = {}
+    for root, members in groups.items():
+        anchor = next((m for m in sorted(members) if m in rep_set), root)
+        out.setdefault(anchor, []).extend(m for m in members if m not in out.get(anchor, []))
+    return out
+
 def _end_segment_floor(funnel: dict[str, Any], channel: str, delay: int) -> float:
     """Per-channel end-segment Sharpe floor (L5).
 

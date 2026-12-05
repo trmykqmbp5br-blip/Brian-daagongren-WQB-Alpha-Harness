@@ -25,6 +25,10 @@ simulation:
   default_max_polish_legs_per_seed: 8    # 单父代精修腿数默认上限
   default_max_diagnose_legs_per_seed: 6  # 单父代控变诊断上限
   # 多回测批大小（旧 Exact-4 已废除）：任意 2..max 条均可整批发 POST，严禁降级单跑
+  # S3: 单赛道内的 chunk 级并发。8 个账号并发槽此前被 1 条链路逐个吃，闲置 6-7 个；
+  # 每个 chunk 仍从跨进程 SimSlotSemaphore 抢槽（GLB 占 2），所以这里只决定
+  # "一条赛道同时发几个 chunk"，绝不突破账号级 8 槽上限。
+  chunk_parallelism: 4                 # 1 = 退回串行（DryRun / 调试）
   min_batch_size: 2                    # 单批下限：低于 2 条不得发（禁止 single-sim 降级）
   default_batch_size: 10               # 非 GLB 单区默认 10 条/批
   max_batch_size: 10                   # 非 GLB 单区上限
@@ -53,6 +57,10 @@ simulation:
     low_remaining_threshold: 20     # X-RateLimit-Remaining <=20 -> 并发 -1
     critical_remaining_threshold: 10 # <=10 -> 降到最低
     request_jitter: true            # 请求间 0.1~0.3s 随机抖动，避免惊群
+    # R4: 多子 Agent / 多进程共享 429 降速状态。一个进程撞墙后，其余进程必须
+    # 立刻读到同样的并发下限（.state/concurrency_state.json，原子写）。
+    share_across_processes: true    # false = 纯进程内（单元测试 / 隔离 DryRun）
+    shared_state_ttl_s: 1800        # 共享降速状态的自动回弹窗口（30 分钟）
   max_concurrent_batches: 8         # 单进程池初始上限（动态控制器会调整）；GLB 由控制器压到 4
   default_language: "FASTEXPR"
   default_pasteurization: "ON"
@@ -213,6 +221,9 @@ prodcorr_funnel:                       # Gap 4: ProdCorr 四级漏斗（零额�
   pa_submit_corr_flags: {"RA": 0.70, "PPA": 0.50}  # 提交后自动标红阈值
 
 prodcorr_daemon:                       # A4: PC 失败冷却 + 家族去重
+  # S3: 300s 共享 ProdCorr 锁的「愿意等多久」。超时 -> exit 75 PRODCORR_LOCK_BUSY，
+  # 矿工立刻交还槽位交给主控串行重试，绝不把子 Agent 挂起 4 分钟。
+  lock_timeout_s: 60                   # 等锁上限；0 = 立即返回（纯试探）
   failure_cooldown_s: 3600             # 查询失败的 alpha 冷却 1 小时，避免反复烧 300s 锁
   failure_side_table: "data/prodcorr_failures.json"
   backfill_default: false              # backfill 默认关闭，防止启动即写现网 DB
@@ -527,6 +538,13 @@ income_quality_gate:              # L5: 风险归一化（Calmar），废除脱�
   low_turnover_warn_below: 0.05     # 1%~5% 仅打 LOW_TURNOVER 信息标签
   low_turnover_min_returns: 0.02    # 低换手告警档的收益参考线（仅 info）
   stale_trade_when_max_tvr: 0.08    # trade_when(..., -1) 且换手 < 8% 标 STALE_HOLDING_RISK
+
+skeptic_llm:                      # R3: 黑盒 Zero-IS 盲审（仅 Python 进程内调用，主 Agent 不可代写）
+  profile: "review_reasoning"      # llm.profiles 中的 profile 名（空 = 用 llm.provider 默认）
+  timeout_s: 60                    # 单次盲审硬超时（秒）；超时 -> SKEPTIC_BACKEND_UNAVAILABLE
+  max_retries: 2                   # JSON 结构错误的重试次数（不含首次）
+  require_signature: true          # 未 HMAC 签名的裁决一律 REJECT（手写文件不可冒充）
+  allow_offline_mock_env: "WQB_ALLOW_OFFLINE_SKEPTIC_MOCK"  # 仅测试：=1 时才允许 --verdict-file 注入
 
 datafields_cache:
   stale_days: 14                       # 本地 SQLite 官方字段缓存有效期（天）

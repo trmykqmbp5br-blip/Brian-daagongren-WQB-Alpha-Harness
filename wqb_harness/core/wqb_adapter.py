@@ -149,6 +149,21 @@ def _os_file_lock(mutex_path: Path, poll_interval: float = 0.05) -> Iterator[Non
         fh.close()
 
 
+class ProdCorrBusy(RuntimeError):
+    """S3: the 300s ProdCorr slot is occupied and the caller refused to wait.
+
+    Mapped to exit code 75 / ``PRODCORR_LOCK_BUSY`` by the CLI. This is a BUSY
+    signal, not a failure: the candidate is untouched and the orchestrator is
+    expected to retry it after ``retry_after_s``.
+    """
+
+    def __init__(self, *, retry_after_s: float) -> None:
+        super().__init__(
+            f"PRODCORR_LOCK_BUSY retry_after_s={int(round(float(retry_after_s)))}"
+        )
+        self.retry_after_s = float(retry_after_s)
+
+
 class ProdCorrLock:
     """Cross-process 300s physical cooldown lock using atomic reserve-slot timestamps.
 
@@ -195,11 +210,13 @@ class ProdCorrLock:
             fh.flush()
             os.fsync(fh.fileno())
 
-    def acquire(self) -> float:
-        """Reserve the next allowed ProdCorr slot and sleep if cooldown has not elapsed.
+    def reserve(self) -> tuple[float, float]:
+        """Reserve the next slot: return ``(wait_seconds, target_ts)`` WITHOUT sleeping.
 
-        Returns:
-            Number of seconds waited (0.0 if immediately allowed).
+        S3: split out of :meth:`acquire` so a caller can decide how long it is
+        willing to wait. A miner that must never block the orchestrator needs to
+        see "the lock is busy for another 240s" and leave immediately, instead of
+        parking the whole process for four minutes.
         """
         with _os_file_lock(self.mutex_path):
             now = float(self._time_fn())
@@ -211,7 +228,28 @@ class ProdCorrLock:
                 target_ts = now
             wait_seconds = max(0.0, target_ts - now)
             self._write_timestamp(target_ts)
+        return wait_seconds, target_ts
 
+    def acquire(self, *, timeout_s: float | None = None) -> float:
+        """Reserve the next allowed ProdCorr slot and sleep if cooldown has not elapsed.
+
+        ``timeout_s`` bounds how long we are willing to WAIT for the slot. When the
+        remaining cooldown is longer than that, this raises :class:`ProdCorrBusy`
+        immediately and RESTORES the previous reservation, so a caller that gives
+        up cannot burn the next slot for everybody else.
+
+        Returns:
+            Number of seconds waited (0.0 if immediately allowed).
+        """
+        wait_seconds, target_ts = self.reserve()
+        if timeout_s is not None and wait_seconds > float(timeout_s):
+            # Put the reservation back: our abandoned claim must not delay the
+            # process that actually intends to use the slot.
+            with _os_file_lock(self.mutex_path):
+                if abs(self._read_last_timestamp() - target_ts) < 1e-6:
+                    self._write_timestamp(target_ts - self.cooldown_seconds
+                                          if target_ts - self.cooldown_seconds > 0 else 0.0)
+            raise ProdCorrBusy(retry_after_s=float(wait_seconds))
         if wait_seconds > 0.0:
             self._sleep_fn(wait_seconds)
         return wait_seconds
@@ -1377,10 +1415,17 @@ class WQBAdapter:
         counts = api_get_daily_simulation_activity(self.http, start_date=start_date)
         return {**quota_guard.reconcile_official_spent(counts), "official_records": counts}
 
-    def check_prod_correlation(self, alpha_id: str) -> float:
-        """Query WQB production correlation protected by adaptive ProdCorrLock."""
+    def check_prod_correlation(
+        self, alpha_id: str, *, lock_timeout_s: float | None = None,
+    ) -> float:
+        """Query WQB production correlation protected by adaptive ProdCorrLock.
+
+        ``lock_timeout_s`` (S3): when the 300s cooldown cannot be waited out
+        inside that budget, this raises ProdCorrBusy WITHOUT issuing the request,
+        so a parallel miner surrenders the slot instead of parking the process.
+        """
         import time
-        self.prod_corr_lock.acquire()
+        self.prod_corr_lock.acquire(timeout_s=lock_timeout_s)
         self._ensure_session()
         t0 = time.monotonic()
         try:

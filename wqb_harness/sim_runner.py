@@ -168,6 +168,12 @@ def _project_live_results(
                 prod_corr=res.prod_corr,
                 channel=str(channel or "RA"),
                 dataset_id=dataset_id,
+                # R1: the projection must carry WHICH mode produced it. Writing
+                # every row as an unqualified fact is what made a QUICK record
+                # look like a finished FULL run and dead-locked the promotion.
+                simulation_mode=str(
+                    getattr(res.settings, "simulation_mode", "") or "FULL"
+                ),
             )
             written += 1
         except Exception as exc:  # noqa: BLE001 - ledger projection must not kill a batch
@@ -214,6 +220,75 @@ def _settings_from_draft(draft: dict[str, Any], cfg: dict[str, Any]) -> SimSetti
         simulation_mode=mode,
         visualization=bool(sim.get("visualization", mode != "QUICK")),
     )
+
+
+def _run_chunks_parallel(
+    *,
+    chunks: list[list[str]],
+    submit: Any,
+    persist: Any,
+    all_results: list[SimResult],
+    camp: Path,
+    raw_path: Path,
+    batches_dir: Path,
+    batch_no: int,
+    channel: str,
+    mode: str,
+    adapter: Any,
+    parallelism: int,
+    pool: str = "discovery",
+) -> dict[str, Any]:
+    """S3: run independent chunks in a bounded pool, persisting as they land.
+
+    The bound is the ACCOUNT ceiling, not the pool size: every task still takes its
+    slot(s) from the cross-process ``SimSlotSemaphore``, so a pool of 4 cannot
+    exceed 8 account slots and a GLB task still consumes 2. Persistence is
+    serialised under a lock, which keeps the batch file / fingerprints / legs
+    monotonic instead of interleaved.
+    """
+    import threading
+
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+
+    lock = threading.Lock()
+    failures: list[str] = []
+    completed = 0
+
+    def _one(chunk: list[str]) -> list[SimResult]:
+        return submit(chunk)
+
+    with ThreadPoolExecutor(max_workers=max(1, int(parallelism))) as pool:
+        futures = {pool.submit(_one, chunk): i for i, chunk in enumerate(chunks)}
+        for fut in as_completed(futures):
+            try:
+                produced = fut.result()
+            except Exception as exc:  # noqa: BLE001 - one chunk must not kill the rest
+                failures.append(str(exc))
+                continue
+            with lock:
+                all_results.extend(produced)
+                completed += 1
+                persist(produced, partial=completed < len(chunks))
+    if failures and not all_results:
+        return {"ok": False, "stage": "slot", "errors": failures}
+    with lock:
+        persist([], partial=False)
+    index = refresh_index(camp)
+    return {
+        "ok": True,
+        # The pool is decided by the caller and forwarded so a parallel AUDIT run
+        # still reports (and charges) the right account.
+        "pool": str(pool or "discovery"),
+        "batch": batch_no,
+        "simulated": len(all_results),
+        "results_file": str(Path(raw_path).relative_to(camp)),
+        "index_file": index["index_file"],
+        "index_rows": index["rows"],
+        "channel": channel,
+        "mode": type(adapter).__name__,
+        "parallel_chunks": int(parallelism),
+        "chunk_errors": failures,
+    }
 
 
 def run_sim(
@@ -264,7 +339,7 @@ def run_sim(
     # discovery pool. Both are independent accounts in CURRENT.json["extra"]["budget"].
     # upgrade_full is written into the draft by the CLI promotion path, so the
     # budget gate can tell a promotion run from an ordinary polish.
-    _is_upgrade = bool(draft.get("upgrade_full"))
+    _is_upgrade = bool(draft.get("upgrade_full")) or str(mode) == "upgrade_full"
     _pool = "audit" if (str(mode) == "robust" or _is_upgrade) else "discovery"
     _bg = _enforce_track_budget(
         camp, len(expressions), max_legs=max_legs, cfg=cfg, dry_run=not live,
@@ -272,6 +347,9 @@ def run_sim(
     )
     if not _bg["ok"]:
         return _bg
+    # R1: the promotion batch declares a parent (the alpha under audit) but is NOT
+    # a polish round; charging it against max_polish_legs_per_seed would let an
+    # earlier repair phase silently block the FULL measurement.
     if mode == "repair":
         # P1-4: the polish cap is per SEED, across batches. Checking only
         # len(expressions) let a parent be polished 8 legs at a time forever.
@@ -395,12 +473,15 @@ def run_sim(
             raise RuntimeError(f"precheck token rejected at submit time: {_reason}")
         _token_consumed = True
 
-    def _submit_chunk(chunk: list[str]) -> None:
-        """Submit one chunk under ``_slots_needed`` semaphore slot(s)."""
+    def _submit_chunk(chunk: list[str]) -> list[SimResult]:
+        """Submit one chunk under ``_slots_needed`` semaphore slot(s).
+
+        Returns the results instead of mutating the shared list, so the SAME
+        function can drive a serial loop and a bounded parallel pool.
+        """
         if _sem is None:
             _consume_token()
-            all_results.extend(adapter.submit_multi_simulation(chunk, settings))
-            return
+            return list(adapter.submit_multi_simulation(chunk, settings))
         # BUG-A: acquire all required slots atomically. Nested slot() contexts
         # deadlocked when two GLB workers each held 1 of 2 global slots.
         with _sem.slots(_slots_needed, timeout_s=_slot_timeout_s) as got:
@@ -412,7 +493,7 @@ def run_sim(
             # Token is consumed INSIDE the slot context: a slot timeout/denial
             # must never burn the precheck token.
             _consume_token()
-            all_results.extend(adapter.submit_multi_simulation(chunk, settings))
+            return list(adapter.submit_multi_simulation(chunk, settings))
 
     # P0-5: one batch file, written INCREMENTALLY after each chunk. Budget was
     # already spent by the time a later chunk can time out, so refusing to persist
@@ -492,10 +573,24 @@ def run_sim(
         except Exception:  # noqa: BLE001 - a stale index must not lose the batch
             pass
 
+    # S3: a single track used to run one chunk at a time, leaving 6-7 of the
+    # account's 8 concurrency slots idle while the operator waited. Chunks are
+    # independent POSTs, so they run in a bounded pool - bounded by the SAME global
+    # SimSlotSemaphore, which is what actually enforces the account ceiling
+    # (GLB takes 2 slots per task, everything else 1).
+    _parallelism = max(1, int((cfg.get("simulation") or {}).get("chunk_parallelism", 1)))
+    if live and _parallelism > 1 and len(chunks) > 1:
+        return _run_chunks_parallel(
+            chunks=chunks, submit=_submit_chunk, persist=_persist_chunk,
+            all_results=all_results, camp=camp, raw_path=raw_path,
+            batches_dir=batches_dir, batch_no=batch_no, channel=channel,
+            mode=mode, adapter=adapter, parallelism=_parallelism, pool=_pool,
+        )
+
     for _idx, chunk in enumerate(chunks):
         _before = len(all_results)
         try:
-            _submit_chunk(chunk)
+            all_results.extend(_submit_chunk(chunk))
         except TimeoutError as exc:
             # Fail closed: no slot means no submission, never a silent queue-jump.
             if all_results:

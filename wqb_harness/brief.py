@@ -48,24 +48,64 @@ def _kb_line() -> tuple[str, list[str]]:
     return line, files
 
 
-def _latest_campaign() -> Path | None:
-    """Newest campaigns/*/CURRENT.json by mtime (None when there are none)."""
+def list_campaigns() -> list[Path]:
+    """Every campaigns/*/CURRENT.json directory, newest first (pure read)."""
     root = REPO_ROOT / "campaigns"
     if not root.is_dir():
-        return None
+        return []
     cands = [(p.stat().st_mtime, p.parent) for p in root.glob("*/CURRENT.json") if p.is_file()]
+    cands.sort(key=lambda kv: kv[0], reverse=True)
+    return [c for _m, c in cands]
+
+
+def resolve_campaign(campaign_dir: str | Path | None) -> tuple[Path | None, bool]:
+    """Resolve WHICH campaign a read applies to, refusing to guess (R4).
+
+    Returns ``(path, ambiguous)``. Exactly one campaign, or an explicit
+    ``--campaign``, resolves cleanly. With several live campaigns and no explicit
+    choice the answer is ``(None, True)``: silently reading the newest one graded a
+    batch against ANOTHER track's history the moment two miners ran in parallel.
+    """
+    if campaign_dir:
+        return Path(campaign_dir), False
+    cands = list_campaigns()
     if not cands:
-        return None
-    return max(cands, key=lambda kv: kv[0])[1]
+        return None, False
+    if len(cands) == 1:
+        return cands[0], False
+    return None, True
+
+
+def _latest_campaign() -> Path | None:
+    """Newest campaigns/*/CURRENT.json by mtime (None when there are none).
+
+    DEPRECATED for scoped reads: kept only for callers that explicitly want "the
+    most recently touched track" and cannot be pointed at another one. Everything
+    that writes state or grades a batch must use :func:`resolve_campaign`, which
+    refuses to guess when several campaigns are live.
+    """
+    cands = list_campaigns()
+    return cands[0] if cands else None
 
 
 def _campaign_block(campaign_dir: str | Path | None) -> dict[str, Any]:
-    """Verify the campaign snapshot and surface escape directives."""
+    """Verify the campaign snapshot and surface escape directives.
+
+    R4: with several campaigns the briefing reports AMBIGUOUS and names the
+    candidates instead of silently reading whichever was touched last. It stays a
+    read-only briefing (exit 0) - a briefing that refuses to run is useless - but
+    no number printed is allowed to come from a guessed track.
+    """
     from wqb_harness import state_gov
 
-    camp = Path(campaign_dir) if campaign_dir else _latest_campaign()
+    camp, ambiguous = resolve_campaign(campaign_dir)
     if camp is None:
-        return {"campaign": "NONE", "sha256_ok": False, "rows": 0, "directives": []}
+        cands = [p.name for p in list_campaigns()]
+        return {
+            "campaign": "AMBIGUOUS" if ambiguous else "NONE",
+            "sha256_ok": False, "rows": 0, "directives": [],
+            "ambiguous": ambiguous, "candidates": cands,
+        }
     ver = state_gov.verify_current(camp)
     rows = 0
     directives: list[str] = []
@@ -89,7 +129,7 @@ def _memory_block(campaign_dir: str | Path | None) -> dict[str, Any]:
     """T2.1: disk-derived Shinka reuse-decay view (no stale counters)."""
     from wqb_harness.core.expr_shape import compute_memory_landscape
 
-    camp = Path(campaign_dir) if campaign_dir else _latest_campaign()
+    camp, _ambiguous = resolve_campaign(campaign_dir)
     idx = (camp / "alpha-index.tsv") if camp else None
     rows: list[dict[str, str]] = []
     if idx and idx.is_file():
@@ -108,6 +148,55 @@ def _memory_block(campaign_dir: str | Path | None) -> dict[str, Any]:
     _ch = str((_cfg.get("simulation") or {}).get("channel") or "RA").upper()
     _ds = str((_cfg.get("simulation") or {}).get("dataset_id") or "")
     return compute_memory_landscape(rows, channel=_ch, dataset_id=_ds)
+
+
+def _stale_block() -> dict[str, Any]:
+    """Zero-network freshness hint for the local caches the paper paths depend on.
+
+    R5: the old daemon refreshed these every 30s and hid how stale they could get.
+    A single read-only line in the briefing is enough: it names the age and the
+    exact command to run, and it disappears as soon as the data is fresh.
+    """
+    from datetime import datetime, timezone
+
+    from wqb_harness.core.config import load_settings
+
+    cfg = load_settings()
+    limit_days = int((cfg.get("datafields_cache") or {}).get("stale_days", 14))
+    oldest: tuple[str, int] | None = None
+    try:
+        from wqb_harness.core.storage import StorageManager
+
+        st = StorageManager(config=cfg)
+        with st._connect() as conn:
+            row = conn.execute(
+                "SELECT MAX(updated_at) AS newest, COUNT(1) AS n FROM datafields_cache"
+            ).fetchone()
+        newest = str((row or {})["newest"] or "") if row is not None else ""
+        count = int((row or {})["n"] or 0) if row is not None else 0
+        if count == 0:
+            oldest = ("datafields_cache=EMPTY", 0)
+        elif newest:
+            stamp = str(newest).replace(" ", "T")
+            try:
+                seen = datetime.fromisoformat(stamp)
+                if seen.tzinfo is None:
+                    seen = seen.replace(tzinfo=timezone.utc)
+                age = (datetime.now(timezone.utc) - seen).days
+            except ValueError:
+                age = 0
+            if age >= limit_days:
+                oldest = (f"datafields_cache={age}d old", age)
+    except Exception:  # noqa: BLE001 - a freshness hint must never break a briefing
+        oldest = None
+    if oldest is None:
+        return {}
+    return {
+        "line": (
+            "stale=" + oldest[0]
+            + " -> uv run wqb state sync-fields --targets <REGION>/<DELAY>/<UNIVERSE>"
+        ),
+    }
 
 
 def _slot_block(region: str) -> dict[str, Any]:
@@ -144,6 +233,7 @@ def build_brief(*, campaign_dir=None, region: str = "USA") -> dict[str, Any]:
         "kb": kb_line,
         "knowledge_files": kb_files,
         "memory": _memory_block(campaign_dir),
+        "stale": _stale_block(),
         "next": "按 wqb-research / wqb-generator 直接推进，无需阅读 .py 源码",
     }
 
@@ -161,6 +251,17 @@ def render_brief(brief: dict[str, Any], *, region: str = "USA") -> list[str]:
         + " atom_recovery=" + str(slots.get("atom_recovery")),
         brief["kb"],
     ]
+    # R5: zero-network staleness hint (local cache + KB), printed only when it is
+    # actually stale so the normal briefing stays a 6-line answer.
+    stale = brief.get("stale") or {}
+    if stale.get("line"):
+        lines.append(stale["line"])
+    if camp.get("ambiguous"):
+        lines.append(
+            "campaign_ambiguous=1 candidates="
+            + ",".join(str(c) for c in (camp.get("candidates") or [])[:4])
+            + " -> pass --campaign <dir>"
+        )
     if camp.get("directives"):
         lines.append("escape=" + ",".join(str(d) for d in camp["directives"]))
     if not camp["sha256_ok"] and camp.get("reason"):

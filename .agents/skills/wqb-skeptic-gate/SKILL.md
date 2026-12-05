@@ -1,30 +1,40 @@
 ---
 name: wqb-skeptic-gate
-description: Independent adversarial verdict at the submission exit. Activate when an alpha claims readiness. Mandatory real Subagent dispatch with no main-session context; verdict file hash-checked. Max 2 rounds.
+description: Independent adversarial Zero-IS verdict at the submission exit. Activate when an alpha claims readiness. The review runs as a black box INSIDE a Python process (wqb skeptic) with no main-session context; the verdict is HMAC-signed. Max 2 rounds.
 ---
 
-# Skeptic Gate — 独立对抗质询
+# Skeptic Gate — 独立对抗质询（黑盒）
 
 ## 触发条件
 - 任一 alpha 宣称达标、准备进入人工确认台之前（`--mode readiness`）。
 - Agent 宣称穷尽、要求换库/换赛道时（`--mode exhaustion`）：须交五维探索证据 + 正反举证词。
 
-## 输入契约
-- ≤8KB 任务包：`wqb state pack-skeptic --alpha-id <ID> --campaign <dir>`
-  → `audits/skeptic_pack_<ID>.json`（含 `pack_sha256`，只读）；readiness 证据直接取自磁盘上已签名的 audits，不再依赖手工填写的 bundle.json。
-- 子代理**必须**由宿主真实 Subagent 派发（本宿主为 Antigravity 的 `subagent` 工具，
-  派发时**只传** `audits/skeptic_pack_<ID>.json` 路径 + `pack_sha256`，不继承主会话上下文）。
-  **禁止**主会话“切换审计官视角”自问自答；宿主无子代理能力时 `skeptic` 维度保持红灯，**严禁跳过**。
+## 输入契约（物理分离，R3）
+- **盲审载荷**：`uv run wqb skeptic --alpha-id <ID> --campaign <dir>`
+  → 进程内 `pack_from_disk` 生成 `audits/skeptic_pack_<ID>.json`（**≤8KB**）。
+  只含 `expression` / `settings` / `field_descriptions` / `complexity` /
+  `ablation_hint` / `blind_summary`（布尔门禁）/ `check_states`（仅检查名）。
+  **绝不含** checks 数值、yearly_stats、margin、Sharpe/Fitness/returns。
+- **确定性证据**：`audits/skeptic_evidence_<ID>.json`（HMAC 签名，**不发给 LLM**），
+  只有 `validate_verdict` 读它来判 PENDING / 完整性 / 相关性 / margin。
 
 ## 强制流程
-1. 用 `subagent` 派发独立审计员：任务包仅为 pack 文件路径 + hash；
-   **不继承主会话上下文，禁读产出者辩护词**。
-2. 子代理输出 `PROCEED/TEST_FIRST/HOLD` + **≥2 条对立方风险** + `pack_sha256`。
-3. 主会话执行 `uv run wqb state verify-skeptic --alpha-id <ID> --verdict-file <raw.json> --campaign <dir> [--mode readiness|exhaustion]`：
-   内部 `validate_verdict(verdict, pack=pack, mode=...)` 校验 hash / PENDING / 缺证据 / 风险<2 / 非 PROCEED；
-   `exhaustion` 模式另验五维探索证据非空 + 正反举证词重叠 <20%。
-4. 仅 PASS 时由 `save_verdict` 落盘 `audits/skeptic_verdict_<ID>.json`（附 `pack_sha256` + `signed_by=VALIDATE_VERDICT`，主会话无权手写）。
-5. 最多 2 轮；2 轮仍非 PROCEED → 维持 REJECT，不得无限重试。
+1. `uv run wqb skeptic --alpha-id <ID> --campaign <dir> [--mode readiness|exhaustion]`：
+   进程内 → `create_llm_client(settings.skeptic_llm)`（全新无历史 system_prompt，
+   硬超时 `skeptic_llm.timeout_s`）→ `validate_verdict` → `save_verdict`（`write_signed_audit`）。
+2. 校验：`pack_sha256` 一致；`signed_by == PYTHON_SKEPTIC_RUNNER` 且有 `_hmac`；
+   ≥2 条风险每条点名公式内真实标识符（字段/算子/中性化轴/量纲）；
+   `dimensional_consistency.ok == false` 或 `redundant_branches` 非空 → 强制 `TEST_ABLATION_FIRST`；
+   pack 的 `ablation_hint` 判定可无损压缩 / 多中性化轴叠加而风险未提及 → 同样打回。
+3. 退出码：`0` PASS；`1` REJECT；`3` `SKEPTIC_BACKEND_UNAVAILABLE`（无 Key / 超时）；`4` pack 失败。
+   **exit 3 绝不放行**，确认台保持红灯。
+4. 最多 2 轮；2 轮仍非 PROCEED → 维持 REJECT，不得无限重试。
+
+## 边界
+- `--verdict-file` 仅在 `WQB_ALLOW_OFFLINE_SKEPTIC_MOCK=1` 测试模式下可用；
+  生产环境手写裁决文件一律被 `confirmation_desk` 判 `REJECT`（无 HMAC）。
+- 主会话**不得**代写裁决、不得跳过本步；`state pack-skeptic` 只用于人工排查。
 
 ## REJECT
-- 主会话自言自语冒充独立子代理 / 含 PENDING 的假达标 / 过早宣布穷尽 / 证据重叠>20% / 无裁决文件。
+- 手写/无签名裁决 / 含 PENDING 的假达标 / 风险无具体标识符 / 过早宣布穷尽 /
+  证据重叠>20% / 忽略确定性消融提示 / 无证据文档。

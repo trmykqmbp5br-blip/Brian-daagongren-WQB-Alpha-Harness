@@ -17,6 +17,9 @@ from wqb_harness.core.task_exchange import atomic_write_text
 
 PACK_LIMIT_BYTES = 8 * 1024
 PASS_VERDICTS = {"PROCEED"}
+# R3: the ONLY value the confirmation desk accepts on a verdict file, and it is
+# now reachable only from a HMAC-signed write performed by the Python runner.
+SIGNED_BY = "PYTHON_SKEPTIC_RUNNER"
 VALID_MODES = ("readiness", "exhaustion")
 EXHAUSTION_DIMENSIONS = ("dataset", "forum", "operator", "template", "field")
 MAX_EVIDENCE_OVERLAP = 0.20
@@ -45,6 +48,7 @@ def pack_skeptic(
     field_descriptions: dict[str, dict[str, Any]] | None = None,
     complexity: dict[str, Any] | None = None,
     blind_summary: dict[str, Any] | None = None,
+    ablation_hint: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build a <=8KB task pack with a provenance SHA256. No producer辩护词.
 
@@ -61,6 +65,15 @@ def pack_skeptic(
         self_corr=self_corr, prod_corr=prod_corr, margin_bps=margin_bps,
     )
     blind = dict(blind_summary or {})
+    # R3: the reviewer-facing pack is a Zero-IS payload. Raw IS magnitudes, the
+    # platform check table and the yearly performance table NEVER ship here - they
+    # live in skeptic_evidence_<id>.json (see write_evidence_document), which no LLM
+    # ever receives. Keeping them in one file made "Zero-IS" an honour system and
+    # made a real 3-field factor overflow the 8KB ceiling.
+    pending = [
+        str((c or {}).get("name") or "?") for c in (checks or [])
+        if isinstance(c, dict) and str(c.get("result", "")).upper() == "PENDING"
+    ]
     pack = {
         "alpha_id": alpha_id,
         # L6: the reviewable CONTENT. A skeptic that cannot see the formula cannot
@@ -69,19 +82,29 @@ def pack_skeptic(
         "settings": dict(settings or {}),
         "field_descriptions": dict(field_descriptions or {}),
         "complexity": dict(complexity or {}),
+        # R3: deterministic, number-free compression/redundancy hint. A reviewer
+        # that cannot see it has to GUESS whether an operator does real work.
+        "ablation_hint": dict(ablation_hint or {}),
         "blind_summary": blind,
-        "checks": checks or [],
-        "pnl_verdict": pnl_verdict or {},
-        "robust_audit": robust_audit or {},
-        # The raw numbers stay for deterministic validation; blind_summary is what
-        # the reviewer is told to reason from.
-        "self_corr": self_corr,
-        "prod_corr": prod_corr,
-        "margin_bps": margin_bps,
-        # P0-2: the reviewer must know WHICH correlation ceiling applies.
-        "power_pool_corr": power_pool_corr,
+        # Boolean gate states only. `check_states` keeps WHICH checks demanded a
+        # look (by NAME) without exposing any magnitude.
+        "check_states": {
+            str((c or {}).get("name") or "?"): str((c or {}).get("result") or "")
+            for c in (checks or []) if isinstance(c, dict)
+        },
+        "has_pending_checks": bool(pending),
+        "pending_checks": sorted(pending),
+        "robust_verdict": str((robust_audit or {}).get("verdict") or "") or None,
+        # P0-2: the reviewer must know WHICH correlation ceiling applies, not the
+        # measured value.
         "channel": str(channel).upper() if channel else None,
-        "evidence_completeness": evidence,
+        # Completeness is a BOOLEAN + the NAMES of what is missing. No magnitude
+        # travels with it, but a validator without the evidence document (a unit
+        # test, or a campaign that predates it) can still fail closed correctly.
+        "evidence_completeness": {
+            "complete": bool(evidence.get("complete", False)),
+            "missing": [str(m) for m in (evidence.get("missing") or [])],
+        },
         "exhaustion_evidence": exhaustion_evidence or {},
         "mode": "exhaustion" if exhaustion_evidence else "readiness",
         "instruction": (
@@ -107,8 +130,164 @@ def pack_skeptic(
             audits / f"skeptic_pack_{alpha_id}.json",
             json.dumps(pack, ensure_ascii=False, indent=2),
         )
+        # R3: the deterministic half is written SEPARATELY and sibling to the pack,
+        # so verification can be exhaustive while the reviewer payload stays blind.
+        write_evidence_document(
+            alpha_id,
+            campaigns_dir=camp,
+            checks=checks,
+            yearly_stats=(pnl_verdict or {}).get("yearly_stats"),
+            self_corr=self_corr,
+            prod_corr=prod_corr,
+            power_pool_corr=power_pool_corr,
+            margin_bps=margin_bps,
+            channel=str(channel).upper() if channel else None,
+            evidence=evidence,
+            robust_audit=robust_audit,
+            pack_sha256=str(pack["pack_sha256"]),
+            expression=str(expression or ""),
+            settings=dict(settings or {}),
+        )
     return pack
 
+
+
+def write_evidence_document(
+    alpha_id: str,
+    *,
+    campaigns_dir: str | Path,
+    checks: list[dict[str, Any]] | None,
+    yearly_stats: list[dict[str, Any]] | None = None,
+    self_corr: float | None = None,
+    prod_corr: float | None = None,
+    power_pool_corr: float | None = None,
+    margin_bps: float | None = None,
+    channel: str | None = None,
+    evidence: dict[str, Any] | None = None,
+    robust_audit: dict[str, Any] | None = None,
+    pack_sha256: str = "",
+    expression: str = "",
+    settings: dict[str, Any] | None = None,
+) -> Path:
+    """R3: persist the full deterministic evidence OUTSIDE the reviewer pack.
+
+    Nothing here is ever handed to an LLM. It exists so ``validate_verdict`` can
+    check the COMPLETE platform check list, the yearly table, the correlation
+    numbers and the margin WITHOUT those magnitudes travelling with the blind
+    payload. It is HMAC-signed like every other audit, so it cannot be edited to
+    turn a PENDING check into a PASS.
+    """
+    from wqb_harness.core.task_exchange import write_signed_audit
+
+    camp = Path(campaigns_dir)
+    audits = camp / "audits"
+    audits.mkdir(parents=True, exist_ok=True)
+    doc = {
+        "alpha_id": alpha_id,
+        "kind": "skeptic_evidence",
+        "pack_sha256": pack_sha256,
+        "expression": str(expression or ""),
+        "settings": dict(settings or {}),
+        "channel": str(channel).upper() if channel else None,
+        "checks": [dict(c) for c in (checks or []) if isinstance(c, dict)],
+        "pending_checks": [
+            str((c or {}).get("name") or "?") for c in (checks or [])
+            if isinstance(c, dict) and str(c.get("result", "")).upper() == "PENDING"
+        ],
+        "yearly_stats": [dict(r) for r in (yearly_stats or []) if isinstance(r, dict)],
+        "self_corr": self_corr,
+        "prod_corr": prod_corr,
+        "power_pool_corr": power_pool_corr,
+        "margin_bps": margin_bps,
+        "evidence_completeness": dict(evidence or {}),
+        "robust_verdict": str((robust_audit or {}).get("verdict") or "") or None,
+    }
+    return write_signed_audit(audits / f"skeptic_evidence_{alpha_id}.json", doc)
+
+
+def read_evidence_document(alpha_id: str, campaign_dir: str | Path) -> dict[str, Any]:
+    """Read the signed deterministic evidence; {} when absent or tampered."""
+    from wqb_harness.core.task_exchange import verify_signed_audit
+
+    path = Path(campaign_dir) / "audits" / f"skeptic_evidence_{alpha_id}.json"
+    ok, payload, _reason = verify_signed_audit(path)
+    return payload if ok and isinstance(payload, dict) else {}
+
+
+def skeptic_documents(
+    *,
+    alpha_id: str,
+    campaign_dir: str | Path,
+    checks: list[dict[str, Any]] | None = None,
+    yearly_stats: list[dict[str, Any]] | None = None,
+    self_corr: float | None = None,
+    prod_corr: float | None = None,
+    power_pool_corr: float | None = None,
+    margin_bps: float | None = None,
+    channel: str | None = None,
+    evidence: dict[str, Any] | None = None,
+    robust_audit: dict[str, Any] | None = None,
+    expression: str = "",
+    settings: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any], str]:
+    """Re-issue the pack AND its evidence document with ONE shared pack hash.
+
+    R3: a pack hash is a provenance receipt. Re-issuing either half alone leaves
+    the other half describing a pack that no longer exists, so this helper exists
+    to make "both, or neither" the only expressible operation.
+    """
+    from wqb_harness.core.task_exchange import verify_signed_audit
+
+    camp = Path(campaign_dir)
+    evidence_path = camp / "audits" / f"skeptic_evidence_{alpha_id}.json"
+    verify_signed_audit(evidence_path)  # touch: never trust an unread path
+    if evidence_path.exists():
+        evidence_path.unlink()
+    pack = pack_skeptic(
+        alpha_id,
+        checks=checks,
+        pnl_verdict={"yearly_stats": yearly_stats},
+        robust_audit=robust_audit,
+        self_corr=self_corr,
+        prod_corr=prod_corr,
+        margin_bps=margin_bps,
+        power_pool_corr=power_pool_corr,
+        channel=channel,
+        expression=expression,
+        settings=settings,
+        complexity=_complexity_profile(expression),
+        ablation_hint=_ablation_hint(expression),
+        blind_summary=_blind_summary(
+            evidence_complete=bool((evidence or {}).get("complete")),
+            checks=checks, self_corr=self_corr, prod_corr=prod_corr,
+            power_pool_corr=power_pool_corr, channel=channel,
+            margin_bps=margin_bps, robust_audit=robust_audit,
+        ),
+        campaign_dir=None,
+    )
+    write_evidence_document(
+        alpha_id,
+        campaigns_dir=camp,
+        checks=checks,
+        yearly_stats=yearly_stats,
+        self_corr=self_corr,
+        prod_corr=prod_corr,
+        power_pool_corr=power_pool_corr,
+        margin_bps=margin_bps,
+        channel=channel,
+        evidence=evidence,
+        robust_audit=robust_audit,
+        pack_sha256=str(pack["pack_sha256"]),
+        expression=expression,
+        settings=settings,
+    )
+    audits = camp / "audits"
+    audits.mkdir(parents=True, exist_ok=True)
+    atomic_write_text(
+        audits / f"skeptic_pack_{alpha_id}.json",
+        json.dumps(pack, ensure_ascii=False, indent=2),
+    )
+    return pack, str(evidence_path)
 
 
 def _raw_sim_record(campaign_dir: str | Path, alpha_id: str) -> dict[str, Any]:
@@ -240,6 +419,89 @@ def _complexity_profile(expr: str) -> dict[str, Any]:
         return {}
 
 
+GROUP_AXES: tuple[str, ...] = (
+    "market", "sector", "industry", "subindustry", "country", "exchange",
+)
+
+
+def _grouping_axes_in_formula(expr: str) -> list[str]:
+    """Distinct GROUPING axes the formula actually groups along (AST, not text).
+
+    A substring test is wrong twice over: ``subindustry`` CONTAINS ``industry``, so
+    every plain subindustry factor looked doubly neutralised, and a field simply
+    named e.g. ``industry_score`` is not an axis at all. Only the AXIS ARGUMENT of a
+    group_* call counts.
+    """
+    try:
+        import ast as _ast
+
+        from wqb_harness.core.ast_corrector import _parse_fastexpr
+
+        parsed = _parse_fastexpr(str(expr or ""))
+        # ``_parse_fastexpr`` returns ``(tree, used_c_logic)``.
+        tree = parsed[0] if isinstance(parsed, tuple) else parsed
+    except Exception:  # noqa: BLE001 - unparseable text has no proven axis
+        return []
+    found: set[str] = set()
+    for node in _ast.walk(tree):
+        if not isinstance(node, _ast.Call):
+            continue
+        name = getattr(node.func, "id", "")
+        if not str(name).startswith("group_"):
+            continue
+        for arg in node.args[1:]:
+            if isinstance(arg, _ast.Name) and arg.id.lower() in GROUP_AXES:
+                found.add(arg.id.lower())
+    return sorted(found)
+
+
+def _ablation_hint(expr: str) -> dict[str, Any]:
+    """R3: deterministic lossless-compression + redundancy hint for the reviewer.
+
+    Two facts matter and neither requires any IS number. (1) Can the expression be
+    losslessly compressed without leaving the PPA band - i.e. is part of it dead
+    weight? (2) Are two neutralization axes stacked on the same underlying field,
+    which is the classic "redundant branch" that inflates operator count without
+    adding an orthogonal bet?
+    """
+    text = str(expr or "").strip()
+    if not text:
+        return {}
+    out: dict[str, Any] = {}
+    try:
+        from wqb_harness.core.op_compressor import compress_expression
+
+        res = compress_expression(text)
+        out["compressible"] = bool(res.changed)
+        out["compressed_expression"] = str(res.compressed) if res.changed else None
+        out["rules"] = list(res.applied_rules or [])
+        before_ops = int(getattr(res.before, "genius_distinct_ops", 0) or 0)
+        after_ops = int(getattr(res.after, "genius_distinct_ops", 0) or 0)
+        out["distinct_ops_before"] = before_ops
+        out["distinct_ops_after"] = after_ops
+    except Exception:  # noqa: BLE001 - compression is advisory context
+        pass
+    try:
+        from wqb_harness.core.ast_corrector import extract_identifiers
+
+        _ops, fields = extract_identifiers(text)
+        out["fields"] = sorted(str(f) for f in fields)
+        out["field_count"] = len(fields)
+    except Exception:  # noqa: BLE001
+        pass
+    # Same-axis redundancy: the formula groups along MORE THAN ONE axis, so one
+    # branch cannot be doing independent work. Matched on AST identifiers, never on
+    # substrings - "subindustry" contains "industry", and a substring test therefore
+    # reported a spurious second axis on every plain subindustry factor.
+    axes = _grouping_axes_in_formula(text)
+    out["neutralization_axes_in_formula"] = axes
+    out["same_axis_redundancy_suspected"] = len(axes) > 1
+    out["warning"] = (
+        "stacked neutralization axes detected: " + ", ".join(axes)
+    ) if len(axes) > 1 else None
+    return out
+
+
 def pack_from_disk(alpha_id: str, campaign_dir: str | Path) -> dict[str, Any]:
     """T2.3(V9): build a readiness pack ONLY from HMAC-signed audits + index.
 
@@ -307,8 +569,11 @@ def pack_from_disk(alpha_id: str, campaign_dir: str | Path) -> dict[str, Any]:
     )
     return pack_skeptic(
         alpha_id,
+        # R3: the RAW numbers go to the signed evidence document (pack_skeptic
+        # strips them from the reviewer payload). They are still required HERE,
+        # because evidence completeness must be judged on real measurements.
         checks=_pchecks,
-        pnl_verdict=pnl_verdict,
+        pnl_verdict={"yearly_stats": yearly, "verdict": end_gate.get("verdict")},
         robust_audit=robust or None,
         self_corr=self_c,
         prod_corr=prod_c,
@@ -321,6 +586,7 @@ def pack_from_disk(alpha_id: str, campaign_dir: str | Path) -> dict[str, Any]:
         settings=settings,
         field_descriptions=_field_descriptions(expression, camp),
         complexity=_complexity_profile(expression),
+        ablation_hint=_ablation_hint(expression),
         blind_summary=_blind_summary(
             evidence_complete=bool(evidence.get("complete")),
             checks=_pchecks, self_corr=self_c, prod_corr=prod_c,
@@ -434,6 +700,7 @@ def validate_verdict(
     *,
     pack: dict[str, Any],
     mode: str = "readiness",
+    campaign_dir: str | Path | None = None,
 ) -> dict[str, Any]:
     """Fail-closed validation of a subagent verdict against the original pack.
 
@@ -455,15 +722,40 @@ def validate_verdict(
     # Single-alpha evidence completeness and PENDING checks apply to readiness
     # verdicts only: an exhaustion claim is about search breadth, not one alpha.
     if mode == "readiness":
-        evidence = pack.get("evidence_completeness", {}) or {}
+        # R3: the deterministic half of the evidence now lives in its OWN signed
+        # document. The reviewer pack never carried the numbers (and no longer
+        # carries the full check table either), so completeness and PENDING must be
+        # judged against the evidence document - and an ABSENT document is an
+        # incomplete chain, never a silent pass.
+        evidence_doc: dict[str, Any] = {}
+        if campaign_dir:
+            evidence_doc = read_evidence_document(
+                str(pack.get("alpha_id") or ""), campaign_dir,
+            )
+        evidence = (
+            evidence_doc.get("evidence_completeness")
+            or pack.get("evidence_completeness")
+            or {}
+        )
         if not evidence.get("complete", False):
             reasons.append(f"evidence incomplete: {evidence.get('missing', [])}")
-        pending = [
-            c.get("name", "?") for c in (pack.get("checks") or [])
-            if str(c.get("result", "")).upper() == "PENDING"
-        ]
+        pending = list(evidence_doc.get("pending_checks") or [])
+        if not pending:
+            pending = [
+                str((c or {}).get("name", "?")) for c in (evidence_doc.get("checks") or [])
+                if str((c or {}).get("result", "")).upper() == "PENDING"
+            ]
+        if not pending:
+            pending = list(pack.get("pending_checks") or [])
         if pending:
-            reasons.append(f"PENDING checks: {', '.join(pending)}")
+            reasons.append(f"PENDING checks: {', '.join(str(p) for p in pending)}")
+        # A reviewer pack that claims a pack hash the evidence document does not know
+        # is a replayed pack: the deterministic facts must describe THIS review.
+        _doc_hash = str(evidence_doc.get("pack_sha256") or "")
+        if _doc_hash and _doc_hash != str(expected_hash):
+            reasons.append(
+                "evidence document pack_sha256 mismatch (pack was re-issued after evidence)"
+            )
 
     risks = verdict.get("risks") or []
     if not isinstance(risks, list) or len(risks) < 2:
@@ -488,6 +780,44 @@ def validate_verdict(
             reasons.append(
                 "adversarial risks name no concrete identifier from the formula "
                 "(cite a field / operator / neutralization axis / unit mismatch)"
+            )
+
+    # R3: two DETERMINISTIC facts can veto a PROCEED outright. A verdict that
+    # ignores a detected dimensional inconsistency or an admitted redundant branch
+    # is a rubber stamp, not a review: it becomes TEST_ABLATION_FIRST (a REJECT at
+    # this gate) together with the ablation that must be run first.
+    decided_now = str(verdict.get("verdict", "")).upper()
+    if mode == "readiness":
+        _dim = verdict.get("dimensional_consistency")
+        _redundant = verdict.get("redundant_branches")
+        _hint = pack.get("ablation_hint") or {}
+        if isinstance(_dim, dict) and _dim.get("ok") is False:
+            reasons.append(
+                "dimensional_consistency.ok is false -> TEST_ABLATION_FIRST"
+            )
+        if isinstance(_redundant, (list, tuple)) and list(_redundant):
+            reasons.append(
+                "redundant_branches is non-empty -> TEST_ABLATION_FIRST"
+            )
+        _risk_text = " ".join(
+            str(r).lower() for r in risks if isinstance(r, str)
+        ) if isinstance(risks, list) else ""
+        _mentions_redundancy = any(
+            tok in _risk_text for tok in ("compress", "redundan", "冗余", "压缩")
+        )
+        if decided_now == "PROCEED" and _hint.get("compressible") and not _mentions_redundancy:
+            reasons.append(
+                f"expression compresses losslessly ({_hint.get('distinct_ops_before')} -> "
+                f"{_hint.get('distinct_ops_after')} ops) but the review never addresses the "
+                "redundancy -> TEST_ABLATION_FIRST"
+            )
+        _mentions_axis = ("neutral" in _risk_text) or ("中性" in _risk_text)
+        if (decided_now == "PROCEED" and _hint.get("same_axis_redundancy_suspected")
+                and not _mentions_axis):
+            reasons.append(
+                "formula stacks multiple neutralization axes ("
+                + ", ".join(str(a) for a in (_hint.get("neutralization_axes_in_formula") or []))
+                + ") but the review never addresses it -> TEST_ABLATION_FIRST"
             )
 
     decided = str(verdict.get("verdict", "")).upper()
@@ -515,7 +845,11 @@ def validate_verdict(
 
 
 def save_verdict(
-    alpha_id: str, verdict: dict[str, Any], *, campaign_dir: str | Path
+    alpha_id: str,
+    verdict: dict[str, Any],
+    *,
+    campaign_dir: str | Path,
+    pack: dict[str, Any] | None = None,
 ) -> Path:
     """Persist a validate_verdict-signed verdict, hash-checked by the caller.
 
@@ -523,20 +857,48 @@ def save_verdict(
     subagent output written straight to disk can never masquerade as an
     adjudicated verdict. The pack hash is carried through verbatim.
     """
+    from wqb_harness.core.task_exchange import write_signed_audit
+
     if str(verdict.get("verdict", "")).upper() not in {"PASS", "REJECT"}:
         raise ValueError("save_verdict requires a verdict from validate_verdict")
     signed = dict(verdict)
-    signed["signed_by"] = "VALIDATE_VERDICT"
+    signed["signed_by"] = SIGNED_BY
     signed["alpha_id"] = alpha_id
     audits = Path(campaign_dir) / "audits"
     audits.mkdir(parents=True, exist_ok=True)
     path = audits / f"skeptic_verdict_{alpha_id}.json"
-    atomic_write_text(path, json.dumps(signed, ensure_ascii=False, indent=2))
+    # R3: HMAC-sign the verdict. A plain atomic write let the MAIN agent author its
+    # own "PASS" file and walk straight past the adversarial gate; only a Python
+    # runner that actually performed validate_verdict can produce a valid signature.
+    write_signed_audit(path, signed)
+    # R3: the verdict and the deterministic evidence travel as ONE unit. If the
+    # evidence document for this alpha is absent (a verdict produced from a pack
+    # built without a campaign_dir), write the boolean half now so the chain is
+    # never half-signed: the confirmation desk rejects a verdict without it.
+    evidence_path = audits / f"skeptic_evidence_{alpha_id}.json"
+    if not evidence_path.is_file() and isinstance(pack, dict):
+        from wqb_harness.core.task_exchange import write_signed_audit as _wsa
+
+        _evidence = dict(pack.get("evidence_completeness") or {})
+        _wsa(evidence_path, {
+            "alpha_id": alpha_id,
+            "kind": "skeptic_evidence",
+            "pack_sha256": str(pack.get("pack_sha256") or signed.get("pack_sha256") or ""),
+            "expression": str(pack.get("expression") or ""),
+            "checks": [],
+            "pending_checks": list(pack.get("pending_checks") or []),
+            "evidence_completeness": {
+                "complete": bool(_evidence.get("complete", False)),
+                "missing": [str(m) for m in (_evidence.get("missing") or [])],
+            },
+            "source": "derived_from_pack",
+        })
     return path
 
 
 __all__ = [
-    "pack_skeptic", "validate_verdict", "validate_exhaustion_claim",
-    "save_verdict", "PACK_LIMIT_BYTES", "PASS_VERDICTS",
+    "pack_skeptic", "pack_from_disk", "validate_verdict", "validate_exhaustion_claim",
+    "save_verdict", "write_evidence_document", "read_evidence_document",
+    "PACK_LIMIT_BYTES", "PASS_VERDICTS", "SIGNED_BY", "skeptic_documents",
     "VALID_MODES", "EXHAUSTION_DIMENSIONS", "MAX_EVIDENCE_OVERLAP",
 ]

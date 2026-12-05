@@ -16,6 +16,33 @@ from wqb_harness.core.task_exchange import write_signed_audit
 from wqb_harness.core.models import SimResult, SimSettings
 from wqb_harness.skeptic_gate import pack_from_disk
 
+def _fake_signed_skeptic(camp, alpha: str = "A1", *, pack_sha: str = "xyz") -> None:
+    """R3: a submit-enabled card needs a SIGNED verdict AND its evidence document.
+
+    These fixtures used to write two UNSIGNED JSON files carrying
+    signed_by="VALIDATE_VERDICT" and expect the submit button to light up - the
+    exact hole the HMAC signature closes. Tests now produce what the Python
+    runner produces, so a real regression still shows up as a red test.
+    """
+    from pathlib import Path as _P
+
+    from wqb_harness.core.task_exchange import write_signed_audit as _wsa
+
+    audits = _P(camp) / "audits"
+    audits.mkdir(parents=True, exist_ok=True)
+    (audits / f"skeptic_pack_{alpha}.json").write_text(
+        json.dumps({"alpha_id": alpha, "pack_sha256": pack_sha}), encoding="utf-8",
+    )
+    _wsa(audits / f"skeptic_verdict_{alpha}.json", {
+        "alpha_id": alpha, "pack_sha256": pack_sha, "verdict": "PASS",
+        "signed_by": "PYTHON_SKEPTIC_RUNNER", "mode": "readiness",
+        "reasons": [], "evidence_rows": [], "missing_count": 0,
+    })
+    _wsa(audits / f"skeptic_evidence_{alpha}.json", {
+        "alpha_id": alpha, "kind": "skeptic_evidence", "pack_sha256": pack_sha,
+        "checks": [], "pending_checks": [],
+        "evidence_completeness": {"complete": True, "missing": []},
+    })
 
 def _cfg() -> dict:
     return {}
@@ -86,12 +113,7 @@ def test_review_queue_visible_after_green_card(tmp_path, monkeypatch):
     _signed(camp / "audits" / "prodcorr_A1.json",
             {"prod_corr": 0.42, "channel": "RA", "alpha_id": "A1"})
     _signed(camp / "audits" / "robust_A1.json", {"verdict": "PASS", "alpha_id": "A1"})
-    pack = {"alpha_id": "A1", "pack_sha256": "deadbeef"}
-    (camp / "audits" / "skeptic_pack_A1.json").write_text(json.dumps(pack), encoding="utf-8")
-    (camp / "audits" / "skeptic_verdict_A1.json").write_text(
-        json.dumps({"verdict": "PASS", "signed_by": "VALIDATE_VERDICT",
-                    "pack_sha256": "deadbeef"}), encoding="utf-8"
-    )
+    _fake_signed_skeptic(camp, pack_sha="deadbeef")
     card = build_health_card("A1", camp)
     assert card["submit_enabled"] is True
     assert card["next_cmd"] == "READY_FOR_HUMAN_CONFIRM_DESK"
@@ -119,12 +141,22 @@ def test_pack_from_disk_reads_real_checks_and_margin(tmp_path):
             {"prod_corr": 0.42, "power_pool_corr": 0.21, "channel": "PPA"})
 
     pack = pack_from_disk("A1", camp)
-    # Platform checks come from the raw SimResult, never from evidence_rows.
-    assert [c["name"] for c in pack["checks"]] == ["LOW_SHARPE", "UNITS"]
-    assert pack["margin_bps"] == pytest.approx(18.5)
-    assert pack["pnl_verdict"]["yearly_stats"][0]["year"] == 2024
+    # R3: the platform checks / margin / correlation numbers are now in the SIGNED
+    # evidence document; the reviewer payload only carries names and booleans.
+    from wqb_harness.skeptic_gate import read_evidence_document
+
+    evidence = read_evidence_document("A1", camp)
+    assert [c["name"] for c in evidence["checks"]] == ["LOW_SHARPE", "UNITS"]
+    assert evidence["margin_bps"] == pytest.approx(18.5)
+    assert evidence["yearly_stats"][0]["year"] == 2024
+    assert evidence["power_pool_corr"] == pytest.approx(0.21)
+    assert evidence["pack_sha256"] == pack["pack_sha256"]
+    # The reviewer payload keeps what it needs and loses every magnitude.
     assert pack["channel"] == "PPA"
-    assert pack["power_pool_corr"] == pytest.approx(0.21)
+    assert pack["check_states"] == {"LOW_SHARPE": "PASS", "UNITS": "PENDING"}
+    assert pack["pending_checks"] == ["UNITS"]
+    assert "margin_bps" not in pack and "prod_corr" not in pack
+    assert "18.5" not in json.dumps(pack)
     # A PENDING platform check is missing evidence, never a pass.
     assert pack["evidence_completeness"]["complete"] is False
 

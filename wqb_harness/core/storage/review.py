@@ -56,6 +56,7 @@ class ReviewMixin:
         power_pool_corr: float | None = None,
         channel: str | None = None,
         dataset_id: str | None = None,
+        simulation_mode: str | None = None,
     ) -> str:
         """Idempotently project one campaign candidate into alphas_record.
 
@@ -85,9 +86,9 @@ class ReviewMixin:
             " region, universe, delay, neutralization, decay, truncation, max_trade,"
             " dataset_id, sharpe, fitness, turnover, margin, long_count, short_count,"
             " fail_ra_count, self_corr, prod_corr, self_corr_at, prod_corr_at,"
-            " status, tier, campaign_dir, channel, power_pool_corr"
+            " status, tier, campaign_dir, channel, power_pool_corr, simulation_mode"
             ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,"
-            " ?, ?, ?, ?, ?, ?, ?, ?)"
+            " ?, ?, ?, ?, ?, ?, ?, ?, ?)"
             " ON CONFLICT(md5_hash) DO UPDATE SET"
             "  alpha_id = COALESCE(excluded.alpha_id, alphas_record.alpha_id),"
             "  campaign_dir = COALESCE(excluded.campaign_dir, alphas_record.campaign_dir),"
@@ -104,7 +105,11 @@ class ReviewMixin:
             "  power_pool_corr = COALESCE(excluded.power_pool_corr, alphas_record.power_pool_corr),"
             "  status = CASE WHEN alphas_record.status = 'PENDING_REVIEW'"
             " AND excluded.status = 'SIMULATED' THEN alphas_record.status"
-            " ELSE excluded.status END"
+            " ELSE excluded.status END,"
+            # R1: FULL always supersedes QUICK, and a QUICK projection never
+            # downgrades a row that already has a FULL measurement.
+            "  simulation_mode = CASE WHEN excluded.simulation_mode = 'FULL'"
+            " THEN 'FULL' ELSE COALESCE(alphas_record.simulation_mode, 'FULL') END"
             f" WHERE alphas_record.status NOT IN ({frozen})"
         )
         params = [
@@ -121,6 +126,7 @@ class ReviewMixin:
             str(campaign_dir) if campaign_dir else None,
             str(channel).upper() if channel else None,
             power_pool_corr,
+            str(simulation_mode or "FULL").strip().upper(),
             *self._FROZEN_STATUSES,
         ]
         with self._connect() as conn:
