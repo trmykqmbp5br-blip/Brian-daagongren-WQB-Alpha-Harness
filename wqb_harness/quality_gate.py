@@ -799,15 +799,23 @@ def end_gate(
     # can refuse to certify it. Confirmation requires the platform to name the
     # alpha a Power Pool member AND the correlation gate to be terminal.
     elig = ppa_eligibility(sim)
-    elig_blocks = False
-    if str(channel or "").upper() == "PPA" and not elig["confirmed"]:
-        # NOT_ELIGIBLE never blocks here - screen() already rejected it, and a
-        # second, differently-worded refusal would only obscure the first one.
-        elig_blocks = elig["status"] != "NOT_ELIGIBLE"
+    # This gate must be fail-closed ON ITS OWN. The earlier version excused
+    # NOT_ELIGIBLE because "screen() already rejected it" - but `wqb gate end-gate
+    # --channel PPA` is a supported entry point that never runs screen(), so a
+    # factor the platform explicitly refused entry to came back PASS from the exit.
+    # A gate may not depend on another gate having run first.
+    elig_close = False
+    elig_unknown = False
+    if str(channel or "").upper() == "PPA":
+        if elig["status"] == "NOT_ELIGIBLE":
+            elig_close = True
+        elif not elig["confirmed"]:
+            # UNCONFIRMED / UNKNOWN: membership unproven, so the exit stays dark.
+            elig_unknown = True
     # Fail closed: CLOSE dominates; missing yearly stats -> UNKNOWN, never PASS.
     verdict = "CLOSE" if (diag.get("recent_2y_decay") or health["reject"]
-                          or ic["verdict"] == "CLOSE") \
-        else ("UNKNOWN" if (missing or elig_blocks) else "PASS")
+                          or ic["verdict"] == "CLOSE" or elig_close) \
+        else ("UNKNOWN" if (missing or elig_unknown) else "PASS")
     return {
         "verdict": verdict,
         "recent_2y_decay": bool(diag.get("recent_2y_decay")),
@@ -819,6 +827,9 @@ def end_gate(
         # BOUNDARY 2: the eligibility fact the exit decided on, so the desk and the
         # skeptic pack quote the SAME truth instead of re-deriving it.
         "ppa_eligibility": elig,
+        "ppa_eligibility_verdict": (
+            "CLOSE" if elig_close else ("UNKNOWN" if elig_unknown else "PASS")
+        ),
         # P0-2: the skeptic pack reads yearly stats from THIS signed audit. Omitting
         # them forced every pack to fall back to raw batch JSON (or to no evidence at
         # all), which is what made the readiness gate deadlock.

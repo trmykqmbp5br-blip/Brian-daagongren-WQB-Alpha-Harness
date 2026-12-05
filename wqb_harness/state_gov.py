@@ -348,12 +348,17 @@ def rollover_round(
         "max_legs": int(budget.get("max_legs", 0) or 0),
         "audit_max_legs": int(budget.get("audit_max_legs", 0) or 0),
         "polish_legs_by_parent": dict(budget.get("polish_legs_by_parent") or {}),
+        # §2.1: diagnose is a separate per-seed account, so archiving and resetting
+        # only the polish half would let a rollover silently erase (or keep) the
+        # wrong one. Both travel together.
+        "diagnose_legs_by_parent": dict(budget.get("diagnose_legs_by_parent") or {}),
     })
     budget["prior_rounds_used_legs"] = prior
     budget["round_id"] = int(budget.get("round_id", 1) or 1) + 1
     budget["used_legs"] = 0
     budget["audit_used_legs"] = 0
     budget["polish_legs_by_parent"] = {}
+    budget["diagnose_legs_by_parent"] = {}
     if max_legs is not None:
         if int(max_legs) <= 0:
             return {"ok": False, "reason": "--max-legs must be positive"}

@@ -315,6 +315,9 @@ def _run_chunks_parallel(
     }
 
 
+MODES_REQUIRING_HISTORY = frozenset({"explore", "repair", "diagnose"})
+
+
 def build_precheck_kwargs(
     draft: dict[str, Any],
     *,
@@ -322,21 +325,40 @@ def build_precheck_kwargs(
     cfg: dict[str, Any] | None = None,
     history_storage: Any | None = None,
     live: bool = False,
+    mode: str | None = None,
+    sim_mode_override: str | None = None,
 ) -> dict[str, Any]:
-    """The ONE set of facts a precheck runs under (\u00a76.3).
+    """The ONE set of facts a precheck runs under (section 6.3).
 
-    ``wqb precheck`` and ``wqb sim`` each built their own argument list, and they
+    wqb precheck and wqb sim each built their own argument list, and they
     disagreed on the two facts that decide a duplicate: whether the historical
     store participates, and which simulation_mode the draft will actually run
-    under (sim derived it from the draft, the manual command defaulted to FULL).
-    The same draft could therefore pass the manual check and then be rejected as
-    a duplicate inside sim - or the reverse. Both callers now build from here.
+    under. The same draft could pass the manual check and then be rejected as a
+    duplicate inside sim - or the reverse. Both callers build from here, and
+    the POLICY lives here rather than at each call site, because a caller-side
+    default is exactly how the two drifted apart in the first place.
+
+    ``mode``              - precheck mode; explore/repair/diagnose force the store on.
+    ``sim_mode_override`` - the --sim-mode flag, which outranks the draft. The
+                            caller applies it to its own SimSettings, so dedup
+                            must see the same mode or it keys the wrong scope.
     """
     cfg = cfg if cfg is not None else load_settings()
-    # sim_mode: an explicit draft setting wins, then the documented default.
+    # sim_mode: an explicit CLI override wins, then the draft, then the default.
     settings = _settings_from_draft(draft, cfg)
     wanted_mode = settings.simulation_mode
-    if history_storage is None and (live or db):
+    _override = str(sim_mode_override or "").strip().upper()
+    if _override in {"QUICK", "FULL"}:
+        wanted_mode = _override
+    # A mode whose whole question is "has this already been simulated?" cannot
+    # leave the historical store optional: without it the duplicate check is
+    # structurally blind. probe/robust/upgrade_full stay opt-in because a canary
+    # or a torture variant is EXPECTED to reproduce known work.
+    wants_history = (
+        live or bool(db)
+        or str(mode or "").strip().lower() in MODES_REQUIRING_HISTORY
+    )
+    if history_storage is None and wants_history:
         from wqb_harness.core.storage import StorageManager
 
         history_storage = StorageManager(db_path=db, config=cfg)
@@ -405,23 +427,57 @@ def run_sim(
     # R1: the promotion batch declares a parent (the alpha under audit) but is NOT
     # a polish round; charging it against max_polish_legs_per_seed would let an
     # earlier repair phase silently block the FULL measurement.
-    if mode == "repair":
-        # P1-4: the polish cap is per SEED, across batches. Checking only
-        # len(expressions) let a parent be polished 8 legs at a time forever.
-        _polish_cap = int(_bg["budget"].get("max_polish_legs_per_seed", 8))
-        _parent_id = str(draft.get("parent_alpha_id") or "")
+    # §2.1: repair and diagnose draw on SEPARATE per-seed accounts.
+    # default_max_polish_legs_per_seed (16 = 2 rounds x 8) and
+    # default_max_diagnose_legs_per_seed (8 = one full sweep) are documented as
+    # independent, but only the repair half was ever enforced: a wide diagnostic
+    # sweep could therefore eat the two surgeries the seed was saved for without
+    # tripping anything. Both halves are checked here, by the shared rule below.
+    _parent_id = str(draft.get("parent_alpha_id") or "")
+    # Each entry is (ledger key, CURRENT.json cap key, settings.yaml cap key,
+    # rejection code). The two cap keys are NOT interchangeable: the budget holds
+    # the resolved value under `max_*`, while settings ships it under `default_max_*`.
+    # Reading one as the other silently froze the cap at the hardcoded fallback.
+    _multi_round = {
+        "repair": (
+            "polish_legs_by_parent", "max_polish_legs_per_seed",
+            "default_max_polish_legs_per_seed", "POLISH_LEGS_PER_SEED_EXCEEDED",
+        ),
+        "diagnose": (
+            "diagnose_legs_by_parent", "max_diagnose_legs_per_seed",
+            "default_max_diagnose_legs_per_seed", "DIAGNOSE_LEGS_PER_SEED_EXCEEDED",
+        ),
+    }
+    _rule = _multi_round.get(str(mode))
+    if _rule is not None:
+        _key, _cap_budget_key, _cap_settings_key, _code = _rule
+        # The caps are per SEED and cross-batch. Checking only len(expressions)
+        # let a parent be polished 8 legs at a time forever.
+        _sim_cfg = cfg.get("simulation") or {}
+        _cap = int(
+            _bg["budget"].get(_cap_budget_key)
+            or _sim_cfg.get(_cap_settings_key)
+            or _sim_cfg.get(_cap_budget_key)
+            or 8
+        )
         _prior = 0
         if _parent_id:
             _budget_doc = _read_budget(camp)
-            _by_parent = _budget_doc.get("polish_legs_by_parent") or {}
+            _by_parent = _budget_doc.get(_key) or {}
             _prior = int(_by_parent.get(_parent_id, 0) or 0)
-        if _prior + len(expressions) > _polish_cap:
-            return {
-                "ok": False, "stage": "budget", "code": "POLISH_LEGS_PER_SEED_EXCEEDED",
+        if _prior + len(expressions) > _cap:
+            _reject = {
+                "ok": False, "stage": "budget", "code": _code,
                 "used_legs": _bg["used_legs"], "max_legs": _bg["max_legs"],
-                "batch_legs": len(expressions), "polish_cap": _polish_cap,
-                "parent_alpha_id": _parent_id, "prior_polish_legs": _prior,
+                "batch_legs": len(expressions), "cap": _cap,
+                "parent_alpha_id": _parent_id, "prior_legs": _prior,
+                "account": _key,
             }
+            # The original repair keys are kept: callers and tests read them, and a
+            # renamed field in a budget rejection is a silent behaviour change.
+            _reject["polish_cap"] = _cap
+            _reject["prior_polish_legs"] = _prior
+            return _reject
     settings = _settings_from_draft(draft, cfg)
     if sim_mode is not None:
         # The batch mode decides which checks the platform even reports, so this
@@ -436,6 +492,10 @@ def run_sim(
     # run can never disagree about duplicates again.
     _pc = build_precheck_kwargs(
         draft, db=db, cfg=cfg, history_storage=history_storage, live=live,
+        # §6.3: the mode and the --sim-mode override travel WITH the facts. Passing
+        # only `live` let `wqb sim --sim-mode FULL` run its precheck under the
+        # draft's QUICK mode, so a FULL rerun was judged against the wrong dedup key.
+        mode=mode, sim_mode_override=sim_mode,
     )
     report = precheck_batch(
         draft, channel=channel, cfg=cfg, allow_ppa_dual=allow_ppa_dual,
@@ -624,14 +684,20 @@ def run_sim(
             budget_now[_used_key] = (
                 int(budget_now.get(_used_key, 0) or 0) + len(chunk_results)
             )
-            # P1-4: accumulate the repair burden per SEED so the cap is truly
-            # cross-batch, not per call.
-            if str(mode) == "repair" and _parent_alpha_id:
-                _by_parent = dict(budget_now.get("polish_legs_by_parent") or {})
+            # P1-4 / §2.1: accumulate the per-SEED burden in the account the mode
+            # actually draws on, so each cap is truly cross-batch rather than
+            # per-call. diagnose keeps its OWN ledger, otherwise a sweep would
+            # silently consume the two surgeries the seed was saved for.
+            _account_key = {
+                "repair": "polish_legs_by_parent",
+                "diagnose": "diagnose_legs_by_parent",
+            }.get(str(mode))
+            if _account_key and _parent_alpha_id:
+                _by_parent = dict(budget_now.get(_account_key) or {})
                 _by_parent[_parent_alpha_id] = (
                     int(_by_parent.get(_parent_alpha_id, 0) or 0) + len(chunk_results)
                 )
-                budget_now["polish_legs_by_parent"] = _by_parent
+                budget_now[_account_key] = _by_parent
             _write_budget(camp, budget_now)
         try:
             refresh_index(camp)

@@ -799,3 +799,205 @@ def test_v8_missing_ppa_audit_keeps_a_ppa_button_dark(tmp_path):
     assert card["submit_enabled"] is False
     # With every other dimension green, the ONLY remaining hop is the refresh.
     assert "--refresh-ppa" in str(card["next_cmd"]), card["next_cmd"]
+
+# ---------------------------------------------------------------------------
+# V9: three defects found by reviewing the '§6.3 single source of facts' claim.
+# All three are the same shape - a rule that was documented in a comment but
+# never actually enforced - so each test asserts the ENFORCEMENT, not the prose.
+# ---------------------------------------------------------------------------
+def test_v9_precheck_and_sim_agree_without_any_explicit_db_flag():
+    """The exact drift the shared builder exists to prevent.
+
+    `wqb precheck --mode explore` (no --history-db) used to skip the history store
+    while `wqb sim --live` (no --db) opened the default wqb_state.db, so a draft
+    could pass by hand and then be rejected as a duplicate inside sim.
+    """
+    from wqb_harness.sim_runner import build_precheck_kwargs
+
+    draft = {"settings": {"region": "USA", "delay": 1, "universe": "TOP3000"},
+             "expressions": ["rank(close)"]}
+    cfg = load_settings()
+    # Manual precheck: no db, no live flag - the MODE alone must force the store.
+    manual = build_precheck_kwargs(draft, cfg=cfg, mode="explore")
+    # sim --live: also no db.
+    in_sim = build_precheck_kwargs(draft, cfg=cfg, live=True, mode="explore")
+    assert manual["history_storage"] is not None, (
+        "explore precheck skipped the history store: duplicates would be invisible"
+    )
+    assert in_sim["history_storage"] is not None
+    # probe stays opt-in: a canary is EXPECTED to reproduce known work.
+    assert build_precheck_kwargs(draft, cfg=cfg, mode="probe")["history_storage"] is None
+
+
+def test_v9_sim_mode_override_reaches_the_dedup_key():
+    """`wqb sim --sim-mode FULL` must precheck as FULL, not as the draft's QUICK.
+
+    The override is applied to the batch's own SimSettings, so a precheck that
+    still keyed on QUICK would dedup against the wrong scope entirely.
+    """
+    from wqb_harness.sim_runner import build_precheck_kwargs
+
+    draft = {
+        "settings": {"region": "USA", "delay": 1, "universe": "TOP3000",
+                     "simulation_mode": "QUICK"},
+        "expressions": ["rank(close)"],
+    }
+    cfg = load_settings()
+    assert build_precheck_kwargs(draft, cfg=cfg)["sim_mode"] == "QUICK"
+    assert build_precheck_kwargs(
+        draft, cfg=cfg, sim_mode_override="FULL"
+    )["sim_mode"] == "FULL"
+    # A junk override must not silently rewrite the draft's mode either.
+    assert build_precheck_kwargs(
+        draft, cfg=cfg, sim_mode_override="nonsense"
+    )["sim_mode"] == "QUICK"
+
+
+def _camp_with_budget(tmp_path: Path, **budget) -> Path:
+    import hashlib
+
+    camp = tmp_path / "camp"
+    camp.mkdir()
+    doc = {
+        "campaign": camp.name, "alpha_index": {}, "do_not_reload": [],
+        "extra": {"budget": {"max_legs": 400, "used_legs": 0, **budget}},
+    }
+    body = json.dumps(doc, ensure_ascii=False, sort_keys=True, indent=2)
+    doc["sha256"] = hashlib.sha256(body.encode("utf-8")).hexdigest()
+    (camp / "CURRENT.json").write_text(
+        json.dumps(doc, ensure_ascii=False, sort_keys=True, indent=2), encoding="utf-8",
+    )
+    return camp
+
+
+def test_v9_diagnose_has_its_own_leg_account(tmp_path):
+    """settings.yaml promises diagnose is counted separately from polish.
+
+    Only the repair half was enforced, so a wide diagnostic sweep could eat the
+    two surgeries the seed was saved for without tripping anything.
+    """
+    from wqb_harness.sim_runner import run_sim
+
+    camp = _camp_with_budget(tmp_path, diagnose_legs_by_parent={"P1": 5})
+    draft = camp / "draft.json"
+    draft.write_text(json.dumps({
+        "parent_alpha_id": "P1",
+        "settings": {"region": "USA", "delay": 1, "universe": "TOP3000"},
+        "expressions": [
+            "rank(ts_delta(close, 5))", "rank(ts_mean(volume, 20))",
+            "rank(ts_delta(close, 10))", "rank(ts_std_dev(returns, 20))",
+        ],
+    }), encoding="utf-8")
+    out = run_sim(
+        camp, draft, channel="RA", live=False, mode="diagnose",
+        fingerprint_db=tmp_path / "fp.sqlite",
+    )
+    # 5 prior + 4 new > 8 = the diagnose cap.
+    assert out["ok"] is False, out
+    assert out.get("code") == "DIAGNOSE_LEGS_PER_SEED_EXCEEDED", out
+    assert out.get("account") == "diagnose_legs_by_parent"
+    assert out.get("prior_legs") == 5
+
+
+def test_v9_repair_account_is_not_charged_by_diagnose(tmp_path):
+    """The two accounts must not see each other's spending."""
+    from wqb_harness.sim_runner import run_sim
+
+    # A seed that already spent its full polish budget must still be diagnosable.
+    camp = _camp_with_budget(
+        tmp_path, polish_legs_by_parent={"P1": 16}, diagnose_legs_by_parent={},
+    )
+    draft = camp / "draft.json"
+    draft.write_text(json.dumps({
+        "parent_alpha_id": "P1",
+        "settings": {"region": "USA", "delay": 1, "universe": "TOP3000"},
+        "expressions": ["rank(ts_delta(close, 5))"],
+    }), encoding="utf-8")
+    out = run_sim(
+        camp, draft, channel="RA", live=False, mode="diagnose",
+        fingerprint_db=tmp_path / "fp.sqlite",
+    )
+    assert out.get("code") != "POLISH_LEGS_PER_SEED_EXCEEDED", out
+
+
+def test_v9_rollover_archives_and_clears_both_leg_accounts(tmp_path):
+    from wqb_harness.state_gov import rollover_round
+
+    camp = _camp_with_budget(
+        tmp_path, used_legs=40,
+        polish_legs_by_parent={"P1": 16}, diagnose_legs_by_parent={"P2": 8},
+    )
+    out = rollover_round(camp)
+    assert out["ok"], out
+    doc = json.loads((camp / "CURRENT.json").read_text(encoding="utf-8"))
+    budget = doc["extra"]["budget"]
+    assert budget["polish_legs_by_parent"] == {}
+    assert budget["diagnose_legs_by_parent"] == {}
+    archived = budget["prior_rounds_used_legs"][-1]
+    assert archived["polish_legs_by_parent"] == {"P1": 16}
+    assert archived["diagnose_legs_by_parent"] == {"P2": 8}
+
+
+def test_v9_end_gate_rejects_not_eligible_without_running_screen():
+    """`wqb gate end-gate --channel PPA` is a supported entry point on its own.
+
+    The gate excused NOT_ELIGIBLE on the grounds that screen() had "already
+    rejected it", but nothing guarantees screen() ever ran - so a factor the
+    platform explicitly refused pool entry came back PASS from the exit.
+    """
+    # NOT_ELIGIBLE means: the platform DID classify the alpha, and said REGULAR.
+    # (A PASS correlation row alongside REGULAR would be UNCONFIRMED instead -
+    # contradictory evidence, which correctly stays UNKNOWN.)
+    sim = _sim(
+        alpha_id="NOTELIG", sharpe=1.9, fitness=1.1, turnover=0.2, margin_bps=25.0,
+        yearly_stats=_yearly(5),
+        settings=SimSettings(simulation_mode="FULL"),
+        classifications=[{"group": "REGULAR", "value": "REGULAR"}],
+        checks=[{"name": "POWER_POOL_CORRELATION", "result": "FAIL", "value": 0.9}],
+    )
+    out = end_gate(sim, channel="PPA")
+    assert out["ppa_eligibility"]["status"] == "NOT_ELIGIBLE", out["ppa_eligibility"]
+    assert out["verdict"] == "CLOSE", out
+    assert out["ppa_eligibility_verdict"] == "CLOSE"
+
+
+def test_v9_end_gate_ra_lane_is_untouched_by_ppa_eligibility():
+    """The fail-closed rule must not leak onto a channel that has no PPA gate."""
+    sim = _sim(
+        alpha_id="RA1", sharpe=1.9, fitness=1.1, turnover=0.2, margin_bps=25.0,
+        yearly_stats=_yearly(5),
+        classifications=[{"group": "REGULAR", "value": "REGULAR"}],
+    )
+    out = end_gate(sim, channel="RA")
+    assert out["verdict"] == "PASS", out
+    assert out["ppa_eligibility_verdict"] == "PASS"
+
+def test_v9_repair_and_diagnose_caps_come_from_settings_not_a_hardcode(tmp_path):
+    """Each mode must read ITS OWN cap key, resolved from settings.yaml.
+
+    The budget stores the value under max_*, settings ships it under default_max_*.
+    Reading the budget key out of settings finds nothing, which silently pinned the
+    cap at a hardcoded fallback and ignored every settings edit.
+    """
+    from wqb_harness.sim_runner import run_sim
+
+    cfg = load_settings()
+    # Shrink the diagnose cap to 2 and prove a 4-leg batch is refused by THAT value.
+    cfg = json.loads(json.dumps(cfg))
+    cfg["simulation"]["default_max_diagnose_legs_per_seed"] = 2
+    camp = _camp_with_budget(tmp_path, diagnose_legs_by_parent={})
+    draft = camp / "draft.json"
+    draft.write_text(json.dumps({
+        "parent_alpha_id": "P1",
+        "settings": {"region": "USA", "delay": 1, "universe": "TOP3000"},
+        "expressions": [
+            "rank(ts_delta(close, 5))", "rank(ts_mean(volume, 20))",
+            "rank(ts_delta(close, 10))", "rank(ts_std_dev(returns, 20))",
+        ],
+    }), encoding="utf-8")
+    out = run_sim(
+        camp, draft, channel="RA", live=False, mode="diagnose",
+        fingerprint_db=tmp_path / "fp.sqlite", cfg=cfg,
+    )
+    assert out.get("code") == "DIAGNOSE_LEGS_PER_SEED_EXCEEDED", out
+    assert out.get("cap") == 2, out           # settings value, not a fallback

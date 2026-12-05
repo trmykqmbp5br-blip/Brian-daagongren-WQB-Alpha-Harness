@@ -547,9 +547,17 @@ def main(argv: list[str] | None = None) -> int:
         from wqb_harness.sim_runner import build_precheck_kwargs as _build_pc
 
         _draft_doc = _json.loads(Path(args.draft).read_text(encoding="utf-8-sig"))
+        # §6.3: the builder decides the facts, INCLUDING whether the historical
+        # store participates. Keying `live` off --history-db meant a plain
+        # `wqb precheck --mode explore` skipped the duplicate check while
+        # `wqb sim --live` (no --db) opened the default wqb_state.db - the exact
+        # "passed by hand, rejected inside sim" split this helper exists to end.
+        # `live` stays tied to --history-db because probe/robust are EXPECTED to
+        # reproduce known work; explore/repair/diagnose are forced on by `mode`.
         _pc = _build_pc(
             _draft_doc, db=getattr(args, "history_db", None), cfg=_load_cfg(),
-            live=bool(getattr(args, "history_db", None)),
+            live=bool(getattr(args, "history_db", None)), mode=_pmode,
+            sim_mode_override=getattr(args, "sim_mode", None),
         )
         _sim_mode = getattr(args, "sim_mode", None) or _pc["sim_mode"]
         report = precheck_from_file(
