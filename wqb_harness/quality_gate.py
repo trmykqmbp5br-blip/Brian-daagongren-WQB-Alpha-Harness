@@ -829,6 +829,29 @@ def end_gate(
         overall_sharpe=sim.sharpe,
         cfg=cfg,
     )
+    # SIGNAL_EXPIRED_2Y: a factor whose full-period Sharpe dwarfs its recent
+    # 2Y is a decaying mechanism, not a repair candidate. Mark it so the miner
+    # switches mechanism instead of burning the 16-leg polish budget.
+    _overall = float(sim.sharpe or 0.0)
+    _recent_vals = []
+    for _y in (sim.yearly_stats or []):
+        if not isinstance(_y, dict):
+            continue
+        _v = _y.get("sharpe")
+        if isinstance(_v, (int, float)) and not isinstance(_v, bool):
+            _recent_vals.append(float(_v))
+    _recent_2y = (sum(_recent_vals[-2:]) / len(_recent_vals[-2:])) if _recent_vals[-2:] else None
+    _expired = (
+        (_overall > 0 and _recent_2y is not None and _recent_2y > 0
+         and _overall / _recent_2y > 2.0)
+        or (_recent_2y is not None and _recent_2y <= 0 and _overall >= 1.0)
+    )
+    if _expired:
+        diag["signal_expired_2y"] = True
+        diag.setdefault("warnings", []).append(
+            "SIGNAL_EXPIRED_2Y: full Sharpe / recent 2Y Sharpe > 2.0 "
+            "(or recent<=0 with full>=1.0) - switch mechanism, do not spend polish legs"
+        )
     missing = 0
     if sim.yearly_stats is None:
         missing += 1

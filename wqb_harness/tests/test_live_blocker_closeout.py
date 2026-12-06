@@ -163,6 +163,26 @@ def test_corr_poll_exhausts_budget_gracefully() -> None:
     assert get_self_corr(_Http(), "A", max_wait_s=30.0) == {"records": []}
 
 
+def test_corr_poll_stable_empty_with_null_max_returns_immediately() -> None:
+    """Two HTTP 200 {schema:{}, records:[], max:null} must settle, not spin 300s."""
+    from wqb_harness.core import brain_api
+
+    sleeps: list[float] = []
+
+    class _Http:
+        _sleep = staticmethod(lambda s: sleeps.append(s))
+
+        def get(self, url: str, **kw: Any) -> _Resp:
+            return _Resp({"schema": {}, "records": [], "max": None})
+
+    payload, _ = brain_api._poll_until_payload(
+        _Http(), "/alphas/A/correlations/power-pool", max_wait_s=300.0,
+    )
+    assert payload == {"schema": {}, "records": [], "max": None}
+    # Exactly one short backoff between the two confirming reads; NOT 300s of spins.
+    assert sleeps == [brain_api.CORR_BACKOFF_S[0]]
+
+
 def test_corr_poll_honours_lowercase_retry_after_header() -> None:
     """A server sending lowercase "retry-after" must not fall back to backoff."""
     from wqb_harness.core import brain_api

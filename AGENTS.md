@@ -104,7 +104,7 @@ Python 进程内黑盒执行（`skeptic_pack` 零 IS 数字发 LLM，`skeptic_ev
 
 ### 3.2 换手 / Fitness / PC / 探针
 - 降换手优先 `settings.decay`（目标 15–25%），不要在式内套 `ts_mean`；Turnover <12.5% 后再压无效。
-- 慢信号 `LOW_2Y_SHARPE`：先 `maxTrade=OFF`（ASI 必须 ON）→ 再 decay/truncation → 最后换中性化。
+- `LOW_2Y_SHARPE`：先算 `全期Sharpe / 2Y_Sharpe`（`>2.0` 判信号过期不救）；可救时先换中性化或降 `decay`（绝不调高 `decay`），慢信号可试 `maxTrade=OFF`（ASI 必须 ON）。
 - 降 PC 按 `gate prodcorr` 的 `pc_action` 分档：`0.70–0.75` 靠门控（`trade_when`/`if_else`）、变化量（`ts_delta`）或 `quantile` 改持仓；`0.75–0.85` 换低 `alphaCount` 字段+结构组合改；`≥0.85` 直接换库/换市场。单改窗口无效，不盲目切 `STATISTICAL` 中性化。
 - 算子无安全/危险之分：不熟的先查 `data/operators_registry.json`，单腿探针确认量纲方向；一批探针
   `算子形态 N >= 3`，连续 3 批 `N = 1` → 强制换主算子族。

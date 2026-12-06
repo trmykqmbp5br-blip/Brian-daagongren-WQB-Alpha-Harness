@@ -1422,8 +1422,10 @@ def test_v11_corr_polling_uses_the_whole_time_budget():
         def get(self, url, **kw):
             self.calls += 1
             if self.calls <= self.empty_calls:
-                # The platform's real "still computing" shape.
-                return _Resp({"schema": {"max": None}, "records": []})
+                # Still-computing: explicit max:null with NO records key. A 200
+                # carrying records=[] and max=null is now a SETTLED empty pool
+                # (two reads settle it), so it cannot model "still computing".
+                return _Resp({"schema": {"max": None}})
             return _Resp({"schema": {"max": 0.31}, "records": []})
 
     # 8 empty answers is well past the old max_retries=4: this is the exact case

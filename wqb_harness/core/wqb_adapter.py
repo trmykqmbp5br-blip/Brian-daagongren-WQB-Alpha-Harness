@@ -1488,12 +1488,25 @@ class WQBAdapter:
         )
         return parse_prod_corr_payload(payload)
 
-    def check_power_pool_correlation(self, alpha_id: str) -> float:
-        """Direct platform PowerPool Corr via /correlations/power-pool."""
+    def check_power_pool_correlation(
+        self, alpha_id: str, *, allow_empty_pool: bool = False,
+    ) -> float:
+        """Direct platform PowerPool Corr via /correlations/power-pool.
+
+        A verified-empty OS region has no pool to correlate against: the platform
+        answers HTTP 200 with records=[] and no numeric max. That is a REAL empty
+        answer (0.0), not missing evidence - but only when the caller has
+        independently verified the region book is empty. Otherwise fail CLOSED.
+        """
         self._ensure_session()
         payload = api_get_power_pool_corr(
             self.http, alpha_id, max_wait_s=self._corr_wait_s()
         )
+        if allow_empty_pool and isinstance(payload, dict) and (
+            "schema" in payload or "records" in payload
+        ) and isinstance(payload.get("records"), list) and not payload["records"] \
+                and payload.get("max") is None:
+            return 0.0
         return parse_prod_corr_payload(payload)
 
     def get_alpha_daily_pnl(self, alpha_id: str) -> dict[str, float]:

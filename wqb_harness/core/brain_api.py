@@ -168,17 +168,16 @@ def _poll_until_payload(
         # pool (new regions with no submitted OS alphas), not a "still
         # computing" state. Two stable consecutive empty reads avoid burning
         # the whole time budget waiting for rows that will never arrive.
-        _schema = last_payload.get("schema") if isinstance(last_payload, dict) else None
         _is_stable_empty = (
             status_code == 200
             and not last_headers.get("retry-after")
             and isinstance(last_payload, dict)
             and isinstance(last_payload.get("records"), list)
             and not last_payload["records"]
-            # A still-computing payload carries schema.max=None (or max=None).
-            # A genuinely empty correlation pool has NO max field at all.
-            and "max" not in last_payload
-            and not (isinstance(_schema, dict) and "max" in _schema)
+            # A settled EMPTY pool has NO numeric max: the field is either absent
+            # or explicitly null. The old "key absent" test treated schema.max=None
+            # as still-computing and burned the whole 300s budget on empty pools.
+            and last_payload.get("max") is None
         )
         if _is_stable_empty:
             stable_empty_polls += 1

@@ -60,6 +60,26 @@ def test_cross_freq_short_corr_alone():
     assert any("CROSS_FREQ_SHORT_CORR" in e for e in errors), errors
 
 
+def test_noop_wrapper_warn_and_repair_reject():
+    """winsorize/signed_power over rank families are bitwise no-ops."""
+    gc = gate_config_from_cfg(CFG)
+    gc.validate_ast = False
+    gc.validate_fields = False
+    gc.use_fastplus = False
+    for expr in ("winsorize(rank(x), std=2)", "signed_power(rank(x), 0.5)"):
+        warn = check_expression(expr, cfg=CFG, gate_cfg=gc)
+        assert any("NOOP_WRAPPER_WARN" in w for w in warn.warnings), (expr, warn.warnings)
+        assert warn.ok
+        rejected = check_expression(expr, cfg=CFG, gate_cfg=gc, mode="repair")
+        assert not rejected.ok and any("NOOP_WRAPPER_WARN" in e for e in rejected.errors)
+    # A real (non-ranked) core is NOT a no-op and must stay legal.
+    ok = check_expression(
+        "winsorize(group_neutralize(x, industry), std=2)",
+        cfg=CFG, gate_cfg=gc, mode="repair",
+    )
+    assert ok.ok and not any("NOOP_WRAPPER_WARN" in w for w in ok.warnings)
+
+
 @pytest.mark.parametrize("expr", [
     "subtract(est_up, est_dn)",
     "add(subtract(est_up, est_dn), subtract(est2_up, est2_dn))",
