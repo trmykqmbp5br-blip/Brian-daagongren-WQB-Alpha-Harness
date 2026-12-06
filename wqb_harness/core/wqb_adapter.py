@@ -819,19 +819,36 @@ class WQBAdapter:
         return results
 
     def get_operators(self, *, use_cache: bool = True, force_refresh: bool = False) -> list[dict[str, Any]]:
-        """Return official WQB operator definitions and persist to data/operators_registry.json."""
+        """Return official WQB operator definitions, persisted to operators_registry.json.
+
+        force_refresh=True always re-fetches from the CURRENT logged-in account.
+        Otherwise a cached registry is trusted only while younger than 7 days:
+        operator availability is account-specific and drifts, so a permanently
+        stale static table would keep admitting removed operators.
+        """
+        import time
+
         if use_cache and not force_refresh and self.operators_cache_path.is_file():
-            cached = json.loads(self.operators_cache_path.read_text(encoding="utf-8"))
-            if isinstance(cached, list):
-                return cached
+            _age_days = (time.time() - self.operators_cache_path.stat().st_mtime) / 86400.0
+            if _age_days < 7.0:
+                try:
+                    cached = json.loads(self.operators_cache_path.read_text(encoding="utf-8"))
+                    if isinstance(cached, list):
+                        return cached
+                except (OSError, ValueError):
+                    pass
 
         self._ensure_session()
         operators = api_get_operators(self.http)
 
         self.operators_cache_path.parent.mkdir(parents=True, exist_ok=True)
-        self.operators_cache_path.write_text(
+        # Atomic overwrite: a crash mid-write must not leave a half registry
+        # that silently disables every gate reading this file.
+        from wqb_harness.core.task_exchange import atomic_write_text
+
+        atomic_write_text(
+            self.operators_cache_path,
             json.dumps(operators, ensure_ascii=False, indent=2),
-            encoding="utf-8",
         )
         return operators
 

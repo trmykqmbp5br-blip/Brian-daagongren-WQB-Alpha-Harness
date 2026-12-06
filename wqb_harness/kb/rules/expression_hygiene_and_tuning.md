@@ -19,7 +19,7 @@
 ## 4. 降 ProdCorr 的分档纪律（换数据集 ≫ 换冷门字段 ≫ 改持仓结构 ≫ 调参数）
 - **单改窗口无效**；且禁止盲目拉重中性化到 `STATISTICAL`（成功率 ~22% 且严重恶化 OS 衰减，见 `PC-DEAD-02`）。
 - 严格按 `wqb gate prodcorr` 返回的 `pc_action` 分档处置：
-  - **`0.70–0.75`（贴线）**：允许改数学运算、`trade_when`/`if_else` 门控、60–90 天 `ts_delta`/`ts_returns` 或 `quantile(driver='gaussian')` 微调，或在当日缺名额时同簇补测 1 个相关性最低备胎。
+  - **`0.70–0.75`（贴线）**：允许改数学运算、`trade_when`/`if_else` 门控、60–90 天 `ts_delta(x, d)`（或 `ts_delta(x, d) / abs(ts_delay(x, d))`）或 `quantile(driver='gaussian')` 微调，或在当日缺名额时同簇补测 1 个相关性最低备胎。
   - **`0.75–0.85`（中度拥挤）**：先查字段 `alphaCount`；必须**换同库低 `alphaCount` 冷门字段 + 改结构**组合降相关（`>= 0.80` 整簇不补测）。
   - **`>= 0.85`（高度饱和）**：禁止套处方硬修，直接放弃该字段方向，换 virgin 数据集或换市场。
 

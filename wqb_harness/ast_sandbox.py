@@ -772,7 +772,7 @@ def _parent_expression(campaign_dir: str | Path | None, parent: str) -> dict[str
 
 
 _WINDOW_OPS = frozenset({
-    "ts_mean", "ts_delta", "ts_returns", "ts_std_dev", "ts_rank", "ts_zscore",
+    "ts_mean", "ts_delta", "ts_std_dev", "ts_rank", "ts_zscore",
     "ts_corr", "ts_backfill", "group_backfill", "ts_decay_linear",
     "ts_decay_exp_window", "ts_sum", "ts_max", "ts_min", "ts_arg_max",
     "ts_arg_min", "ts_product", "ts_quantile", "ts_scale", "ts_skew",

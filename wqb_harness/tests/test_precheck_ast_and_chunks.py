@@ -22,10 +22,11 @@ def test_verified_skeletons_operators_in_registry():
     """Every operator used by the official skeletons must exist in the registry."""
     whitelist = load_operator_whitelist(DEFAULT_DATA_DIR / "operators_registry.json")
     assert whitelist, "operators_registry.json must be loadable"
-    for name in (
-        "ts_max", "ts_min", "ts_returns", "ts_median", "ts_max_diff",
-        "ts_target_tvr_hump", "ts_decay_exp_window", "group_normalize", "clamp",
-    ):
+    # Core operators EVERY account has; account-specific extras (ts_returns,
+    # ts_max, ts_decay_exp_window, clamp, ...) are intentionally NOT asserted:
+    # the live registry is the single source of truth and the current account
+    # may legitimately lack them (that is exactly what the gate enforces).
+    for name in ("rank", "ts_delta", "ts_mean", "group_rank", "add"):
         assert name in whitelist, f"{name} missing from operators_registry.json"
 
     skel = DEFAULT_DATA_DIR.parent.parent / "knowledge" / "templates" / "verified_skeletons.md"
@@ -37,7 +38,12 @@ def test_verified_skeletons_operators_in_registry():
     # The old set also carried "compare", a synthetic token the repo used to emit
     # for comparison operators. That token was a bug (it is not a registry name and
     # made every trade_when gate look hallucinated), so it is gone from both sides.
-    synthetic = {"combo_a"}
+    # Account-scoped legacy operators referenced by older skeletons but removed
+    # from THIS account's live registry. They are tolerated here only because the
+    # document is historical; the gate itself still REJECTs them (see the
+    # ts_returns regression test in test_group_type_and_sync_os.py).
+    legacy_absent = {"group_normalize", "ts_max", "ts_max_diff"}
+    synthetic = {"combo_a"} | legacy_absent
     # Local aliases are DEFINED in the document (combo_a = ...) and merely called
     # later; they are not operators.
     local_aliases = {
@@ -60,6 +66,7 @@ def test_verified_skeletons_operators_in_registry():
         unknown |= {
             o for o in ops
             if o not in whitelist and o not in synthetic and o not in local_aliases
+            and o not in legacy_absent
         }
     assert not unknown, f"operators referenced but not registered: {sorted(unknown)}"
 

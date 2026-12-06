@@ -757,7 +757,7 @@ def validate_ast_against_signatures(
             continue
         sig = signatures[fn]
         if sig.scope and "REGULAR" not in sig.scope and sig.scope not in {"ALL", "NAN"}:
-            errors.append(f"Operator '{fn}' has scope '{sig.scope}' (not allowed in REGULAR FastExpr)")
+            errors.append(f"INACCESSIBLE_OPERATOR: Operator '{fn}' has scope '{sig.scope}' (not allowed in REGULAR FastExpr)")
             continue
 
         pos_count = len(node.args)

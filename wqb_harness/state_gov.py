@@ -918,6 +918,8 @@ def register(subparsers: object) -> None:
     so.add_argument("--stale-days", type=int, default=7,
                     help="Refresh rows older than this many days (default 7)")
     so.add_argument("--force", action="store_true", help="Re-fetch all rows ignoring freshness")
+    ss.add_parser("sync-operators",
+                  help="Live-sync operators_registry.json from GET /operators for the current account (0 sim quota)")
 
 
 
@@ -995,6 +997,34 @@ def _cli_sync_os(args: object) -> int:
     rendered = "{" + ", ".join(f"{k}:{v}" for k, v in sorted(counts.items())) + "}"
     print(f"sync-os regions={len(regions)} synced={sum(counts.values())} counts={rendered}")
     return 1 if errors else 0
+
+def _cli_sync_operators(args: object) -> int:
+    """CLI for WQBAdapter.get_operators(force_refresh=True): live account-scoped registry."""
+    from wqb_harness.core.auth import create_session_cached
+    from wqb_harness.core.config import load_settings
+    from wqb_harness.core.wqb_adapter import WQBAdapter
+
+    cfg = load_settings()
+    adapter = WQBAdapter(config=cfg, session=create_session_cached(cfg))
+    before: set[str] = set()
+    try:
+        _old = json.loads(adapter.operators_cache_path.read_text(encoding="utf-8"))
+        for _op in (_old if isinstance(_old, list) else []):
+            if isinstance(_op, dict) and _op.get("name"):
+                before.add(str(_op["name"]))
+    except (OSError, ValueError):
+        pass
+    try:
+        operators = adapter.get_operators(force_refresh=True)
+    except Exception as exc:  # noqa: BLE001 - auth/network is a hard stop
+        print(f"sync-operators FAILED: {exc}", file=sys.stderr)
+        return 2
+    after = {str(op.get("name") or "") for op in operators if isinstance(op, dict)}
+    removed = sorted(n for n in (before - after) if n)
+    suffix = " removed=" + ",".join(removed) if removed else ""
+    print(f"sync-operators operators={len(operators)} path={adapter.operators_cache_path}{suffix}")
+    return 0
+
 
 def dispatch(args: object) -> int:
     cmd = getattr(args, "state_cmd", None)
@@ -1153,6 +1183,8 @@ def dispatch(args: object) -> int:
         return 0 if result["ok"] else 1
     if cmd == "sync-os":
         return _cli_sync_os(args)
+    if cmd == "sync-operators":
+        return _cli_sync_operators(args)
     if cmd == "sync-fields":
         from wqb_harness.core.auth import create_session_cached
         from wqb_harness.core.config import load_settings
