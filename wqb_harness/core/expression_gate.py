@@ -780,8 +780,10 @@ def _check_vector_scope(expr: str) -> list[str]:
     _vec_depth(tree, 0)
 
     def _is_event_expr(node: ast.AST) -> bool:
-        return isinstance(node, (ast.Compare, ast.BoolOp)) or (
-            isinstance(node, ast.Call) and _op_name(node) in _EVENT_EXPR_OPS
+        return (
+            isinstance(node, (ast.Compare, ast.BoolOp))
+            or (isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not))
+            or (isinstance(node, ast.Call) and _op_name(node) in _EVENT_EXPR_OPS)
         )
 
     for node in ast.walk(tree):
@@ -789,7 +791,7 @@ def _check_vector_scope(expr: str) -> list[str]:
             first = node.args[0] if node.args else None
             if first is None:
                 for kw in node.keywords:
-                    if kw.arg in {"x", "input", "field", "d", "data"}:
+                    if kw.arg in {"x", "input", "field", "data"}:
                         first = kw.value
                         break
             if first is not None and _is_event_expr(first):

@@ -552,7 +552,8 @@ def run_sim(
     # re-fetches GET /operators when the registry is older than 7 days and
     # writes it atomically; `wqb state sync-operators` forces it sooner.
     # Fail-closed: a refresh error must not let a stale whitelist through.
-    if live:
+    # Only build a real adapter when one was not injected.
+    if live and adapter is None:
         try:
             from wqb_harness.core.auth import create_session_cached
             from wqb_harness.core.wqb_adapter import WQBAdapter

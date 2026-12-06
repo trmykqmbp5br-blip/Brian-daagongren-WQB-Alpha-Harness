@@ -209,3 +209,56 @@ def test_live_sim_refreshes_operators_before_precheck(tmp_path, monkeypatch):
     out = sr.run_sim(str(camp), str(draft), live=True, cfg={})
     assert out["ok"] is False
     assert calls == ["get_operators", "precheck_batch"], calls
+
+# --- follow-up fixes --------------------------------------------------------
+
+def test_logical_not_event_input_in_ts_backfill_rejected():
+    """ts_backfill(!is_nan(x), 20) is an event input (logical NOT) -> reject."""
+    errs = _check_vector_scope("ts_backfill(!is_nan(close), 20)")
+    assert any("EVENT_INPUT_IN_TS_BACKFILL" in e for e in errs), errs
+
+
+def test_ts_backfill_window_keyword_d_is_not_first_arg():
+    """A keyword 'd' is the window, not the data argument; must not be scanned."""
+    # d=20 is the window; x=close is the numeric data -> no event violation.
+    assert _check_vector_scope("ts_backfill(x=close, d=20)") == []
+    # Even if d were (incorrectly) an event node, skipping it avoids false REJECT.
+    assert not any("EVENT_INPUT_IN_TS_BACKFILL" in e
+                   for e in _check_vector_scope("ts_backfill(x=close, d=close > 10)"))
+
+
+def test_injected_adapter_live_sim_skips_session_creation(tmp_path, monkeypatch):
+    """run_sim(..., adapter=fake, live=True) must not call create_session_cached."""
+    import wqb_harness.sim_runner as sr
+
+    calls: list[str] = []
+    class FakeAdapter:
+        def submit_multi_simulation(self, expressions, settings):
+            return []
+
+    monkeypatch.setattr(
+        "wqb_harness.core.auth.create_session_cached",
+        lambda cfg: calls.append("session") or object(),
+    )
+    monkeypatch.setattr(sr, "_enforce_track_budget", lambda *a, **k: {"ok": True, "budget": {}})
+    class FakeSettings:
+        language = "FASTEXPR"
+        simulation_mode = "QUICK"
+        model_copy = lambda self, **kw: self  # noqa: E731
+    monkeypatch.setattr(sr, "_settings_from_draft", lambda *a, **k: FakeSettings())
+    monkeypatch.setattr(sr, "build_precheck_kwargs", lambda *a, **k: {"history_storage": None, "sim_mode": "QUICK"})
+    class FakeReport:
+        ok = False
+        items = []
+        batch_errors = []
+        rejected = 1
+        total = 1
+    monkeypatch.setattr(sr, "precheck_batch", lambda *a, **k: FakeReport())
+
+    draft = tmp_path / "draft.json"
+    draft.write_text(json.dumps({"expressions": ["rank(close)"]}), encoding="utf-8")
+    camp = tmp_path / "camp"
+    camp.mkdir()
+
+    sr.run_sim(str(camp), str(draft), live=True, cfg={}, adapter=FakeAdapter())
+    assert "session" not in calls, calls
