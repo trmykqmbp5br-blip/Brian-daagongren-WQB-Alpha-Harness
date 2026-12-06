@@ -470,6 +470,8 @@ def _stall_brake(campaign_dir) -> list[str]:
     # L3 coverage gate (3 themes + 2 neutralisations) can ever be met.
     # Walk trailing batches counting only those sharing the SAME not-yet-frozen
     # axis as the newest batch; a productive batch or an axis change resets it.
+    from collections import Counter
+
     from wqb_harness.core.axis import axis_key, axis_signature
     from wqb_harness.core.axis_freeze import read_frozen
     from wqb_harness.ledger_digest import read_index_rows
@@ -482,23 +484,31 @@ def _stall_brake(campaign_dir) -> list[str]:
         by_batch.setdefault(bk, []).append(row)
     frozen_keys = {str(a.get("key") or "") for a in read_frozen(camp)}
 
-    def _batch_keys(item: dict[str, Any]) -> set[str]:
-        keys: set[str] = set()
+    def _batch_axis_counts(item: dict[str, Any]) -> Counter:
+        """Per-axis row counts in one batch (not a set - majority matters)."""
+        counts: Counter = Counter()
         for row in by_batch.get(str(item["batch"]), []):
             expr = str(row.get("expression") or "")
             if not expr:
                 continue
             sig = axis_signature(expr, {"neutralization": row.get("neutralization")})
-            keys.add(axis_key(sig))
-        return keys
+            counts[axis_key(sig)] += 1
+        return counts
+
+    def _batch_keys(item: dict[str, Any]) -> set[str]:
+        return set(_batch_axis_counts(item))
 
     newest = batches[-1]
     streak = 0
     target_key: str | None = None
     if not newest["productive"]:
-        newest_keys = _batch_keys(newest)
-        target_key = sorted(newest_keys)[0] if newest_keys else None
-        if target_key is not None and target_key not in frozen_keys:
+        # Pick the MAJORITY axis of the newest batch, excluding already-frozen
+        # ones. Alphabetical order used to select a minority/legacy axis when a
+        # batch mixed axes or carried one stale frozen leg.
+        newest_counts = _batch_axis_counts(newest)
+        live = [(axis, n) for axis, n in newest_counts.items() if axis not in frozen_keys]
+        target_key = max(live, key=lambda pair: pair[1])[0] if live else None
+        if target_key is not None:
             for item in reversed(batches):
                 if item["productive"]:
                     break

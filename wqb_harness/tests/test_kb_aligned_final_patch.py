@@ -1218,6 +1218,42 @@ def test_selfcorr_empty_region_verified_vs_unknown():
     assert selfcorr(cand, pnls)["verdict"] in {"PASS", "REJECT"}
 
 
+def test_v10_stall_target_axis_is_majority_non_frozen(tmp_path):
+    """A mixed batch must freeze its dominant non-frozen axis, not the first
+    axis alphabetically nor a stale frozen minority leg."""
+    from wqb_harness.brief import _stall_brake
+    from wqb_harness.core.axis import axis_key, axis_signature
+    from wqb_harness.core.axis_freeze import freeze_axis, read_frozen
+
+    camp = tmp_path / "c"
+    camp.mkdir()
+    # Pre-freeze one axis whose key sorts BEFORE the live majority axis.
+    frozen_expr = "rank(ts_delta(close, 5))"     # field close, topology rank->ts_delta
+    live_expr = "rank(ts_corr(volume, returns, 20))"
+    frozen_sig = axis_signature(frozen_expr, {"neutralization": "SUBINDUSTRY"})
+    freeze_axis(camp, frozen_sig, reason="pre-existing", batch_range="0", stall_batches=5)
+    frozen_key = axis_key(frozen_sig)
+
+    # Each batch: 3 legs on the live axis (majority) + 1 stale frozen leg.
+    rows = []
+    for b in range(1, 6):
+        for i in range(3):
+            rows.append({"alpha_id": f"L{b}_{i}", "expression": live_expr,
+                         "neutralization": "INDUSTRY", "next_action": "DROP_WEAK",
+                         "mode": "explore", "batch": str(b)})
+        rows.append({"alpha_id": f"F{b}", "expression": frozen_expr,
+                     "neutralization": "SUBINDUSTRY", "next_action": "DROP_WEAK",
+                     "mode": "explore", "batch": str(b)})
+    _ledger_at(camp, rows)
+    alerts = _stall_brake(camp)
+    assert any("FORCE_PIVOT" in a for a in alerts), alerts
+    axes = read_frozen(camp)
+    # Only the majority axis is newly frozen; no duplicate freeze of the old one.
+    live_keys = {axis_key(axis_signature(live_expr, {"neutralization": "INDUSTRY"}))}
+    assert any(a["key"] in live_keys for a in axes), (frozen_key, axes)
+    assert len(axes) == 2, axes  # original frozen + majority, not the frozen minority
+
+
 def test_v10_stall_streak_is_per_axis_not_campaign_global(tmp_path):
     """Pivoting to a fresh axis must give it a fresh 5-batch allowance.
 
