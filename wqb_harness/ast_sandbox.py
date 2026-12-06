@@ -1086,7 +1086,7 @@ def precheck_batch(
             gate = check_expression(
                 expr, cfg=cfg, region=settings.region, delay=settings.delay,
                 universe=settings.universe, storage=history_storage,
-                strict_catalogue=strict_catalogue,
+                strict_catalogue=strict_catalogue, mode=mode,
                 enforce_lesson61=_channel_enforcement(
                     channel, allow_ppa_dual=allow_ppa_dual, delay=settings.delay
                 ),

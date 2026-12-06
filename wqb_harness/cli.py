@@ -972,6 +972,15 @@ def main(argv: list[str] | None = None) -> int:
             alpha_id = str(getattr(args, "alpha_id", None) or "")
             prod_corr_val = getattr(args, "prod_corr", None)
             ppac_val: float | None = None
+            ppac_source: str | None = None
+            # Same verified-empty proof the selfcorr branch uses: a synced OS
+            # book with 0 rows in this region means the platform power-pool has
+            # no members, so an empty JSON answer is a real 0.0 correlation.
+            from wqb_harness.state_gov import os_book_verified_empty
+
+            _verified_empty = bool(
+                sims and os_book_verified_empty(str(sims[0].settings.region))
+            )
             if getattr(args, "live", False) and alpha_id:
                 from wqb_harness.core.auth import create_session_cached
                 from wqb_harness.core.wqb_adapter import ProdCorrBusy, WQBAdapter
@@ -1068,17 +1077,30 @@ def main(argv: list[str] | None = None) -> int:
                     prod_corr_val = None
                 if str(getattr(args, "channel", "RA")).upper() == "PPA":
                     try:
-                        ppac_val = adapter.check_power_pool_correlation(alpha_id)
+                        # Verified-empty OS region => an empty platform pool is a
+                        # real 0.0 answer, not NEEDS_EVIDENCE. All other cases
+                        # stay fail-closed (allow_empty_pool=False).
+                        ppac_val = adapter.check_power_pool_correlation(
+                            alpha_id, allow_empty_pool=_verified_empty,
+                        )
+                        ppac_source = (
+                            "platform_empty_pp_pool"
+                            if _verified_empty and ppac_val == 0.0
+                            else "platform_live"
+                        )
                     except Exception as exc:  # noqa: BLE001
                         print(
                             f"gate prodcorr WARN: no power-pool payload ({exc})",
                             file=sys.stderr,
                         )
                         ppac_val = None
+                        ppac_source = None
             result = qg.prodcorr(sims[0] if sims else SimResult(
                 expression="", settings=SimSettings()
             ), prod_corr=prod_corr_val)
             result["power_pool_corr"] = ppac_val
+            if ppac_source is not None:
+                result["ppac_source"] = ppac_source
 
             # BOUNDARY 2: after the platform correlation endpoints settle, ask
             # /alphas/{id} ONCE more to upgrade an UNCONFIRMED PPA membership.

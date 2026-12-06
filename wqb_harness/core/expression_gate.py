@@ -526,6 +526,52 @@ def _check_cross_freq_short_corr(tree, op_names, storage):
     return []
 
 
+def _check_noop_wrappers(expr: str, *, mode: str = "") -> list[str]:
+    """KB 45155172103063 / 44349557269655: bitwise no-op wrappers.
+
+    winsorize() over a bounded rank/zscore family and signed_power() over a
+    rank/zscore family change nothing (rank already lives in [0,1] / is
+    sign-invariant). Advisory WARN normally; hard REJECT in --mode repair,
+    where such a leg would burn one of the 16 polish slots for zero gain.
+    """
+    if not expr or not expr.strip():
+        return []
+    _NOOP = {
+        "winsorize": {"rank", "group_rank", "quantile", "zscore",
+                      "group_zscore", "ts_zscore", "trade_when"},
+        "signed_power": {"rank", "group_rank", "zscore", "group_zscore"},
+    }
+    try:
+        from wqb_harness.core.ast_corrector import _parse_fastexpr
+
+        tree, _ = _parse_fastexpr(expr)
+    except Exception:  # noqa: BLE001 - handled by the AST gate
+        return []
+
+    def _name(node):
+        if isinstance(node, ast.Call):
+            if isinstance(node.func, ast.Name):
+                return node.func.id.lower()
+            if isinstance(node.func, ast.Attribute):
+                return node.func.attr.lower()
+        return ""
+
+    out: list[str] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        outer = _name(node)
+        if outer not in _NOOP or not node.args:
+            continue
+        inner = _name(node.args[0])
+        if inner in _NOOP[outer]:
+            out.append(
+                "NOOP_WRAPPER_WARN: " + outer + "(" + inner + "(...)) "
+                "is a bitwise no-op (KB 45155172103063/44349557269655)"
+            )
+    return out
+
+
 def _check_anti_blend(expr, storage):
     """ADD_BLEND_OVERFLOW / SCALE_MISMATCH_IN_ADD / CROSS_FREQ_SHORT_CORR."""
     try:
@@ -685,6 +731,7 @@ def check_expression(
     gate_cfg: GateConfig | None = None,
     enforce_lesson61: str | bool = "hard",
     strict_catalogue: bool = False,
+    mode: str = "",
 ) -> GateResult:
     """Fail-closed validation of one expression. Pure validation, no submission.
 
@@ -725,6 +772,13 @@ def check_expression(
 
     # R: anti-blend / cross-frequency gates -- shared by precheck and sim.
     errors.extend(_check_anti_blend(expr, storage))
+
+    # KB 45155172103063 / 44349557269655: no-op wrappers burn repair slots.
+    _noop = _check_noop_wrappers(expr, mode=str(mode or ""))
+    if str(mode or "").strip().lower() == "repair":
+        errors.extend(_noop)
+    else:
+        warnings.extend(_noop)
 
     # KB 44174743998999: real Group values must not enter Matrix-only operands.
     errors.extend(_check_group_type_in_matrix_op(expr))

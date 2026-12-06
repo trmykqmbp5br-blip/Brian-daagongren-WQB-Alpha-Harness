@@ -29,10 +29,13 @@ description: Independent adversarial Zero-IS verdict at the submission exit. Act
 3. 退出码：`0` PASS；`1` REJECT；`3` `SKEPTIC_BACKEND_UNAVAILABLE`（无 Key / 超时）；`4` pack 失败。
    **exit 3 绝不放行**，确认台保持红灯。
 4. 最多 2 轮；2 轮仍非 PROCEED → 维持 REJECT，不得无限重试。
+5. **免 Key 子 Agent 通道**（无 LLM Key 时用当前 Harness 派生独立子 Agent 盲审）：
+   1. `uv run wqb skeptic --alpha-id <ID> --campaign <dir> --pack-only` 生成 Zero-IS `skeptic_pack_<ID>.json`。
+   2. 由当前 Harness（DeepSeek / Antigravity 等）派生独立无历史子 Agent，只读该 pack 输出 JSON（**必须原样回显 `pack_sha256`**）。
+   3. `uv run wqb skeptic --alpha-id <ID> --campaign <dir> --verdict-file <json> --reviewer-mode subagent` 跑完 `validate_verdict()` 硬否决并盖 HMAC 签章。
 
 ## 边界
-- `--verdict-file` 仅在 `WQB_ALLOW_OFFLINE_SKEPTIC_MOCK=1` 测试模式下可用；
-  生产环境手写裁决文件一律被 `confirmation_desk` 判 `REJECT`（无 HMAC）。
+- `--verdict-file` 在生产环境须配 `--reviewer-mode subagent` 并经 `validate_verdict()` 验签（未验签/手改文件仍一律 `REJECT`）。
 - 主会话**不得**代写裁决、不得跳过本步；`state pack-skeptic` 只用于人工排查。
 
 ## REJECT

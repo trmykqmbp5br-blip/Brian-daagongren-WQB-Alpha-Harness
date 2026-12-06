@@ -128,6 +128,18 @@ def test_prodcorr_tier_routing(pc, verdict, tier, action):
     assert out["prod_corr"] == pc
 
 
+def test_end_gate_marks_signal_expired_2y():
+    """Full Sharpe 3.0 vs recent 2Y 0.9 (>2x) must flag the mechanism as expired."""
+    sim = SimResult(
+        alpha_id="EXPIRED", expression="rank(close)", settings=S,
+        sharpe=3.0,
+        yearly_stats=[{"year": 2023, "sharpe": 0.9}, {"year": 2024, "sharpe": 0.9}],
+    )
+    out = end_gate(sim)
+    assert out["diagnostics"].get("signal_expired_2y") is True
+    assert any("SIGNAL_EXPIRED_2Y" in w for w in out["diagnostics"].get("warnings", []))
+
+
 def test_neighbor_grid_and_triple():
     """③ A window-20 expression yields 19/21 neighbor variants; triple has 3 legs."""
     expr = "group_rank(ts_delta(close, 20), industry)"

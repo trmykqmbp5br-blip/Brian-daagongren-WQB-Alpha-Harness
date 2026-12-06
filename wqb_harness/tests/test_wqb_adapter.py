@@ -157,6 +157,21 @@ def test_prod_corr_lock_enforces_300s_cooldown(tmp_path: Path) -> None:
     assert waited_3 == pytest.approx(0.0)
 
 
+def test_power_pool_empty_pool_allow_flag(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verified-empty regions may accept an empty pool as 0.0; otherwise fail closed."""
+    import wqb_harness.core.wqb_adapter as wa
+
+    empty = {"schema": {}, "records": [], "max": None}
+    adapter = WQBAdapter(data_dir=tmp_path, session=_FakeSession({}), legacy_root=tmp_path)
+    monkeypatch.setattr(wa, "api_get_power_pool_corr", lambda *a, **k: empty)
+
+    assert adapter.check_power_pool_correlation("A1", allow_empty_pool=True) == 0.0
+    with pytest.raises(ValueError, match="NEEDS_EVIDENCE"):
+        adapter.check_power_pool_correlation("A1", allow_empty_pool=False)
+    with pytest.raises(ValueError, match="NEEDS_EVIDENCE"):
+        parse_prod_corr_payload(empty)
+
+
 def test_check_prod_correlation_triggers_lock_and_parses_max(tmp_path: Path) -> None:
     clock = [2000.0]
     sleeps: list[float] = []

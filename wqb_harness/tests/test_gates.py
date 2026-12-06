@@ -89,8 +89,9 @@ def test_step1_funnel_and_prod_corr_eligibility_with_seen_field_threshold() -> N
     assert check_step1_funnel([_sim(sharpe=0.5), _sim(sharpe=-1.1)], cfg) is True
     assert check_step1_funnel([_sim(sharpe=0.5), _sim(sharpe=-0.9)], cfg) is False
 
-    # Standard USA candidate passes with local_sc=0.55 (<= 0.60) and margin=14bps (>= 10bps)
-    ok, reasons = check_prod_corr_eligibility(_sim(margin_bps=14.0), 0.55, "USA", cfg)
+    # Standard USA candidate passes with local_sc=0.45 (<= 0.50 single-source
+    # limit) and margin=14bps (>= 10bps)
+    ok, reasons = check_prod_corr_eligibility(_sim(margin_bps=14.0), 0.45, "USA", cfg)
     assert ok is True
     assert reasons == []
 

@@ -321,6 +321,11 @@ def test_full_single_trunk_end_to_end(tmp_path: Path, monkeypatch: pytest.Monkey
     base_cfg = _cfg()
     cfg = {
         **base_cfg,
+        # This test exercises the full trunk (promote/audit/score), not the
+        # self-corr gate. Keep the historical 0.60 OS-dedup ceiling here so the
+        # 4 distinct fixture candidates all reach PROMISING; the production
+        # single-source limit is 0.50 and is covered in test_gates.py.
+        "correlation": {**base_cfg.get("correlation", {}), "self_corr_max": 0.60},
         "portfolio_objective": {
             **base_cfg.get("portfolio_objective", {}),
             "min_delta_for_review": -1.0,

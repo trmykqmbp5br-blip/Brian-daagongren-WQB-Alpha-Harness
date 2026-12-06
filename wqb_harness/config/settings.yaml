@@ -295,7 +295,7 @@ family_strategy:                       # 长期组合策略（ZX39697: 控制全
     vf_decline_consecutive_periods: 2  # VF 连续两期下滑时启动替换检查
 
 correlation:
-  self_corr_max: 0.60                  # 本地 SelfCorr 准入上限（低于此值才放行查 ProdCorr）
+  self_corr_max: 0.50                  # 本地 SelfCorr 准入上限（与 family_strategy.self_corr_hard_max 单一口径）
   self_corr_strict_seen_field: 0.40    # [内部更严：seen 字段自相关上限] 历史已提交字段严控在 0.40
   prod_corr_max: 0.70                  # 严格生产相关性上限
   prod_corr_blue_flag: 0.75            # 标蓝存档宽松上限
