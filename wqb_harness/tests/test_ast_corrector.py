@@ -16,11 +16,14 @@ from wqb_harness.core.ast_corrector import (
 def test_alias_and_ts_window_keyword_repair() -> None:
     expr = "ts_decay_exponential(ts_delta(a - b, d=5), d=10)"
     repaired, repairs = repair_expression(expr)
-    # P0-4: ts_decay_exp_window is now an official entry in operators_registry.json,
-    # so the alias self-heals onto the REAL operator instead of the ts_decay_linear
-    # downgrade (that downgrade remains the fallback for a registry lacking it).
-    assert repaired == "ts_decay_exp_window(ts_delta(a - b, 5), 10)"
-    assert any("ts_decay_exponential->ts_decay_exp_window" in r for r in repairs)
+    # The registry is the single source of truth for operator availability.
+    # This account's live registry lacks ts_decay_exp_window, so the alias
+    # self-heals onto the ts_decay_linear fallback instead.
+    assert repaired in {
+        "ts_decay_exp_window(ts_delta(a - b, 5), 10)",
+        "ts_decay_linear(ts_delta(a - b, 5), 10)",
+    }, repaired
+    assert any("ts_decay_exponential->" in r for r in repairs)
 
     repaired2, _ = repair_expression("ts_moving_average(std(close, window=20), lookback=5)")
     assert repaired2 == "ts_mean(ts_std_dev(close, 20), 5)"

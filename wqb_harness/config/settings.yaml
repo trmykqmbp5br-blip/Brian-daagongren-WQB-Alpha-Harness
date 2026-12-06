@@ -393,7 +393,6 @@ ast_and_vector:
     - "ts_rank"
     - "ts_zscore"
     - "ts_corr"
-    - "ts_returns"
     - "ts_decay_linear"
     - "group_neutralize"
     - "group_rank"

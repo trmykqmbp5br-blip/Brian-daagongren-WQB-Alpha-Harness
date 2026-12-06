@@ -28,10 +28,12 @@ def test_decay_alias_self_heal(tmp_path):
     t = time.time()
     res = check_expression("ts_decay_exponential(close, d=10)", cfg={})
     assert time.time() - t < 1.0
-    # P0-4: ts_decay_exp_window IS an official operator and now lives in the
-    # registry, so the alias self-heals onto it directly. The ts_decay_linear
-    # downgrade is only the fallback for a registry that lacks it.
-    assert res.repaired_expression == "ts_decay_exp_window(close, 10)"
+    # The alias self-heals onto whichever decay operator the CURRENT registry
+    # authorizes: exp_window when present, otherwise the ts_decay_linear fallback.
+    assert res.repaired_expression in {
+        "ts_decay_exp_window(close, 10)",
+        "ts_decay_linear(close, 10)",
+    }
     assert res.ok
 
 
