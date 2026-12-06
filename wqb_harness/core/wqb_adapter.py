@@ -177,7 +177,7 @@ class ProdCorrLock:
     def __init__(
         self,
         lock_path: str | Path | None = None,
-        cooldown_seconds: float = 300.0,
+        cooldown_seconds: float = 30.0,
         *,
         min_remaining_buffer: int = 3,
         adaptive_min_spacing_s: float = 1.5,
@@ -621,7 +621,7 @@ class WQBAdapter:
         # otherwise ``min_remaining_buffer`` / ``adaptive_min_spacing_s`` silently fall
         # back to hard-coded defaults and the header-driven throttling is dead code.
         corr_cfg = self.cfg.get("correlation", {}) or {}
-        cooldown = float(corr_cfg.get("prod_corr_cooldown_seconds", 300))
+        cooldown = float(corr_cfg.get("prod_corr_cooldown_seconds", 30))
         self.prod_corr_lock = prod_corr_lock or ProdCorrLock(
             lock_path=self.data_dir / "prod_corr_last_time.lock",
             cooldown_seconds=cooldown,
@@ -1440,7 +1440,7 @@ class WQBAdapter:
     def _corr_wait_s(self) -> float:
         """Shared async-correlation budget from settings (prod/self/power-pool)."""
         return float(
-            (self.cfg.get("simulation") or {}).get("corr_poll_max_wait_seconds", 600)
+            (self.cfg.get("simulation") or {}).get("corr_poll_max_wait_seconds", 300)
         )
 
     def check_prod_correlation(

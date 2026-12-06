@@ -52,8 +52,8 @@ simulation:
   poll_max_wait_seconds: 3600
   # 模拟无进展熔断：progress 连续该秒数纹丝不动即提前超时，走 salvage/DELETE，不再硬等满 3600s。
   poll_progress_stall_seconds: 1800
-  # 平台相关性计算是异步的；prod / self / power-pool 共用同一时间预算（10 分钟）。
-  corr_poll_max_wait_seconds: 600
+  # 平台相关性计算是异步的；prod / self / power-pool 共用同一时间预算（5 分钟）。
+  corr_poll_max_wait_seconds: 300
   cancel_on_timeout: true              # Forum Post 45324233283863: 超时主动 DELETE 释放并发槽位
   result_fetch_workers: 4              # 每批内并行拉取子结果(child/PnL/yearly)的线程数；1=退回串行
   # 并发策略来自知识库，见 core/concurrency.py 顶部引用的三篇帖子：
@@ -296,7 +296,7 @@ correlation:
   self_corr_strict_seen_field: 0.40    # [内部更严：seen 字段自相关上限] 历史已提交字段严控在 0.40
   prod_corr_max: 0.70                  # 严格生产相关性上限
   prod_corr_blue_flag: 0.75            # 标蓝存档宽松上限
-  prod_corr_cooldown_seconds: 300      # ProdCorr 跨进程物理冷却时间（秒）
+  prod_corr_cooldown_seconds: 30       # ProdCorr 跨进程物理冷却时间（秒）；实测无 429 时 300s 硬锁空转，降到 30s
   min_remaining_buffer: 3              # RateLimit-Remaining 高于此值时走自适应最小间隔，低于则等待 RateLimit-Reset
   adaptive_min_spacing_s: 1.5          # 配额充裕时的自适应最小间隔（秒），远小于 300s 硬冷却
   pnl_rolling_years: 4                 # 本地 SelfCorr 滚动计算年数
