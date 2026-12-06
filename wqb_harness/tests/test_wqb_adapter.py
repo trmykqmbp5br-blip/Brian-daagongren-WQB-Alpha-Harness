@@ -179,13 +179,15 @@ def test_check_prod_correlation_triggers_lock_and_parses_max(tmp_path: Path) -> 
     )
 
     val1 = adapter.check_prod_correlation("ABC12345")
+    # A normal 200 without rate-limit headers no longer leaves a 300s dead lock:
+    # the lock reserves a short adaptive spacing (10s), so after 10s the next
+    # call proceeds immediately instead of sleeping 290s.
     clock[0] += 10.0
     val2 = adapter.check_prod_correlation("ABC12345")
 
     assert val1 == pytest.approx(0.42)
     assert val2 == pytest.approx(0.42)
-    assert len(sleeps) == 1
-    assert sleeps[0] == pytest.approx(290.0)
+    assert sleeps == []
 
 
 def test_phase1_forbids_submit_alpha_and_gates_mark_blue(tmp_path: Path) -> None:

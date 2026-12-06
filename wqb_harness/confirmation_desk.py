@@ -466,6 +466,26 @@ def refresh_ppa_eligibility(
             out.update({"status": "UNKNOWN", "confirmed": False,
                         "error": "empty /alphas/{id} payload"})
             return out
+        # PPA terminal-state fix: the platform computes POWER_POOL_CORRELATION
+        # lazily. A bare re-read can stay PENDING forever; hitting /check once
+        # actually asks the platform to settle it, then we re-read the alpha so
+        # the signed sidecar reflects the NEW state (never a fabricated PASS).
+        def _ppc_pending(doc: dict[str, Any]) -> bool:
+            for chk in (doc.get("is") or {}).get("checks") or []:
+                if not isinstance(chk, dict):
+                    continue
+                if str(chk.get("name") or "").strip().upper() == "POWER_POOL_CORRELATION":
+                    return str(chk.get("result") or "").strip().upper() == "PENDING"
+            return False
+        if _ppc_pending(detail):
+            try:
+                from wqb_harness.core.brain_api import get_alpha_check
+
+                get_alpha_check(adapter.http, alpha_id)
+                detail = get_simulation_result_json(adapter.http, alpha_id) or detail
+                out["check_triggered"] = True
+            except Exception as _exc:  # noqa: BLE001 - settlement failure is UNKNOWN
+                out["check_trigger_error"] = f"{type(_exc).__name__}: {_exc}"
         sim = _parse_alpha_detail_to_sim_result(
             detail, str((detail.get("regular") or {}).get("code") or ""),
             SimSettings(),
@@ -479,6 +499,9 @@ def refresh_ppa_eligibility(
         return out
     payload = {**elig, "alpha_id": alpha_id, "channel": "PPA",
                "refreshed": True}
+    for _k in ("check_triggered", "check_trigger_error"):
+        if _k in out:
+            payload[_k] = out[_k]
     from wqb_harness.core.task_exchange import write_signed_audit
 
     audits = camp / "audits"

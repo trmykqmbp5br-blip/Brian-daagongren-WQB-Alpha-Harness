@@ -339,5 +339,5 @@ def test_get_prod_corr_retries_transient_empty_payload() -> None:
     out = get_prod_corr(_FakeHttp(), "A123", max_wait_s=120.0)
     assert out == {"max": 0.42}
     assert len(sleeps) == 3
-    # Single-layer backoff: 3s -> 5s -> 10s (then 15/20/30), no 1.0s nested poll.
-    assert sleeps == [3.0, 5.0, 10.0], sleeps
+    # Single-layer backoff: 2s -> 3s -> 5s (then 8/10/15), no 1.0s nested poll.
+    assert sleeps == [2.0, 3.0, 5.0], sleeps

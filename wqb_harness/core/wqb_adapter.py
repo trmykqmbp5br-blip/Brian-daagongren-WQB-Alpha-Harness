@@ -272,8 +272,14 @@ class ProdCorrLock:
         except (OSError, ValueError):
             history = []
         history = [float(x) for x in history[-9:]]
+        # Need >=3 samples before a slow-response breaker can fire: a single
+        # cached hit (~1s) followed by one normal call (~30s) is NOT a slowdown.
         median = statistics.median(history) if history else float(elapsed_s)
-        tripped = bool(history) and float(elapsed_s) > mult * median and float(elapsed_s) > min_s
+        tripped = (
+            len(history) >= 3
+            and float(elapsed_s) > mult * median
+            and float(elapsed_s) > min_s
+        )
         history.append(float(elapsed_s))
         try:
             hist_path.parent.mkdir(parents=True, exist_ok=True)
@@ -283,7 +289,11 @@ class ProdCorrLock:
         if tripped:
             with _os_file_lock(self.mutex_path):
                 now = float(self._time_fn())
-                self._write_timestamp(max(self._read_last_timestamp(), now) + cooldown)
+                # reserve() adds self.cooldown_seconds on top of the written ts.
+                # Write only the REMAINING part so the total wait is exactly
+                # cooldown - no double counting from breaker + reserve().
+                base = max(self._read_last_timestamp(), now)
+                self._write_timestamp(base + max(0.0, cooldown - self.cooldown_seconds))
         return tripped
 
     @staticmethod
@@ -323,9 +333,12 @@ class ProdCorrLock:
             retry_after_s = 0.0
 
         if remaining is None and retry_after_s <= 0.0:
-            return None
-
-        if remaining is None:
+            # A normal 200 with NO rate-limit / Retry-After headers is a healthy
+            # response, not a reason to keep the long physical cooldown. Fall
+            # back to the adaptive minimum spacing and go through the normal
+            # effective_last_ts write so the next acquire() is short, not 300s.
+            next_wait = min(self.cooldown_seconds, 10.0)
+        elif remaining is None:
             # 429 without quota headers: purely honour Retry-After.
             next_wait = max(retry_after_s, self.adaptive_min_spacing_s)
         else:

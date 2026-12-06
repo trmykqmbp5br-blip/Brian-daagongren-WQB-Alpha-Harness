@@ -10,9 +10,7 @@
   `core/sim_slot_semaphore.py` 的 `msvcrt` / 原子锁文件实现。
 - 3 小时 Session 由 `auth.create_session()` 带锁读写 `.state/.brain_session.json`；
   遇 401 加锁刷新一次，遇 CAPTCHA 立即停机（不自动重试、不绕验证）。
-- **ProdCorr 单并发**：`.state/pc_rate_limit.lock` 300s 自旋；须先过 `pre_pc_end_gate`
-  且 `localSC <= 0.50`。超时返回 exit `75`（`PRODCORR_LOCK_BUSY`），语义是
-  "槽位忙，稍后重试"，**不是对该 Alpha 的裁决**——不得据此写 REJECT。
+- **ProdCorr 固定单并发串行**（不适用 `sim` 禁串行条款）：`ProdCorrLock` 串行 + `settings.yaml` 自适应间隔；须先过 `end-gate` 且 `localSC <= 0.50`；超时 exit `75` 仅延后重试，非 REJECT。
 - **SimSlotSemaphore**：跨进程全局并发槽，账号级 8 槽 / GLB 4 槽（一个 GLB multi-sim
   占 2 槽）。动态 429 控制器在其内升降（连续成功 5 次 +1，1 次 429 立即降级）。
   规则层**不人为写死矿工并发数**——并发由这一层统一排队，派生更多矿工只会让它们排队。

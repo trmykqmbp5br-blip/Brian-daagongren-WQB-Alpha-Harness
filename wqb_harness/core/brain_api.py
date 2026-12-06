@@ -90,7 +90,7 @@ def get_alpha_yearly_stats(http: BrainHttp, alpha_id: str, *, max_wait_s: float 
 # failure reported as a verdict. The budget is now TIME-based: keep polling until
 # max_wait_s is spent, honouring Retry-After when the platform sends one.
 CORR_DEFAULT_WAIT_S = 180.0
-CORR_BACKOFF_S = (3.0, 5.0, 10.0, 15.0, 20.0, 30.0)  # then stays at 30s
+CORR_BACKOFF_S = (2.0, 3.0, 5.0, 8.0, 10.0, 15.0)  # then stays at 15s (less idle tail)
 
 
 def _corr_empty(payload: Any, raw_text: str, status_code: int) -> bool:
@@ -154,7 +154,12 @@ def _poll_until_payload(
         resp = http.get(API + path)
         raw_text = (getattr(resp, "text", "") or "").strip()
         status_code = int(getattr(resp, "status_code", 200) or 200)
-        last_headers = dict(getattr(resp, "headers", None) or {})
+        # Lowercase ONCE here; every read below uses the canonical key so a
+        # server sending "retry-after" / "RETRY-AFTER" is honoured identically.
+        last_headers = {
+            str(k).lower(): v
+            for k, v in (getattr(resp, "headers", None) or {}).items()
+        }
         try:
             last_payload = resp.json() if raw_text else {}
         except ValueError:
@@ -166,7 +171,7 @@ def _poll_until_payload(
         _schema = last_payload.get("schema") if isinstance(last_payload, dict) else None
         _is_stable_empty = (
             status_code == 200
-            and not last_headers.get("Retry-After")
+            and not last_headers.get("retry-after")
             and isinstance(last_payload, dict)
             and isinstance(last_payload.get("records"), list)
             and not last_payload["records"]
@@ -187,7 +192,7 @@ def _poll_until_payload(
         left = deadline - time.monotonic()
         if left <= 0 or (attempt_cap is not None and attempt >= int(attempt_cap)):
             break
-        retry_after = float(last_headers.get("Retry-After", 0) or 0)
+        retry_after = float(last_headers.get("retry-after", 0) or 0)
         if retry_after > 0:
             wait_s = min(retry_after, left)
         else:
@@ -246,6 +251,22 @@ def _poll_corr_endpoint(
     """
     payload, _ = _poll_until_payload(http, path, max_wait_s=max_wait_s)
     return payload
+
+
+def get_alpha_check(http: BrainHttp, alpha_id: str, *, max_wait_s: float = 300.0) -> Any:
+    """Trigger platform check settlement via GET /alphas/{id}/check.
+
+    WQB computes POWER_POOL_CORRELATION (and other is.checks rows) lazily:
+    reading /alphas/{id} alone can keep returning PENDING until the check
+    endpoint is hit. This call asks the platform to settle those checks,
+    honouring Retry-After while it queues. It never invents a result; callers
+    re-read the alpha and decide from the platform own answer.
+    """
+    if not alpha_id:
+        return {}
+    return _poll_until_payload(
+        http, "/alphas/" + alpha_id + "/check", max_wait_s=max_wait_s,
+    )[0]
 
 
 def get_self_corr(http: BrainHttp, alpha_id: str, *, max_wait_s: float = 300.0) -> Any:
@@ -430,7 +451,7 @@ def submit_alpha_request(http: BrainHttp, alpha_id: str, *, max_wait_s: float = 
 
 __all__ = [
     "start_simulation", "cancel_simulation", "multisimulation_progress", "get_simulation_result_json",
-    "get_alpha_pnl", "get_alpha_yearly_stats", "get_prod_corr", "get_prod_corr_with_headers",
+    "get_alpha_pnl", "get_alpha_yearly_stats", "get_alpha_check", "get_prod_corr", "get_prod_corr_with_headers",
     "set_alpha_properties", "get_datafields", "get_operators", "get_datasets",
     "get_simulation_options", "get_daily_simulation_activity", "submit_alpha_request",
 ]

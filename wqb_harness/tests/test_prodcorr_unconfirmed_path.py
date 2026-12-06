@@ -121,6 +121,36 @@ def test_only_unconfirmed_unknown_passes_strictly(tmp_path, monkeypatch, capsys)
     assert rc2 == 1
 
 
+def test_refresh_triggers_check_when_ppa_correlation_pending(tmp_path, monkeypatch):
+    """A PENDING PPC must hit /check once, then re-read /alphas/{id} before signing."""
+    from wqb_harness import confirmation_desk as desk
+
+    camp = _camp(tmp_path, end_gate={"alpha_id": "P1", "verdict": "PASS"})
+    pending = {"id": "P1", "regular": {"code": "rank(close)"},
+               "is": {"checks": [{"name": "POWER_POOL_CORRELATION",
+                                  "result": "PENDING"}]}}
+    settled = {"id": "P1", "regular": {"code": "rank(close)"},
+               "is": {"checks": [{"name": "POWER_POOL_CORRELATION",
+                                  "result": "PASS"}]}}
+    reads = []
+
+    class _Adapter:
+        http = object()
+
+    def _fake_detail(http, aid):
+        reads.append(aid)
+        return pending if len(reads) == 1 else settled
+
+    calls = []
+    monkeypatch.setattr("wqb_harness.core.brain_api.get_simulation_result_json", _fake_detail)
+    monkeypatch.setattr("wqb_harness.core.brain_api.get_alpha_check",
+                        lambda http, aid, **kw: calls.append(aid))
+    out = desk.refresh_ppa_eligibility("P1", camp, cfg={}, adapter=_Adapter())
+    assert calls == ["P1"], "PENDING PPC must trigger /check exactly once"
+    assert len(reads) == 2, "must re-read /alphas/{id} after the check"
+    assert out.get("check_triggered") is True
+
+
 def test_refresh_confirmed_flips_end_gate_and_ppa_to_pass(tmp_path):
     """A refreshed CONFIRMED sidecar turns both dimensions PASS."""
     from wqb_harness.confirmation_desk import _end_gate_dimension, _ppa_dimension
