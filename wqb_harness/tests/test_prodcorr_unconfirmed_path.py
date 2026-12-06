@@ -121,6 +121,45 @@ def test_only_unconfirmed_unknown_passes_strictly(tmp_path, monkeypatch, capsys)
     assert rc2 == 1
 
 
+def test_skeptic_passes_before_prodcorr_but_submit_stays_dark(tmp_path):
+    """Pre-PC blind review may PASS with corr PENDING; pc_sc still blocks submit."""
+    from wqb_harness.skeptic_gate import (
+        pack_skeptic, validate_verdict, write_evidence_document,
+    )
+    from wqb_harness.confirmation_desk import build_health_card
+
+    camp = _camp(tmp_path, end_gate={"alpha_id": "P1", "verdict": "PASS"})
+    checks = [
+        {"name": "PROD_CORRELATION", "result": "PENDING"},
+        {"name": "POWER_POOL_CORRELATION", "result": "PENDING"},
+        {"name": "SELF_CORRELATION", "result": "PENDING"},
+        {"name": "LOW_SHARPE", "result": "PASS"},
+    ]
+    pack = pack_skeptic(
+        "P1", campaign_dir=camp, checks=checks,
+        pnl_verdict={"yearly_stats": [{"year": 2024, "pnl": 1.0, "sharpe": 1.5}]},
+        self_corr=None, prod_corr=None, margin_bps=15.0,
+    )
+    write_evidence_document(
+        "P1", campaigns_dir=camp, checks=checks,
+        yearly_stats=[{"year": 2024, "pnl": 1.0, "sharpe": 1.5}],
+        self_corr=None, prod_corr=None, power_pool_corr=None, margin_bps=15.0,
+        evidence={"complete": True, "missing": []},
+        pack_sha256=pack["pack_sha256"], expression="rank(close)",
+    )
+    raw = {"pack_sha256": pack["pack_sha256"], "verdict": "PROCEED",
+           "economic_direction": "test", "risks": [
+               "close 价格字段与 rank 算子的量纲需核对",
+               "rank 在 boundary 处理上可能引入偏差",
+           ]}
+    out = validate_verdict(raw, pack=pack, campaign_dir=camp)
+    assert out["verdict"] == "PASS", out["reasons"]
+
+    # No signed pc_sc / ppa evidence yet -> submit button stays dark.
+    card = build_health_card("P1", camp)
+    assert card["submit_enabled"] is False
+
+
 def test_refresh_triggers_check_when_ppa_correlation_pending(tmp_path, monkeypatch):
     """A PENDING PPC must hit /check once, then re-read /alphas/{id} before signing."""
     from wqb_harness import confirmation_desk as desk

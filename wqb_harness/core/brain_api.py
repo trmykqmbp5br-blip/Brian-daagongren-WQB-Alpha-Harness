@@ -130,6 +130,7 @@ def _poll_until_payload(
     *,
     max_wait_s: float,
     attempt_cap: int | None = None,
+    allow_empty_exit: bool = False,
 ) -> tuple[Any, dict[str, str]]:
     """Poll one correlation endpoint until it yields a payload or the time is up.
 
@@ -179,7 +180,11 @@ def _poll_until_payload(
             # as still-computing and burned the whole 300s budget on empty pools.
             and last_payload.get("max") is None
         )
-        if _is_stable_empty:
+        # Only PERSONAL pools (self / power-pool) may exit early on a settled
+        # empty answer. The global production pool is never legitimately empty,
+        # so an empty payload there is always "still computing" and must be
+        # polled until a numeric max arrives or the budget runs out.
+        if allow_empty_exit and _is_stable_empty:
             stable_empty_polls += 1
             if stable_empty_polls >= 2:
                 return last_payload, last_headers
@@ -216,6 +221,7 @@ def get_prod_corr_with_headers(
     """
     return _poll_until_payload(
         http, "/alphas/" + alpha_id + "/correlations/prod", max_wait_s=max_wait_s,
+        allow_empty_exit=False,
     )
 
 
@@ -238,6 +244,7 @@ def _abort_kwargs(http: BrainHttp, abort_event: Any | None) -> dict[str, Any]:
 
 def _poll_corr_endpoint(
     http: BrainHttp, path: str, *, max_wait_s: float = 300.0,
+    allow_empty_exit: bool = True,
 ) -> Any:
     """Poll a correlation endpoint until it settles or the TIME budget is spent.
 
@@ -248,7 +255,9 @@ def _poll_corr_endpoint(
     measurement that simply had not finished. Returning empty after the FULL
     budget is still correct: the caller reports UNKNOWN, never a faked 0.0.
     """
-    payload, _ = _poll_until_payload(http, path, max_wait_s=max_wait_s)
+    payload, _ = _poll_until_payload(
+        http, path, max_wait_s=max_wait_s, allow_empty_exit=allow_empty_exit,
+    )
     return payload
 
 
@@ -270,13 +279,17 @@ def get_alpha_check(http: BrainHttp, alpha_id: str, *, max_wait_s: float = 300.0
 
 def get_self_corr(http: BrainHttp, alpha_id: str, *, max_wait_s: float = 300.0) -> Any:
     """GET /alphas/{id}/correlations/self (platform SelfCorr)."""
-    return _poll_corr_endpoint(http, "/alphas/" + alpha_id + "/correlations/self", max_wait_s=max_wait_s)
+    return _poll_corr_endpoint(
+        http, "/alphas/" + alpha_id + "/correlations/self", max_wait_s=max_wait_s,
+        allow_empty_exit=True,
+    )
 
 
 def get_power_pool_corr(http: BrainHttp, alpha_id: str, *, max_wait_s: float = 300.0) -> Any:
     """GET /alphas/{id}/correlations/power-pool (platform PowerPool Corr)."""
     return _poll_corr_endpoint(
-        http, "/alphas/" + alpha_id + "/correlations/power-pool", max_wait_s=max_wait_s
+        http, "/alphas/" + alpha_id + "/correlations/power-pool", max_wait_s=max_wait_s,
+        allow_empty_exit=True,
     )
 
 

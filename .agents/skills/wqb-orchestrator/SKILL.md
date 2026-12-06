@@ -30,13 +30,13 @@ uv run wqb state verify-current --campaign campaigns/<id>    # 校验 SHA256 后
 
 ## 收尾（主控串行独占，矿工不做）
 1. 跨支线聚类 + 零额度预筛：先跑 `uv run wqb gate prune --campaigns <d1> <d2> ...`（`|corr| ≥ 0.90` 聚簇，每簇推最强冠军），再过 `pc-preflight` 并按 `rank_score` 从高到低排序。
-2. 串行 `gate prodcorr --live --lock-timeout 60`（三档处置 + 凑够即停）：
+2. 黑盒盲审前置：`uv run wqb skeptic --alpha-id <ID> --campaign <dir>`（exit 3 = 后端不可用，保持红灯）；盲审 PASS 后才花 ProdCorr 额度。
+3. 串行 `gate prodcorr --live --lock-timeout 60`（三档处置 + 凑够即停）：
    - 代表 `PC < 0.70`（PPA 通道同时 `PPAC < 0.50`）→ 锁定代表进后续流程，同簇其余成员直接弃用。
    - 代表 `PC ≥ 0.80` → 整簇判死，不补测。
    - 代表 `PC ∈ [0.70, 0.79]` 且当日未凑够目标（4 个）→ 从该簇挑 **1 个与代表相关性最低**（窗口或中性化差异最大）的成员补测 1 次 PC；仍不过则整簇放弃。
    - **凑够即停**：凑够当日提交目标立即收手；超时 exit `75` `PRODCORR_LOCK_BUSY` 记录 `retry_after_s` 延后重试，绝不判 `REJECT`。
    - **PPA 放行例外**：`end-gate` 为 `UNKNOWN` 且 `unknown_sources == ["ppa_unconfirmed"]` 时允许继续跑 `gate prodcorr --channel PPA --live`（自动触发 `power-pool` 并刷新 `/alphas/{id}`）。
-3. 黑盒盲审：`uv run wqb skeptic --alpha-id <ID> --campaign <dir>`（exit 3 = 后端不可用，保持红灯）。
 4. 串行回写知识库：`wqb state kb-append ...`（矿工只写本战役 `session_summary.md`）。
 
 ## 退出条件

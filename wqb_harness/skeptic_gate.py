@@ -793,8 +793,18 @@ def validate_verdict(
             or pack.get("evidence_completeness")
             or {}
         )
-        if not evidence.get("complete", False):
-            reasons.append(f"evidence incomplete: {evidence.get('missing', [])}")
+        # R3 reorder: the skeptic runs BEFORE prodcorr --live, so platform
+        # correlations (prod / power-pool) and self-corr are not yet measured.
+        # Those are deferrable to the confirmation desk's pc_sc / ppa dimensions,
+        # which fail CLOSED independently. Local prerequisites (yearly_stats,
+        # margin, non-correlation hard checks) still REJECT if missing.
+        _DEFERRED = {"prod_corr", "power_pool_corr"}
+        missing = [
+            str(m) for m in (evidence.get("missing") or [])
+            if str(m).strip().lower() not in _DEFERRED
+        ]
+        if missing:
+            reasons.append(f"evidence incomplete: {missing}")
         pending = list(evidence_doc.get("pending_checks") or [])
         if not pending:
             pending = [
@@ -803,6 +813,15 @@ def validate_verdict(
             ]
         if not pending:
             pending = list(pack.get("pending_checks") or [])
+        # Correlation PENDING rows are measured LATER by prodcorr --live / the
+        # confirmation desk; they do not veto a pre-PC blind review.
+        _DEFERRED_CHECKS = {
+            "PROD_CORRELATION", "POWER_POOL_CORRELATION", "SELF_CORRELATION",
+        }
+        pending = [
+            p for p in pending
+            if str(p).strip().upper() not in _DEFERRED_CHECKS
+        ]
         if pending:
             reasons.append(f"PENDING checks: {', '.join(str(p) for p in pending)}")
         # A reviewer pack that claims a pack hash the evidence document does not know

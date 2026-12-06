@@ -193,10 +193,15 @@ def test_next_cmd_commands_carry_alpha_id_and_channel(tmp_path):
     _signed(camp / "audits" / "end-gate_A1.json", {"verdict": "PASS", "alpha_id": "A1"})
     _signed(camp / "audits" / "selfcorr_A1.json", {"max_corr": 0.30})
     _signed(camp / "audits" / "prodcorr_A1.json", {"prod_corr": 0.42, "channel": "PPA"})
+    # New pre-PC order: robust + skeptic must be signed first, otherwise the
+    # next_cmd is those steps (not prodcorr). Sign them so this test still
+    # checks that the PPA prodcorr command carries the right channel.
+    _signed(camp / "audits" / "robust_A1.json", {"verdict": "PASS"})
+    _fake_signed_skeptic(camp)
     card = build_health_card("A1", camp)
     cmd = card["next_cmd"]
-    # Nothing was measured yet: the desk must name the measurement to run, and the
-    # PPA lane must be spelled out (it uses the 0.50 Power-Pool ceiling, not 0.70).
+    # The desk must name the measurement to run, and the PPA lane must be spelled
+    # out (it uses the 0.50 Power-Pool ceiling, not 0.70).
     assert card["submit_enabled"] is False
     assert cmd.startswith("uv run wqb gate ")
     assert "--alpha-id A1" in cmd
