@@ -16,13 +16,13 @@ description: Symptom-driven single-variable repair for WQB alphas. Activate when
 - 一次只改一个轴（结构/字段/中性化）；改完用 `precheck --mode repair` + `sim` + `gate` 复核，单轴改动人工核对 diff，多轴即撤销。
 - 禁盲调 decay / 窗口 ±10% 雕花（见 dead-paths）；`--mode repair` 近门打磨 ≤2 轮 / ≤16 腿、差距 ≤25%
   （settings.yaml `precheck_repair_max_rounds|precheck_repair_max_gap_pct`）。**轮数按"批"记，不按行记**：
-  一个 8 式修复批算 1 轮。差距在 25% 内但你想强行修更远的母本，用 `--force-repair --symptom <CHECK>`
+  一个 8 式修复批算 1 轮。差距超过 25% 但有明确症状想强行修更远的母本，用 `--force-repair --symptom <CHECK>`
   ——它落 `FORCED_REPAIR_GAP` 审计告警而非放行。同一 `parent_alpha_id` 打满 2 轮仍 0 个
   `NEXT_ROUND_REPAIR` 以上候选即 `REPAIR_EXHAUSTED`，后续 `--mode repair` 直接拒签，回探索或换骨架。
 - 症状弹药库（按症状选，不要自创）：`.agents/skills/wqb-repair/references/` 下
   `pc-reducer.md`（按 PC 区间分流动作）、`margin-booster.md`（换手甜点/衰减窗）、
   `fitness-booster.md`（换手治理优先于 Sharpe 冲刺）、`dead-paths.md`（机制死路）。
-- 降换手优先 `settings.decay`；降 PC 靠改持仓构成（`trade_when`/`ts_delta`/换中性化）。
+- 降换手优先源头平滑（`ts_mean`/`ts_decay_linear`）+ `hump` 限速器或拉长信号周期，严禁盲目拉高 `settings.decay`（单调打坏 2Y Sharpe / Fitness / IS-Ladder）；降 PC 按 `pc-reducer.md` 分区间改运算/换字段/稀疏门控/换数据集，不靠单换中性化或微调窗口。
 
 ## 核心命令（均为 cli.py 实存命令）
 ```bash
