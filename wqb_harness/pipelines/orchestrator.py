@@ -67,14 +67,14 @@ def compute_next_action(
     allow_quick_parents = bool(symptom_cfg.get("allow_quick_parents", True))
     quick_parent_min_sh = float(symptom_cfg.get("quick_parent_min_sharpe", 0.90))
     quick_parent_max_rounds = int(symptom_cfg.get("quick_parent_max_rounds", 1))
-    # QUICK_AMPLIFY windows are config-driven (no .py hardcodes).
+
     amp_neg_max_sh = float(qcfg.get("amplify_neg_max_sharpe", -0.90))
     amp_neg_max_fit = float(qcfg.get("amplify_neg_max_fitness", -0.40))
     amp_pos_min_sh = float(qcfg.get("amplify_pos_min_sharpe", 0.70))
     amp_pos_max_sh = float(qcfg.get("amplify_pos_max_sharpe", 1.25))
     allow_ppa = bool(qcfg.get("promote_allow_ppa_default", False))
 
-    # 1. Pending TaskEnvelopes take strict precedence (WAITING_FOR_AI)
+
     pending_tasks = exchange.list_pending_tasks()
     if pending_tasks:
         waiting = exchange.describe_waiting_state(pending_tasks)
@@ -88,9 +88,9 @@ def compute_next_action(
             ),
         }
 
-    # 2. Unaudited PROMISING -> Station 3 FinalAudit (submit-window priority).
-    # Ship-ready alphas must not be starved by a backlog of distillation work: the
-    # US-Eastern submission window is time-critical, knowledge capture is not.
+
+
+
     with storage._connect() as conn:
         early_prom = conn.execute(
             """
@@ -118,13 +118,13 @@ def compute_next_action(
             ),
         }
 
-    # 3. Undistilled Delta-Gate breakthroughs -> Station 4 (HARD BLOCKER)
-    #
-    # This used to be a soft suggestion further down the chain, so a mining loop that
-    # kept producing PREPARE_HYPOTHESIS simply starved it. The audit found 57
-    # delta_gate_passed runs with distilled=0 and one envelope sitting unprocessed for
-    # 24h: the whole learning loop was stalled while Station 2 kept doing surgery with
-    # no new knowledge. Knowledge capture now gates further exploration.
+
+
+
+
+
+
+
     breakthroughs = storage.fetch_undistilled_breakthroughs(region=reg_u)
     if breakthroughs:
         batch_size = int(distill_cfg.get("batch_size", 10))
@@ -147,14 +147,14 @@ def compute_next_action(
                 f"python -m wqb_harness.pipelines.harness_cli prepare-distill "
                 f"--region {reg_u} --max-items {batch_size}"
             ),
-            # base_extra is not built yet at this point (dataset resolution happens
-            # below), so the minimal identity is supplied explicitly.
+
+
             "region": reg_u,
             "delay": dly,
             "dataset_id": dataset_id,
         }
 
-    # 4. Resolve target (region, delay, universe, dataset)
+
     univ_u = universe.upper() if universe else ("TOP3000" if reg_u == "USA" else "TOP500")
     ds_sel = dataset_id
     if not ds_sel:
@@ -169,18 +169,18 @@ def compute_next_action(
     if not ds_sel:
         ds_sel = "fundamental6" if reg_u == "USA" else "model109"
 
-    # NOTE: this used to skip datasets flagged "exhausted" by a statistical test and by
-    # the Station-1 AI verdict. That auto-skip was removed: the corpus only spans 4 days
-    # and each dataset was explored for 1-2 of them, so "0 hits" was mostly "not shipped
-    # yet" rather than "dead". Automatic selection is owned by Allocator (Beta-Bernoulli
-    # over portfolio_score); see pipelines/dataset_triage.py for the yield REPORT only.
-    #
-    # The AI can still abandon a dataset, but that is a considered judgement recorded on
-    # the spec (dataset_verdict) and surfaced in handoff - it does not silently rewrite
-    # the target behind the operator's back. However, an unattended loop would otherwise
-    # re-send the same abandoned dataset forever (each abandon returns an empty wave and
-    # closes its envelope). Emit a NON-BLOCKING warning for the caller/daemon to notice;
-    # rerouting stays an explicit operator decision (pass --dataset).
+
+
+
+
+
+
+
+
+
+
+
+
     dataset_warning: str | None = None
     reroute_info: dict[str, Any] | None = None
     if dataset_id is None:
@@ -204,18 +204,18 @@ def compute_next_action(
                 else:
                     _br = breaker_status(storage, region=reg_u, delay=dly, cfg=full_cfg)
                     if _br["tripped"]:
-                        # CIRCUIT BREAKER: the AI has abandoned too many datasets in a row.
-                        # Stop automating and demand an explicit operator choice, otherwise a
-                        # single bad judgement could drain the whole candidate pool.
+
+
+
                         dataset_warning = (
                             f"dataset {ds_sel!r} is abandoned and the auto-reroute breaker "
                             f"is TRIPPED ({_br['reason']}); pass --dataset explicitly"
                         )
                         logger.warning("[orchestrator] %s", dataset_warning)
                     else:
-                        # Exclude EVERY abandoned dataset, not just the current one,
-                        # otherwise a reroute can bounce straight back to another
-                        # dataset the AI already rejected.
+
+
+
                         _alt = reroute_target(
                             storage, region=reg_u, delay=dly,
                             abandonded=_abandoned | {str(ds_sel)}, cfg=full_cfg,
@@ -234,7 +234,7 @@ def compute_next_action(
                                     storage, region=reg_u, delay=dly, cfg=full_cfg,
                                 ),
                             }
-                            # keep the universe that belongs to the new dataset
+
                             _u_row = None
                             with storage._connect() as _conn:
                                 _u_row = _conn.execute(
@@ -251,11 +251,11 @@ def compute_next_action(
                                 f"dataset {ds_sel!r} is abandoned and no alternative "
                                 "candidate remains; pass --dataset explicitly"
                             )
-        except Exception as exc:  # pragma: no cover - never block the conductor
+        except Exception as exc:
             logger.debug("[orchestrator] dataset reroute skipped: %s", exc)
 
-    # P1-3: "ready for ranking" means PC below the configured ceiling AND still fresh,
-    # matching what rank_payout/submit-alpha will actually accept.
+
+
     pc_ceiling = pc_hard_max(full_cfg)
     pc_cutoff = (
         datetime.now(timezone.utc) - timedelta(hours=pc_ttl_hours(full_cfg))
@@ -290,10 +290,10 @@ def compute_next_action(
     if reroute_info:
         base_extra["dataset_reroute"] = reroute_info
     elif dataset_warning is None:
-        # A normal resolution (no abandon involved) means the streak is over, so the
-        # consecutive counter can go back to zero. Resetting also when the breaker is
-        # TRIPPED would erase the very counter that tripped it and re-arm the loop -
-        # the bug this guard exists to prevent.
+
+
+
+
         try:
             from wqb_harness.pipelines.dataset_reroute import reset_consecutive
 
@@ -301,7 +301,7 @@ def compute_next_action(
         except Exception:
             pass
 
-    # 4. Complete field snapshot check
+
     cached_fields = storage.get_cached_datafields(
         region=reg_u, delay=dly, universe=univ_u, dataset_id=ds_sel, require_complete=True,
     )
@@ -316,7 +316,7 @@ def compute_next_action(
             **base_extra,
         }
 
-    # 5. Gather candidate counts for QUICK promote / evolve / seed compile
+
     with storage._connect() as conn:
         quick_by_delay = conn.execute(
             """
@@ -342,10 +342,10 @@ def compute_next_action(
         )
         quick_stuck_cnt = 0
         if allow_quick_parents:
-            # Filter with the SAME criteria as prepare_evolve_task's QUICK-mother
-            # selection (hard faults / low coverage excluded, rounds counted by
-            # DISTINCT task_id) so the conductor can never dispatch SYMPTOM_EVOLVE
-            # for a seed that prepare-evolve will silently drop -> empty-loop spin.
+
+
+
+
             _hard_quick_faults = {"CONCENTRATED_WEIGHT", "UNITS", "LOW_TURNOVER"}
             quick_rows = conn.execute(
                 """
@@ -420,7 +420,7 @@ def compute_next_action(
             or 0
         )
 
-    # 6. QUICK_CANDIDATE >= min_batch -> promote-quick (only emit when promotable batches > 0)
+
     if quick_by_delay:
         from wqb_harness.pipelines.quick_promoter import promote_quick_candidates
 
@@ -449,8 +449,8 @@ def compute_next_action(
                 }
             base_extra["unpromotable_quick_summary"] = promote_preview.get("summary")
 
-    # 6.5 QUICK_AMPLIFY: zero-LLM Rule A/B amplification for live seeds not yet
-    #     promoted to FULL (windows from quick_mode.amplify_*), QUICK still spends sim quota
+
+
     if quick_neg_cnt >= 1 or quick_pos_cnt >= 2:
         from wqb_harness.pipelines.auto_evolve_payout import evolve
 
@@ -482,7 +482,7 @@ def compute_next_action(
                 **base_extra,
             }
 
-    # 7. Stuck high-potential parents (FULL or QUICK) -> Station 2 prepare-evolve
+
     if stuck_cnt > 0 or quick_stuck_cnt > 0:
         return {
             "stage": "SYMPTOM_EVOLVE",
@@ -496,7 +496,7 @@ def compute_next_action(
             **base_extra,
         }
 
-    # 8. PENDING seed_signals >= min_batch -> compile-seeds
+
     if pending_seeds >= min_batch:
         return {
             "stage": "COMPILE_SEEDS",
@@ -510,8 +510,8 @@ def compute_next_action(
             **base_extra,
         }
 
-    # 9. Default discovery entry: GM/AEGIS bare-signal cold start (PREPARE_SEEDS)
-    # or legacy thematic template expansion (PREPARE_HYPOTHESIS) by config.
+
+
     discovery_mode = str(
         (full_cfg.get("harness") or {}).get("default_discovery_mode", "seeds")
     ).strip().lower()

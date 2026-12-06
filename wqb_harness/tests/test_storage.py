@@ -44,13 +44,13 @@ def test_filter_batch_duplicates_allows_up_to_2_and_raises_over_2(tmp_path: Path
     storage = StorageManager(db_path=tmp_path / "test_state.db")
     s = _settings()
 
-    # Seed 3 historical records
+
     for idx, expr in enumerate(["rank(a)", "rank(b)", "rank(c)"], start=1):
         storage.record_sim_result(
             SimResult(alpha_id=f"H000{idx}", expression=expr, settings=s, sharpe=1.1 + idx * 0.1)
         )
 
-    # Batch with exactly 2 duplicates -> allowed (returns 2 fresh, 2 duplicates)
+
     batch_ok = [
         AlphaCandidate(expression="rank( a )", settings=s),
         AlphaCandidate(expression="rank(b)", settings=s),
@@ -62,7 +62,7 @@ def test_filter_batch_duplicates_allows_up_to_2_and_raises_over_2(tmp_path: Path
     assert len(dups) == 2
     assert [c.expression for c in fresh] == ["rank(d)", "rank(e)"]
 
-    # Batch with 3 duplicates -> raises DuplicateBatchError with Sharpe info
+
     batch_bad = [
         AlphaCandidate(expression="rank(a)", settings=s),
         AlphaCandidate(expression="rank(b)", settings=s),
@@ -86,15 +86,15 @@ def test_90_day_submitted_field_tiers_and_check_allowed(tmp_path: Path) -> None:
     day_120 = (now - timedelta(days=120)).isoformat()
     day_150 = (now - timedelta(days=150)).isoformat()
 
-    # Submitted 89 days ago -> banned_90d
+
     storage.record_submitted_field_usage(
         region="USA", field_ids=["f_recent"], alpha_id="A1", submitted_at=day_89
     )
-    # Submitted 91 days ago -> downgraded to seen_fields (count=1)
+
     storage.record_submitted_field_usage(
         region="USA", field_ids=["f_old_once"], alpha_id="A2", submitted_at=day_91
     )
-    # Submitted 3 times (> 90 days ago) -> heavy_fields (count=3)
+
     storage.record_submitted_field_usage(
         region="USA", field_ids=["f_heavy"], alpha_id="A3", submitted_at=day_91
     )
@@ -114,7 +114,7 @@ def test_90_day_submitted_field_tiers_and_check_allowed(tmp_path: Path) -> None:
 
     assert tiers["heavy_fields"]["f_heavy"] == 3
 
-    # check_fields_allowed blocks f_recent, allows f_old_once with uses_seen_field=True
+
     res_blocked = storage.check_fields_allowed(["f_recent", "f_brand_new"], "USA", now=now)
     assert res_blocked["allowed"] is False
     assert res_blocked["banned_fields"] == ["f_recent"]
@@ -165,7 +165,7 @@ def test_idempotent_phase2_migration_preserves_os_pnl_and_supports_helpers(tmp_p
     import sqlite3
 
     db_path = tmp_path / "legacy_phase1.db"
-    # Simulate a Phase 1 database without tier / review_json / rank_sign_ratio columns
+
     with sqlite3.connect(str(db_path)) as conn:
         conn.executescript(
             """
@@ -215,7 +215,7 @@ def test_idempotent_phase2_migration_preserves_os_pnl_and_supports_helpers(tmp_p
             """
         )
 
-    # Opening StorageManager twice must migrate idempotently without losing OS PnL rows
+
     storage = StorageManager(db_path=db_path)
     storage2 = StorageManager(db_path=db_path)
 
@@ -224,7 +224,7 @@ def test_idempotent_phase2_migration_preserves_os_pnl_and_supports_helpers(tmp_p
     assert {"tier", "review_json", "rank_sign_ratio"}.issubset(cols)
     assert storage2.get_os_pnls("USA") == {"OS_KEEP": {"2025-01-02": 10.0}}
 
-    # Verify new Phase 2 helpers
+
     sid = storage.insert_seed_signal(
         region="USA", delay=1, universe="TOP3000", category="fnd",
         dataset_id="fundamental6", expression="rank(assets)", hypothesis="h", fields=["assets"],

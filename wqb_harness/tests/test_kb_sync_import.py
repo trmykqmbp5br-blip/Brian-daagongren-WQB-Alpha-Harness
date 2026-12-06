@@ -10,7 +10,7 @@ from wqb_harness.core.kb_sync import KBSyncManager
 
 
 def test_import_community_db_maps_post_content_and_votes(tmp_path: Path) -> None:
-    # Build a minimal wqb-cli style community DB
+
     db = tmp_path / "community.db"
     c = sqlite3.connect(str(db))
     c.execute("CREATE TABLE forum_topics (topic_id TEXT, title TEXT, post_content TEXT, url TEXT, comment_num INTEGER)")

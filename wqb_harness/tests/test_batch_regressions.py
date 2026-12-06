@@ -17,15 +17,15 @@ from wqb_harness.core.storage import StorageManager
 CFG = load_settings()
 
 
-# ---------------------------------------------------------------------------
-# Bug 1: a slot timeout must return the quota it already reserved
-# ---------------------------------------------------------------------------
+
+
+
 def test_slot_timeout_releases_reserved_quota(tmp_path: Path, monkeypatch: Any) -> None:
     from wqb_harness.pipelines import wave_executor as we
 
     st = StorageManager(db_path=tmp_path / "q.db", config=CFG)
-    # The FULL gate validates fields against datafields_cache, so the fixtures must exist
-    # or the batch is rejected long before it reaches the semaphore.
+
+
     with st._connect() as conn:
         for i in range(1, 9):
             conn.execute(
@@ -55,7 +55,7 @@ def test_slot_timeout_releases_reserved_quota(tmp_path: Path, monkeypatch: Any) 
         max_slots = 2
 
         def acquire(self, **kw: Any):
-            return None          # force the timeout path
+            return None
 
         def release(self, token: Any) -> None:
             pass
@@ -72,8 +72,8 @@ def test_slot_timeout_releases_reserved_quota(tmp_path: Path, monkeypatch: Any) 
         "settings": {"region": "DEU", "universe": "TOP500", "delay": 1,
                      "neutralization": "INDUSTRY", "decay": 6, "truncation": 0.03,
                      "simulation_mode": "FULL"},
-        # Must survive the FULL gate (Lesson 61 is hard there), otherwise the batch is
-        # rejected before it ever reaches the semaphore and this test proves nothing.
+
+
         "expressions": [
             "add(rank(divide(ts_backfill(f1,63), ts_backfill(f2,63))), "
             "rank(divide(ts_backfill(f3,63), ts_backfill(f4,63))))",
@@ -90,9 +90,9 @@ def test_slot_timeout_releases_reserved_quota(tmp_path: Path, monkeypatch: Any) 
     assert res["sims"] == 0
 
 
-# ---------------------------------------------------------------------------
-# Bug 2: promoters must never mix PPA and non-PPA routes in one batch
-# ---------------------------------------------------------------------------
+
+
+
 def test_promoter_buckets_by_slot_type(tmp_path: Path) -> None:
     from wqb_harness.pipelines.quick_promoter import promote_quick_candidates
 
@@ -111,7 +111,7 @@ def test_promoter_buckets_by_slot_type(tmp_path: Path) -> None:
         "fitness, margin, status, created_at, fail_ra_count, portfolio_score, prod_corr, prod_corr_at) "
         "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
     )
-    # PPA-route: few fields, few ops. Non-PPA: 4 fields so it clears Lesson 61.
+
     rows = []
     for i in range(3):
         rows.append((f"ppa{i}", f"P{i}", "rank(ts_backfill(f1, 63))", "rank(ts_backfill(f1, 63))"))
@@ -134,8 +134,8 @@ def test_promoter_buckets_by_slot_type(tmp_path: Path) -> None:
     )
     assert res["batches"], "expected promoted batches"
     for batch in res["batches"]:
-        # every expression in a batch must share the batch route, otherwise the FULL
-        # gate rejects one of them and drops the whole batch
+
+
         from wqb_harness.core.op_compressor import measure_expression_complexity
 
         delayed = int(batch["settings"]["delay"])
@@ -147,13 +147,13 @@ def test_promoter_buckets_by_slot_type(tmp_path: Path) -> None:
         assert (str(batch["slot_type"]) == "PPA") == forced[0]
 
 
-# ---------------------------------------------------------------------------
-# Bug 3: abandon must complete the envelope instead of deadlocking it
-# ---------------------------------------------------------------------------
+
+
+
 def test_abandon_returns_empty_result_and_archives(tmp_path: Path) -> None:
     src = Path("wqb_harness/pipelines/hypothesis_compiler.py").read_text(encoding="utf-8")
-    # The abandon branch must return, not raise: raising leaves the pending envelope
-    # un-ingested and next-action wedges on WAITING_FOR_AI forever.
+
+
     start = src.index('if parsed.dataset_verdict == "abandon":')
     block = src[start:start + 2200]
     assert "return {" in block
@@ -167,9 +167,9 @@ def test_effective_ds_is_not_a_phantom() -> None:
     assert "effective_ds" not in src
 
 
-# ---------------------------------------------------------------------------
-# Bug 4: the heartbeat must never recreate a released token
-# ---------------------------------------------------------------------------
+
+
+
 def test_heartbeat_does_not_recreate_released_token(tmp_path: Path) -> None:
     sem = SimSlotSemaphore(
         max_slots=1, token_dir=tmp_path / "s", heartbeat_s=0.02, stale_after_s=1.0,
@@ -177,9 +177,9 @@ def test_heartbeat_does_not_recreate_released_token(tmp_path: Path) -> None:
     for _ in range(20):
         token = sem.acquire(timeout_s=2)
         assert token is not None
-        time.sleep(0.03)          # let at least one beat fire
+        time.sleep(0.03)
         sem.release(token)
-        time.sleep(0.05)          # a racing beat would recreate the file here
+        time.sleep(0.05)
         assert not Path(token).exists(), "released token was resurrected by the heartbeat"
         assert sem._live_tokens() == []
 
@@ -191,16 +191,16 @@ def test_heartbeat_keeps_slot_fresh_via_mtime(tmp_path: Path) -> None:
     )
     token = sem.acquire(timeout_s=2)
     assert token is not None
-    time.sleep(0.4)               # far beyond stale_after_s
+    time.sleep(0.4)
     pid, ts = sem._read_owner(Path(token))
     assert time.time() - ts < 0.1, "heartbeat did not refresh freshness"
     assert sem.reap_stale() == 0, "a live heartbeat was reaped as stale"
     sem.release(token)
 
 
-# ---------------------------------------------------------------------------
-# Minor: prompts must not contradict each other
-# ---------------------------------------------------------------------------
+
+
+
 def test_station1_system_prompt_drops_lesson61() -> None:
     src = Path("wqb_harness/pipelines/auto_task_runner.py").read_text(encoding="utf-8")
     start = src.index('if task_type == "hypothesis_spec":')

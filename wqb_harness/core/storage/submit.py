@@ -13,8 +13,8 @@ from typing import Any
 
 _SLOT_KINDS = {"REGULAR", "SUPER"}
 _SLOT_OUTCOMES = {"SUBMITTED", "AMBIGUOUS", "FAILED"}
-# Only these outcomes consume the platform allowance. FAILED means the POST came
-# back with a definitive rejection, so nothing was spent.
+
+
 _CONSUMING_OUTCOMES = ("SUBMITTED", "AMBIGUOUS")
 
 
@@ -39,13 +39,13 @@ def _quota_day(cfg: dict[str, Any] | None = None) -> str:
             from zoneinfo import ZoneInfo
 
             tz = ZoneInfo(tz_name)
-        except Exception:  # noqa: BLE001 - bad tz name must not drop the write
+        except Exception:
             return datetime.now(timezone.utc).strftime("%Y-%m-%d")
         shifted = datetime.now(timezone.utc).astimezone(tz)
         if offset:
             shifted = shifted + timedelta(hours=offset)
         return shifted.strftime("%Y-%m-%d")
-    except Exception:  # noqa: BLE001
+    except Exception:
         return datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
 
@@ -154,7 +154,7 @@ class SubmitLedgerMixin:
             params.append(str(region).upper())
         if quota_date:
             qd = str(quota_date)
-            if len(qd) == 7:  # YYYY-MM -> month prefix (ledger stores YYYY-MM-DD)
+            if len(qd) == 7:
                 clauses.append("quota_date LIKE ?")
                 params.append(qd + "%")
             else:

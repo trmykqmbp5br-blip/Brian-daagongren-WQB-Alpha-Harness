@@ -91,7 +91,7 @@ def field_crowding(field: dict[str, Any]) -> float:
 
     users = _num("userCount")
     alphas = _num("alphaCount")
-    # 500 users / 5000 alphas saturates the term; both must be high to score 1.0.
+
     user_term = min(users / 500.0, 1.0)
     alpha_term = min(alphas / 5000.0, 1.0)
     return round(0.5 * user_term + 0.5 * alpha_term, 6)
@@ -148,7 +148,7 @@ def _bucket_fields(
         nh_idx += len(chunk)
 
         if h_idx < len(heavy) and max_heavy_per_batch > 0:
-            # Ensure heavy ratio <= max_heavy_ratio even for a short final batch
+
             allowed_heavy = min(
                 max_heavy_per_batch,
                 int(math.floor((len(chunk) * max_heavy_ratio) / max(1e-9, 1.0 - max_heavy_ratio))),
@@ -193,7 +193,7 @@ class SeedGeneratorPipeline:
         registry_ops = load_operator_whitelist(self.operators_registry_path)
         if registry_ops:
             return registry_ops | vec_ops
-        # Fallback if registry file hasn't been synced in an isolated test environment
+
         return basic_ops | vec_ops
 
     def run(
@@ -233,7 +233,7 @@ class SeedGeneratorPipeline:
         def _bump_drop(reason: str) -> None:
             summary.drop_reasons[reason] = summary.drop_reasons.get(reason, 0) + 1
 
-        # 1. Fetch & filter dataset fields on the Python side (never leak metadata to LLM)
+
         all_fields = self.adapter.get_datafields(region_upper, int(delay), universe_upper, dataset_id)
         summary.total_fields_fetched = len(all_fields)
 
@@ -268,7 +268,7 @@ class SeedGeneratorPipeline:
             eligible_fields.append(f)
 
         summary.fields_after_filter = len(eligible_fields)
-        # A7: spend the limited batches on the least-crowded fields first.
+
         summary.blue_ocean_fields = sum(1 for f in eligible_fields if is_blue_ocean_field(f))
         batches = _bucket_fields(
             eligible_fields,
@@ -294,7 +294,7 @@ class SeedGeneratorPipeline:
             if p.get("field_id") and p.get("update_frequency")
         }
 
-        # 2. Generate bare signals batch-by-batch using Instant LLM profile
+
         for batch_idx, raw_batch in enumerate(batches, start=1):
             clean_payload = sanitize_fields_for_prompt(raw_batch)
             if not clean_payload:
@@ -320,7 +320,7 @@ class SeedGeneratorPipeline:
             )
             summary.raw_signals_generated += len(response.signals)
 
-            # 3. Deterministic local cleaning pipeline
+
             for item in response.signals:
                 check = repair_and_validate(
                     item.expression,

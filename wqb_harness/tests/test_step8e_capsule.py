@@ -1,4 +1,4 @@
-# Step 8E acceptance: freeze-handoff + context capsule + fail-closed verify.
+
 from __future__ import annotations
 
 import json
@@ -18,7 +18,7 @@ def _green_current(camp):
 
 def test_freeze_handoff_requires_valid_current(tmp_path):
     camp = tmp_path / "camp"
-    # no CURRENT -> fail
+
     try:
         state_gov.freeze_handoff(camp)
         assert False, "should fail without CURRENT.json"
@@ -37,7 +37,7 @@ def test_capsule_save_verify_and_tamper(tmp_path):
     cap = state_gov.save_capsule(camp, "line1\nline2\nline3")
     assert len(cap["note"]) == 3
     assert state_gov.verify_capsule(camp)["ok"] is True
-    # tamper -> fail-closed
+
     path = camp / "context_capsule.json"
     doc = json.loads(path.read_text(encoding="utf-8"))
     doc["note"] = ["tampered"]

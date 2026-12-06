@@ -103,10 +103,10 @@ def handle_prepare_seeds(
     from wqb_harness.pipelines.handoff import build_handoff_summary
     handoff_summary = build_handoff_summary(storage, region=region_upper, delay=int(args.delay), cfg=cfg)
     active_slot = "PURE_ATOM" if handoff_summary.get("atom_recovery_priority") else "RA"
-    # GM/AEGIS cold start deliberately keeps the envelope minimal: field names +
-    # descriptions only (the established sanitize_fields_for_prompt contract).
-    # NO kb/rules full text, NO dataset_landscape - forum experience shows extra
-    # input degrades signal purity.
+
+
+
+
 
     for idx, raw_batch in enumerate(batches, start=1):
         clean_fields = sanitize_fields_for_prompt(raw_batch)

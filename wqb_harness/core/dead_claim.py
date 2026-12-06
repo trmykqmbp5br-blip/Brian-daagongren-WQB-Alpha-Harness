@@ -24,8 +24,8 @@ from typing import Any
 from wqb_harness.core.axis import expression_themes
 from wqb_harness.ledger_digest import PRODUCTIVE_ACTIONS, read_index_rows
 
-# Rows whose failure is about the RUN, not the direction. Counting them as
-# evidence of "this library has nothing" is how a timeout becomes a verdict.
+
+
 NON_EVIDENTIAL_ACTIONS = frozenset({"DROP_HARD"})
 NON_EVIDENTIAL_LABELS = frozenset({"TECH_FAIL", "TIMEOUT", "ERROR", "NETWORK"})
 
@@ -76,8 +76,8 @@ def coverage(campaign_dir: str | Path) -> dict[str, Any]:
         themes |= expression_themes(expr)
         neut = str(row.get("neutralization") or "").strip().upper()
         if not neut:
-            # The ledger does not always carry it; the batch settings do. Fall back
-            # to the documented default rather than dropping the row coverage.
+
+
             try:
                 settings = json.loads(str(row.get("settings") or "{}"))
                 neut = str(settings.get("neutralization") or "").strip().upper()

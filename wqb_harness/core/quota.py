@@ -10,10 +10,10 @@ from zoneinfo import ZoneInfo
 
 logger = logging.getLogger(__name__)
 
-# P0-3: on Windows the IANA database is NOT shipped with CPython - ``ZoneInfo("America/
-# New_York")`` raises ZoneInfoNotFoundError unless the ``tzdata`` wheel is installed.
-# The old ``except Exception: tz = timezone.utc`` swallowed that and silently computed
-# the platform day in UTC, i.e. rolled the ledger over 5 hours early every day.
+
+
+
+
 TZ_FALLBACK_WARNING = (
     "quota reset timezone %r is unavailable (install the 'tzdata' package!) - "
     "falling back to UTC. The daily quota/submission day WILL roll over at the wrong "
@@ -28,7 +28,7 @@ def _resolve_zone(name: str, *, context: str = "quota") -> Any:
     except Exception:
         if not getattr(_resolve_zone, "_warned", False):
             logger.error("[%s] %s", context, TZ_FALLBACK_WARNING % (name,))
-            _resolve_zone._warned = True  # type: ignore[attr-defined]
+            _resolve_zone._warned = True
         return timezone.utc
 
 
@@ -102,9 +102,9 @@ def _server_reset_seconds_from_headers(headers: Any) -> float | None:
     except (TypeError, ValueError):
         return None
     if value > 1e9:
-        # Some deployments return an absolute Unix-epoch reset instant instead of a
-        # relative delta. Treating 1.7e9 as "seconds from now" would push the snapshot
-        # decades into the future and make a stale count look authoritative forever.
+
+
+
         return max(0.0, value - time.time())
     return max(0.0, value)
 
@@ -118,21 +118,21 @@ class QuotaGuard:
         quota_cfg = cfg.get("quota", {})
         self.limit = int(quota_cfg.get("daily_sim_limit", 0))
         self.reserve_ratio = float(quota_cfg.get("reserve_ratio_for_audit", 0.15))
-        # BUG-06: the platform day boundary is US-Eastern midnight, i.e. 13:00 Beijing
-        # in winter (EST/UTC-5) but 12:00 Beijing in summer (EDT/UTC-4). The old
-        # "Asia/Shanghai + (-12h)" shortcut hard-coded the ED T offset, so every
-        # winter day between 12:00 and 13:00 Beijing rolled over an hour too early.
-        # Anchoring on the real IANA zone follows the DST switch automatically.
+
+
+
+
+
         self._tz_name = str(quota_cfg.get("reset_timezone", "America/New_York"))
         self._reset_offset_hours = float(quota_cfg.get("reset_offset_hours", 0.0))
         self._now = now_fn or (lambda: datetime.now(timezone.utc))
-        # Fail LOUD at construction: a UTC fallback here is invisible until the ledger
-        # is five hours out of phase, which is far too late to notice.
+
+
         self._tz = _resolve_zone(self._tz_name, context="QuotaGuard")
 
-    # ------------------------------------------------------------------
-    # Platform-reported usage day (KB 43058251853847 / MY27687)
-    # ------------------------------------------------------------------
+
+
+
     def resolve_quota_date(self, official_counts: dict[str, int] | None) -> str:
         """Return the usage day the PLATFORM itself reports, else the tz-clock estimate.
 
@@ -162,7 +162,7 @@ class QuotaGuard:
         platform_date = max(candidates)
         try:
             drift_days = abs((date.fromisoformat(platform_date) - date.fromisoformat(tz_date)).days)
-        except ValueError:  # pragma: no cover - defensive
+        except ValueError:
             return tz_date
         if drift_days > 1:
             logger.warning(
@@ -180,9 +180,9 @@ class QuotaGuard:
             )
         return platform_date
 
-    # ------------------------------------------------------------------
-    # Server-side remaining quota (KB 44644492783255)
-    # ------------------------------------------------------------------
+
+
+
     def record_server_quota(
         self,
         headers: dict[str, Any] | None,
@@ -207,8 +207,8 @@ class QuotaGuard:
         if reset_s is not None:
             reset_at = moment + timedelta(seconds=reset_s)
         else:
-            # No reset header: fall back to the next quota-window boundary so the
-            # snapshot can never leak into the following day.
+
+
             reset_at = self._next_window_boundary(moment)
         snapshot = {
             "quota_date": self.today(),
@@ -245,7 +245,7 @@ class QuotaGuard:
                 if reset_at.tzinfo is None:
                     reset_at = reset_at.replace(tzinfo=timezone.utc)
                 if moment >= reset_at:
-                    # The window this snapshot described has already rolled over.
+
                     return None
         try:
             return max(0, int(snapshot.get("remaining")))
@@ -264,7 +264,7 @@ class QuotaGuard:
         try:
             with self.storage._connect() as conn:
                 row = conn.execute("SELECT value FROM daemon_state WHERE key = ?", (key,)).fetchone()
-        except Exception:  # pragma: no cover - storage without daemon_state
+        except Exception:
             return None
         return str(row["value"]) if row and row["value"] is not None else None
 
@@ -276,7 +276,7 @@ class QuotaGuard:
                     "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP",
                     (key, value),
                 )
-        except Exception as exc:  # pragma: no cover - storage without daemon_state
+        except Exception as exc:
             logger.warning("Could not persist %s: %s", key, exc)
 
     def today(self) -> str:
@@ -354,9 +354,9 @@ class QuotaGuard:
                 (amount, date),
             )
 
-    # ------------------------------------------------------------------
-    # Account-wide 429 cooldown (KB 45148494497175)
-    # ------------------------------------------------------------------
+
+
+
     _COOLDOWN_KEY = "account_429_cooldown"
 
     def account_cooldown_remaining(self, *, profile: str = "default") -> float:

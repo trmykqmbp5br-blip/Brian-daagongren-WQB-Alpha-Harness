@@ -44,8 +44,8 @@ def test_field_prober_exact_4_batches_and_frequency_classification(tmp_path: Pat
         universe_size=3000,
         base_ls_count=2700,
         nonzero_long_count=2650,
-        std5_ls_count=250,    # < 65% weekly change
-        std66_ls_count=2500,  # >= 50% quarterly change -> MONTHLY_OR_QUARTERLY
+        std5_ls_count=250,
+        std66_ls_count=2500,
     )
     assert q_prof.update_frequency == "MONTHLY_OR_QUARTERLY"
     assert "ts_backfill" in q_prof.recommended_ops
@@ -79,7 +79,7 @@ def test_semantic_field_clustering_and_cli_radar_and_probe(tmp_path: Path) -> No
     assert classify_field_semantic_domain(fields[2])[0] == "01_income_profitability"
 
     batches = _bucket_fields(fields, set(), batch_size=2, max_heavy_ratio=0.2)
-    # Revenue and COGS must cluster together in Batch 1 despite z_ vs b_ alphabetical distance!
+
     batch1_ids = {f["id"] for f in batches[0]}
     assert batch1_ids == {"b_cogs", "z_revenue"}
 

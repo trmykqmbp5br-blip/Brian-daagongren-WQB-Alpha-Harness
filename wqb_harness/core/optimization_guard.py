@@ -102,20 +102,20 @@ FREQUENT_OPERATORS: set[str] = {
     "scale",
     "round",
     "trade_when",
-    # P1-5: the glued-together workhorses were missing, so a batch made entirely of
-    # backfilled arithmetic counted as "novel" and the >=30% non-frequent rule
-    # could never bite.
+
+
+
     "ts_backfill",
     "add",
     "subtract",
     "multiply",
     "divide",
-    # P1-5: comparison / boolean operators are trivial syntax, now that
-    # extract_identifiers counts infix forms. Without them any trade_when(...) with
-    # a condition scored as "novel" purely for using ">".
-    # BUG: this listed the synthetic token "compare", which extract_identifiers no
-    # longer emits (and which is not a registry operator). The real comparison
-    # names are what a trade_when gate actually uses.
+
+
+
+
+
+
     "less",
     "less_equal",
     "greater",
@@ -168,10 +168,10 @@ def evaluate_explore_batch_diversity(
 
     for expr in expressions:
         text = str(expr or "")
-        # L3: template share and hot-skeleton reuse are judged on the OPERATOR
-        # TOPOLOGY skeleton (fields normalised away). Using the field-preserving
-        # skeleton let a single template masquerade as dozens of novel ones just by
-        # swapping field names.
+
+
+
+
         try:
             sk = expression_topology_skeleton(text)
         except Exception:
@@ -218,14 +218,14 @@ def evaluate_explore_batch_diversity(
             else:
                 errors.append(nf_msg)
         _want_themes = int(min_distinct_themes)
-        # Caller opting into <=1 theme (small focused batches) means no hard
-        # theme floor: bucket-share / non-freq guards still apply.
+
+
         needed = 0 if _want_themes <= 1 else (1 if n < 4 else _want_themes)
         if len(themes) < needed:
-            # A bare "covers 1 themes < 2" is unactionable: the theme table lives in
-            # this module, which the constitution forbids a mining agent from reading.
-            # Name what was found, what each expression contributed, and the cheapest
-            # fix - otherwise the only way forward is to bypass the gate entirely.
+
+
+
+
             per_expr = []
             for expr in expressions:
                 try:
@@ -234,14 +234,14 @@ def evaluate_explore_batch_diversity(
                         name for name, ops in THEME_OPERATORS.items()
                         if {str(o).lower() for o in _ops} & {o.lower() for o in ops}
                     )
-                except Exception:  # noqa: BLE001
+                except Exception:
                     _hit = []
                 per_expr.append(str(expr or "")[:40] + "=>" + (",".join(_hit) or "none"))
-            # §6.2: the error must be self-explanatory. The theme table lives in
-            # THIS module, which the constitution forbids a mining agent from
-            # reading, so a bare "covers 0 themes" is a deadlock: the only way
-            # forward was to bypass the gate. Name the available families WITH
-            # their representative operators.
+
+
+
+
+
             def _family_hint(name: str) -> str:
                 ops = sorted(THEME_OPERATORS.get(name) or ())
                 return name + "(" + "/".join(ops[:4]) + ")"
@@ -339,7 +339,7 @@ def expression_topology_skeleton(expr: str) -> str:
     field_slots: dict[str, str] = {}
 
     class _FieldNormalizer(ast.NodeTransformer):
-        def visit_Name(self, node: ast.Name):  # noqa: N802 - ast protocol
+        def visit_Name(self, node: ast.Name):
             name = node.id
             if name == "__NUM__" or name in op_names or name in assigned or name in kw_names:
                 return node
@@ -477,7 +477,7 @@ def analyze_batch_theme_diversity(expressions: list[str]) -> dict[str, Any]:
         for op in (ops & FREQUENT_OPERATORS):
             freq_counts[op] = freq_counts.get(op, 0) + 1
 
-    # Scale original 8-slot rule (max 2 repeats, >=4 themes) proportionally for 4-slot batches
+
     batch_n = max(1, len(expressions))
     max_repeats = max(2, (batch_n + 1) // 2)
     min_themes = 2 if batch_n <= 4 else 4
@@ -528,7 +528,7 @@ def extract_negative_signal_flips(
         if float(sharpe) > max_neg_sharpe or float(fitness) > max_neg_fitness:
             continue
 
-        # Ensure no hard disqualifier (weight explosion or unit mismatch)
+
         has_hard_disqualifier = any(
             isinstance(c, dict)
             and str(c.get("result", "")).upper() == "FAIL"

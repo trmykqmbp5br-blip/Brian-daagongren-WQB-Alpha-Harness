@@ -19,7 +19,7 @@ def test_replay_hit_and_reproducible_synthetic(tmp_path: Path) -> None:
     r1 = a.submit_multi_simulation(["rank(a)"], s)
     r2 = b.submit_multi_simulation(["rank(a)"], s)
     assert r1[0].alpha_id == "REAL1" and r1[0].sharpe == 2.0
-    # unknown expression -> deterministic synthetic
+
     u1 = a.submit_multi_simulation(["rank(unknown)"], s)
     u2 = b.submit_multi_simulation(["rank(unknown)"], s)
     assert u1[0].alpha_id == u2[0].alpha_id

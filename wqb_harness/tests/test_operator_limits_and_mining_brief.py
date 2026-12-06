@@ -16,7 +16,7 @@ from wqb_harness.tests.test_payout_workflow import CFG, _mkdb, _pnl, _seed_alpha
 
 
 def test_total_operator_ceiling_rejects_over_20_even_when_distinct_is_low() -> None:
-    # 7 distinct operators, 28 total calls (replicates RR5bOZVa pattern)
+
     expr = (
         "winsorize(add(add(add(add(add("
         "ts_mean(rank(f1), 22), group_backfill(rank(f2), industry, 63)), "
@@ -49,7 +49,7 @@ def test_expression_gate_rejects_bare_vector_field(tmp_path: Path) -> None:
 
 
 def test_optimization_guard_enforces_configured_total_operators() -> None:
-    # 12 terms -> 12 rank + 12 ts_mean + 1 add = 25 calls (> cap 24).
+
     expr = "add(" + ", ".join(
         f"rank(ts_mean(f{i}, 5))" for i in range(1, 13)
     ) + ")"
@@ -132,7 +132,7 @@ def test_prodcorr_daemon_family_representative_priority(tmp_path: Path) -> None:
 
     db = tmp_path / "pc.db"
     st = _mkdb(tmp_path, "pc.db")
-    # ds1 already has a checked representative; ds2 does not
+
     _seed_alpha(st, "CHK1", "rank(f1)", sharpe=2.2, dataset="ds1", prod_corr=0.50, pnl=_pnl(seed=1))
     _seed_alpha(st, "CAND_DS1", "rank(f2)", sharpe=2.1, dataset="ds1", prod_corr=None, pnl=_pnl(seed=2))
     _seed_alpha(st, "CAND_DS2", "rank(f3)", sharpe=1.8, dataset="ds2", prod_corr=None, pnl=_pnl(seed=3))

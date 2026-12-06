@@ -230,7 +230,7 @@ def mwis_orthogonal_select(
                 continue
             v_ij = float(corr_df.loc[aid_i, aid_j])
             v_ji = float(corr_df.loc[aid_j, aid_i]) if (aid_j in corr_df.index and aid_i in corr_df.columns) else v_ij
-            # BUG-05: absolute value, consistent with local_corr.multichannel_decay_prune.
+
             if max(abs(v_ij), abs(v_ji)) > thr:
                 conflict_mask[i] |= 1 << j
                 conflict_mask[j] |= 1 << i
@@ -287,7 +287,7 @@ def _compute_selected_portfolio_health(
     sel_rho = compute_portfolio_mean_pairwise_corr(sel_pnls, rolling_years=rolling_years, pnl_is_cumulative=True)
     os_rho = compute_portfolio_mean_pairwise_corr(os_pnls, rolling_years=rolling_years, pnl_is_cumulative=True)
 
-    # Combined equal-risk daily-return Sharpe of selected candidates
+
     combined_sharpe: float | None = None
     if sel_pnls:
         norm_cols: dict[str, pd.Series] = {}
@@ -441,16 +441,16 @@ def rank_payout(
     full_cfg = cfg if cfg is not None else load_settings()
     reg = region.upper()
     weights = (full_cfg.get("payout_ranker") or {}).get("weights")
-    # B: read the family_strategy thresholds instead of hard-coded 0.70 / 0.30 so that
-    # settings.yaml actually governs behaviour, and so the PC band matches the score.
+
+
     pc_hard_cfg = pc_hard_max_cfg_fn(full_cfg)
     pc_ideal_max_cfg = pc_ideal_max_fn(full_cfg)
-    # P1-3: the SELF_CORR_VETO threshold is the family_strategy ADMISSION ceiling
-    # (self_corr_hard_max, 0.50), never the informational strict line (0.45). Wiring the
-    # strict line into the hard veto demoted perfectly admissible candidates sitting
-    # between 0.45 and 0.50, and it made ranking disagree with submission.
+
+
+
+
     self_corr_hard_cfg = self_corr_hard_max_fn(full_cfg)
-    self_corr_strict_hint = self_corr_strict_max_fn(full_cfg)  # report/warning only
+    self_corr_strict_hint = self_corr_strict_max_fn(full_cfg)
     if max_pair_corr is None:
         max_pair_corr = self_corr_hard_cfg
 
@@ -501,7 +501,7 @@ def rank_payout(
             checks_raw, yearly_raw, stored_sc,
             l_cnt, s_cnt, status_str, review_raw,
         ) = row
-        # A2: a ProdCorr from another day is no longer evidence (KB 44790178030487).
+
         pc_is_fresh = is_prod_corr_fresh(pc, pc_at, full_cfg)
         pc_stale = (pc is not None) and (not pc_is_fresh)
         if pc_stale:
@@ -537,8 +537,8 @@ def rank_payout(
             yearly_stats=yearly_list,
             self_corr=stored_sc if stored_sc is not None else (os_corr if os_pnls else None),
             prod_corr=pc,
-            # A NULL margin means the platform never reported one: the Genius fee-cushion
-            # check (and therefore the payout case) is unproven, not merely zero.
+
+
             margin_bps=(normalize_margin_bps(mgn) if mgn is not None else None),
         )
         sim_chk = SimResult(
@@ -569,14 +569,14 @@ def rank_payout(
             self_corr=float(stored_sc) if stored_sc is not None else os_corr,
             pc_hard_max=pc_hard_cfg,
             self_corr_hard_max=self_corr_hard_cfg,
-            # V5: region-specific fee floor. The ranker knows the market; it does not
-            # know the submission channel, so it asks for the RA floor (the strict
-            # one) and the PPA tag hint stays advisory at the confirm desk.
+
+
+
             region=reg,
             channel="RA",
             cfg=full_cfg,
         )
-        # BUG-01: the Genius Net-Impact gate must actually VETO, not just be recorded.
+
         genius_vetoes = (
             [f"GENIUS_VETO: {v}" for v in (genius_ni.get("vetoes") or [])]
             if not genius_ni.get("passed", True)
@@ -591,11 +591,11 @@ def rank_payout(
         elif inv_failed:
             demote_reasons.append("investability_constrained_fail")
         elif "margin" in (ev.get("missing") or []):
-            # A candidate with no platform-reported margin cannot be checked against the
-            # Genius fee cushion, so it is unproven - never Tier-A material.
+
+
             demote_reasons.append("missing_margin_evidence")
         elif pc_stale:
-            # A2: the stored ProdCorr predates the window we are willing to trust.
+
             demote_reasons.append(f"stale_prod_corr:{pc_at}")
         elif require_audited and (str(status_str or "") != "PENDING_REVIEW" or not review_raw or not ev["complete"]):
             demote_reasons.append("unaudited_or_incomplete_evidence")
@@ -603,8 +603,8 @@ def rank_payout(
             demote_reasons.extend(genius_vetoes)
         demote_reason = "; ".join(demote_reasons)
 
-        # The strict line is a HINT, not a gate: report it so the operator can see the
-        # candidate is inside the advisory band, but never demote on it alone.
+
+
         warnings: list[str] = []
         self_corr_seen = float(stored_sc) if stored_sc is not None else os_corr
         if (
@@ -672,7 +672,7 @@ def rank_payout(
     scored = tier_a + tier_b
 
     corr_a = pairwise_self_corr(tier_a, rolling_years=4)
-    # Strictly Tier A only for submission recommendations!
+
     selector_mode = str((full_cfg.get("payout_ranker") or {}).get("selector", "mwis")).lower()
     if selector_mode == "mwis":
         selected = mwis_orthogonal_select(tier_a, corr_a, top_n=top_n, max_pair_corr=max_pair_corr)

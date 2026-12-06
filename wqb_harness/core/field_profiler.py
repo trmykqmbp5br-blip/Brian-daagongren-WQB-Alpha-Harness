@@ -90,7 +90,7 @@ def _compute_crowding_percentiles(fields_map: dict[str, dict[str, Any]]) -> None
     vals = sorted(v for _, v in scored)
     denom = float(len(vals) - 1)
     for fid, ac in scored:
-        # Mid-rank percentile among dataset peers
+
         lo = vals.index(ac)
         hi = len(vals) - 1 - vals[::-1].index(ac)
         pct = round(((lo + hi) / 2.0) / denom * 100.0, 1)
@@ -413,7 +413,7 @@ def read_profile_slice(
                     for c in cats
                 ],
             }
-        # Graceful fallback when taxonomy is absent: compact sorted preview
+
         ordered = sorted(
             (
                 (fid, info)

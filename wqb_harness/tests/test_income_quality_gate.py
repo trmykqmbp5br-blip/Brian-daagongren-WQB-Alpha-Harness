@@ -38,7 +38,7 @@ def test_zombie_sample_is_rejected_with_prescription():
     reasons = " ".join(screen["rejected"][0]["reasons"])
     assert "LOW_TVR_ZOMBIE" in reasons
 
-    # The slow-but-healthy ballast factor now PASSES (Calmar based).
+
     ballast = _sim(returns=0.0373, turnover=0.036, drawdown=0.015, margin_bps=20.7)
     rb = evaluate_income_quality(ballast)
     assert rb["passed"] is True, rb["hard_reasons"]

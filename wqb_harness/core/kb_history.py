@@ -50,7 +50,7 @@ def rollback(rel_path: str, rev: str, *, kb_root: Path) -> Path:
     """Restore a prior revision (the rollback itself creates a new version)."""
     root = Path(kb_root)
     archive = root / ".history" / Path(rel_path).parent / (rev + "_rollback.md")
-    # Rollback target is the archived snapshot taken at rev; if absent, use any snapshot with that stamp.
+
     if not archive.exists():
         candidates = sorted((root / ".history" / Path(rel_path).parent).glob(rev + "_*.md"))
         if not candidates:

@@ -129,9 +129,9 @@ def _resolve_operator_whitelist(cfg: dict[str, Any], adapter: WQBAdapter) -> set
     return basic_ops | vec_ops
 
 
-# ----------------------------------------------------------------------
-# Subcommand Handlers
-# ----------------------------------------------------------------------
+
+
+
 
 
 def handle_status(
@@ -164,7 +164,7 @@ def handle_status(
     for row in tier_rows:
         tier_summary[f"tier{row['tier']}"][str(row["status"])] = int(row["cnt"])
 
-    # Symptom breakdown for stuck high-potential parents (optional Phase 3 module)
+
     symptom_counts: dict[str, int] = {}
     try:
         from wqb_harness.pipelines.symptom_optimizer import diagnose_alpha_symptoms
@@ -187,7 +187,7 @@ def handle_status(
     except ImportError:
         pass
 
-    # KB Layer 1 counts (optional Task 3 module)
+
     kb_summary: dict[str, int] = {"layer1_prescriptions": 0, "layer1_blockers": 0}
     try:
         from wqb_harness.core.kb_store import KBStore
@@ -230,35 +230,35 @@ def _build_parser(default_max_sims: int) -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    # 1. status
+
     p_st = sub.add_parser("status", parents=[common], help="Inspect DB, KB, symptoms, and pending tasks")
     p_st.add_argument("--region", default="USA")
     p_st.add_argument("--dataset", default=None)
 
-    # T06: rescore all alphas after OS portfolio changes
+
     p_rs = sub.add_parser("rescore", parents=[common], help="Recompute portfolio_score for existing alphas")
     p_rs.add_argument("--region", default="USA")
     p_rs.add_argument("--all", action="store_true", help="Rescore all regions")
 
-    # T17: KB history
+
     p_kh = sub.add_parser("kb-history", parents=[common], help="List KB versions")
     p_kh.add_argument("--path", default=None)
     p_kr = sub.add_parser("kb-rollback", parents=[common], help="Rollback a KB file")
     p_kr.add_argument("--path", required=True)
     p_kr.add_argument("--rev", required=True)
 
-    # T14: metrics
+
     p_mt = sub.add_parser("metrics", parents=[common], help="Funnel and ROI dashboard data")
     p_mt.add_argument("--days", type=int, default=30)
     p_mt.add_argument("--json", action="store_true")
 
-    # T08: daemon / queue
+
     p_dm = sub.add_parser("daemon", parents=[common], help="Run the durable job daemon")
     p_dm.add_argument("--once", action="store_true", help="Run one planner tick + jobs then exit (tests)")
     sub.add_parser("daemon-stop", parents=[common], help="Create the daemon stop file")
     p_q = sub.add_parser("queue", parents=[common], help="List job queue")
     p_q.add_argument("--status", default=None)
-    # 2. prepare-seeds / ingest-seeds
+
     p_ps = sub.add_parser("prepare-seeds", parents=[common], help="Export clean field batches for bare signals")
     p_ps.add_argument("--region", required=True)
     p_ps.add_argument("--delay", type=int, default=1)
@@ -271,7 +271,7 @@ def _build_parser(default_max_sims: int) -> argparse.ArgumentParser:
     p_is.add_argument("--result", required=True)
     p_is.add_argument("--task", default=None)
 
-    # 3. enhance
+
     p_en = sub.add_parser("enhance", parents=[common], help="Run 0-LLM deterministic Tier 0/1/2/3 enhancement")
     p_en.add_argument("--region", required=True)
     p_en.add_argument("--delay", type=int, default=1)
@@ -280,7 +280,7 @@ def _build_parser(default_max_sims: int) -> argparse.ArgumentParser:
     p_en.add_argument("--max-sims", type=int, default=default_max_sims)
     p_en.add_argument("--neutralization", default=None)
 
-    # 4. prepare-audit / ingest-audit
+
     p_pa = sub.add_parser("prepare-audit", parents=[common], help="Run hard gates & export audit task package")
     p_pa.add_argument("--region", required=True)
     p_pa.add_argument("--dataset", required=True)
@@ -291,7 +291,7 @@ def _build_parser(default_max_sims: int) -> argparse.ArgumentParser:
     p_ia.add_argument("--result", required=True)
     p_ia.add_argument("--task", default=None)
 
-    # 5. KB commands (wired in Task 3 + Phase C)
+
     p_ks = sub.add_parser("kb-sync", parents=[common], help="Sync wqb_cli or import local corpus into Layer 2 FTS5")
     p_ks.add_argument("--source-dir", default=None, help="Local directory of .sqlite/.json/.md corpus files")
     p_ks.add_argument("--auto-clean", action="store_true", help="Run deterministic HTML/water cleaner after sync")
@@ -314,7 +314,7 @@ def _build_parser(default_max_sims: int) -> argparse.ArgumentParser:
     p_kic.add_argument("--result", required=True)
     p_kic.add_argument("--task", default=None)
 
-    # 6. Symptom optimization commands (wired in Task 4)
+
     p_po = sub.add_parser("prepare-optimize", parents=[common], help="Diagnose parent & export 3+1 optimization task")
     p_po.add_argument("--region", required=True)
     p_po.add_argument("--dataset", required=True)
@@ -328,7 +328,7 @@ def _build_parser(default_max_sims: int) -> argparse.ArgumentParser:
     p_io.add_argument("--task", default=None)
     p_io.add_argument("--max-sims", type=int, default=4)
 
-    # 7. Knowledge distillation commands (wired in Task 5)
+
     p_pd = sub.add_parser("prepare-distill", parents=[common], help="Export Delta-Gate breakthroughs for distillation")
     p_pd.add_argument("--region", default="USA")
     p_pd.add_argument("--dataset", default=None)
@@ -339,7 +339,7 @@ def _build_parser(default_max_sims: int) -> argparse.ArgumentParser:
     p_id.add_argument("--result", required=True)
     p_id.add_argument("--task", default=None)
 
-    # 8. Account Pyramid Radar & Zero-AI 6-Step Field Prober (Phase B)
+
     p_rad = sub.add_parser("radar", parents=[common], help="Scan Pyramid multiplier gaps & active competitions")
 
     p_prb = sub.add_parser("probe-fields", parents=[common], help="Run zero-AI 6-step datafield probes")
@@ -351,11 +351,11 @@ def _build_parser(default_max_sims: int) -> argparse.ArgumentParser:
     p_prb.add_argument("--limit-fields", type=int, default=2)
     p_prb.add_argument("--max-sims", type=int, default=8)
 
-    # 9. Payout workflow modules (process reengineering handover)
+
     p_rw = sub.add_parser("run-wave", parents=[common], help="Run wave JSON with multi-slot workers")
     p_rw.add_argument("--wave", action="append", required=True, help="Wave JSON path (repeatable)")
-    # Default 8 matches the KB-measured account ceiling (KB 44506972640535);
-    # the dynamic controller can still lower it on 429 / low remaining quota.
+
+
     p_rw.add_argument("--slots", type=int, default=8)
     p_rw.add_argument("--max-sims", type=int, default=None, help="Hard simulation budget in sims, any positive int (optional in QUICK mode)")
     p_rw.add_argument("--global-slots", type=int, default=None, help="Cross-process sim slot cap")
@@ -646,7 +646,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 for r in rows:
                     print(r)
                 return 0
-            # daemon (real) requires explicit daily quota limit
+
             if not args.dry_run and int(cfg.get("quota", {}).get("daily_sim_limit", 0)) <= 0:
                 logger.error("quota.daily_sim_limit must be > 0 for live daemon")
                 return 2
@@ -749,7 +749,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             handle_ingest_audit(args, cfg, exchange, reports_dir)
             return 0
 
-        # Task 3 + Phase C KB subcommands
+
         if args.command in {"kb-sync", "kb-auto-clean", "kb-query", "kb-prepare-clean", "kb-ingest-clean"}:
             from wqb_harness.core.kb_store import KBStore
             from wqb_harness.core.kb_sync import KBSyncManager
@@ -792,7 +792,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(json.dumps(res, ensure_ascii=False, indent=2))
                 return 0
 
-        # Task 4 Symptom optimization subcommands
+
         if args.command in {"prepare-optimize", "ingest-optimize"}:
             from wqb_harness.core.kb_store import KBStore
             from wqb_harness.pipelines.symptom_optimizer import SymptomOptimizerPipeline
@@ -824,7 +824,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(summary.model_dump_json(indent=2))
                 return 0
 
-        # Task 5 Knowledge distillation subcommands
+
         if args.command in {"prepare-distill", "ingest-distill"}:
             from wqb_harness.core.kb_store import KBStore
             from wqb_harness.pipelines.delta_distiller import DeltaDistillerPipeline
@@ -848,7 +848,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(summary.model_dump_json(indent=2))
                 return 0
 
-        # Phase B: radar & probe-fields
+
         if args.command == "radar":
             from wqb_harness.pipelines.account_radar import AccountRadarPipeline
 
@@ -877,7 +877,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(psummary.model_dump_json(indent=2))
             return 0
 
-        # Payout workflow subcommands (process reengineering handover)
+
         if args.command == "run-wave":
             from wqb_harness.pipelines.payout_common import load_wave_batches
             from wqb_harness.pipelines.wave_executor import run_waves_parallel
@@ -1233,8 +1233,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             rows = st.submit_ledger_rows(
                 region=args.region, quota_date=day, limit=200
             )
-            # P0-1: the 4+1 allowance is ACCOUNT-WIDE per US-Eastern day, so the count
-            # is never filtered by region unless the operator asks for a breakdown.
+
+
             used_regular = st.submission_slots_used(quota_date=day, slot_kind="REGULAR")
             used_super = st.submission_slots_used(quota_date=day, slot_kind="SUPER")
             payload = {

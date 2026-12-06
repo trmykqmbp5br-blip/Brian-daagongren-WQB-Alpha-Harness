@@ -17,7 +17,7 @@ from wqb_harness.ast_sandbox import precheck_from_file
 from wqb_harness.core.config import load_settings
 from wqb_harness.core.expression_gate import check_expression
 
-# Exists in EUR/TOP800, absent from GLB/TOPDIV3000.
+
 _EUR_ONLY = ("group_zscore(subtract(ts_backfill(anl69_ltg_dif_best_eeps_nxt_yr, 252), "
              "ts_backfill(anl69_ltg_dif_best_eeps_cur_yr, 252)), country)")
 

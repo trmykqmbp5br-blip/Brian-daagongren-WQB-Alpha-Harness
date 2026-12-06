@@ -16,7 +16,7 @@ from wqb_harness.core.config import PACKAGE_ROOT
 
 logger = logging.getLogger(__name__)
 
-# Default: D:/Brian 打工人/kb_drive_export  ( sibling of wqb_harness/ )
+
 DEFAULT_EXPORT_DIR = PACKAGE_ROOT.parent / "kb_drive_export"
 
 

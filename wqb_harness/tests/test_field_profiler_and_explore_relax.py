@@ -55,7 +55,7 @@ def _seed_test_db(db_path: Path, *, add_extra_field: bool = False) -> None:
              "1M EPS consensus revision", "analyst", 4, 12, 1.4, json.dumps({"dateCoverage": 0.98})),
             ("EUR", 1, "TOP2500", "EQUITY", "anl69", "anl69_eps_disp", "MATRIX", 0.0, 0.95,
              "EPS forecast dispersion", "analyst", 0, 0, 1.4, json.dumps({"dateCoverage": 0.95})),
-            # user_count=5 (<10) BUT alpha_count=500 (>200) -> MUST be crowded, NOT low!
+
             ("EUR", 1, "TOP2500", "EQUITY", "anl69", "anl69_news_vec", "VECTOR", 0.45, 0.90,
              "Analyst note sentiment vector", "analyst", 5, 500, 1.4, json.dumps({"dateCoverage": 0.90})),
         ]
@@ -95,24 +95,24 @@ class TestFieldProfilerAndExploreRelax(unittest.TestCase):
             pfile = out_dir / "EUR_1_TOP2500" / "anl69.json"
             doc = json.loads(pfile.read_text(encoding="utf-8"))
 
-            # No static recommended_ops that anchor LLM into homogeneous formulas
+
             for info in doc["fields"].values():
                 self.assertNotIn("recommended_ops", info)
 
-            # user_count=5 & alpha_count=500 MUST be crowded + banned=True
+
             self.assertEqual(doc["fields"]["anl69_news_vec"]["crowding_tier"], "crowded")
             self.assertTrue(doc["fields"]["anl69_news_vec"]["banned"])
             self.assertEqual(doc["summary"]["banned_count"], 1)
             self.assertEqual(doc["fields"]["anl69_eps_disp"]["crowding_pct"], 0.0)
             self.assertEqual(doc["fields"]["anl69_news_vec"]["crowding_pct"], 100.0)
 
-            # Graceful fallback when categories is empty: returns non-banned fields sorted by crowding_pct
+
             fb = read_profile_slice(pfile)
             self.assertEqual(fb["fallback_mode"], "no_taxonomy_sorted_by_crowding")
             self.assertNotIn("anl69_news_vec", fb["fields"])
             self.assertEqual(list(fb["fields"].keys()), ["anl69_eps_disp", "anl69_eps_rev"])
 
-            # Merge valid taxonomy
+
             good_tax = {
                 "categories": [
                     {
@@ -134,7 +134,7 @@ class TestFieldProfilerAndExploreRelax(unittest.TestCase):
                 0,
             )
 
-            # Re-export after platform adds a new field -> taxonomy_stale MUST flip to True!
+
             _seed_test_db(db, add_extra_field=True)
             export_dataset_profile(
                 region="EUR", delay=1, universe="TOP2500", dataset_id="anl69",
@@ -147,9 +147,9 @@ class TestFieldProfilerAndExploreRelax(unittest.TestCase):
     def test_v2_unified_explore_gate_no_small_batch_loophole(self) -> None:
         from wqb_harness.core.optimization_guard import evaluate_explore_batch_diversity
 
-        # 5-leg all-same-bucket batch MUST still be blocked under unified max_bucket_share=0.65 (no <6 loophole)
+
         five_same_bucket = [
-            "rank(ts_delta(close, 20))",  # single non-frequent op -> 0.20 ratio
+            "rank(ts_delta(close, 20))",
             "rank(ts_mean(volume, 20))",
             "rank(ts_mean(returns, 10))",
             "rank(ts_mean(open, 15))",
@@ -164,11 +164,11 @@ class TestFieldProfilerAndExploreRelax(unittest.TestCase):
         )
         self.assertFalse(res_blocked["ok"])
         self.assertTrue(any("bucket" in e for e in res_blocked["errors"]))
-        # Non-frequent ratio emits warning, NOT error
+
         self.assertTrue(any("non-frequent" in w for w in res_blocked["warnings"]))
         self.assertFalse(any("non-frequent" in e for e in res_blocked["errors"]))
 
-        # 8-leg batch with 5 in one bucket (5/8 = 0.625 <= 0.65) passes with non-frequent warning only
+
         eight_balanced = five_same_bucket + [
             "rank(close / open)",
             "group_neutralize(returns, subindustry)",

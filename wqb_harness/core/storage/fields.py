@@ -110,7 +110,7 @@ class FieldsMixin:
                 continue
 
             if delay is not None and row_delay is not None and int(row_delay) != int(delay):
-                # Cross-delay reuse is allowed by expression_gate and policed via strict SelfCorr <= 0.40
+
                 continue
 
             ban_weight = 1.0 if eff_cnt <= max_direct_ban_fields else (1.0 / float(eff_cnt))
@@ -133,9 +133,9 @@ class FieldsMixin:
             "same_delay_focused_fields": same_delay_focused_fields,
         }
 
-    # ------------------------------------------------------------------
-    # Station-1 AI dataset verdicts
-    # ------------------------------------------------------------------
+
+
+
     def record_dataset_verdict(
         self,
         *,
@@ -155,7 +155,7 @@ class FieldsMixin:
                     (str(region).upper(), int(delay), str(dataset_id),
                      str(verdict), str(reason)[:600], str(source)),
                 )
-        except Exception:  # pragma: no cover - verdict logging must never break a run
+        except Exception:
             pass
 
     def latest_dataset_verdicts(
@@ -173,7 +173,7 @@ class FieldsMixin:
                     "WHERE region = ? AND delay = ? ORDER BY id ASC",
                     (str(region).upper(), int(delay)),
                 ).fetchall()
-        except Exception:  # pragma: no cover - old DB without the table
+        except Exception:
             return out
         for r in rows:
             out[str(r["dataset_id"])] = {

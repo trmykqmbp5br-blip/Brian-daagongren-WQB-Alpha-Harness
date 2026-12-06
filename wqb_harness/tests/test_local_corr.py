@@ -24,7 +24,7 @@ def test_compute_local_self_corr_perfect_and_independent() -> None:
 
     cand_pnl = _make_cum_pnl(base_ret)
     os_pnls = {
-        "OS_PERFECT": _make_cum_pnl(base_ret * 2.5),  # scaled identical daily returns -> corr == 1.0
+        "OS_PERFECT": _make_cum_pnl(base_ret * 2.5),
         "OS_INDEP": _make_cum_pnl(indep_ret),
     }
 
@@ -32,27 +32,27 @@ def test_compute_local_self_corr_perfect_and_independent() -> None:
     assert best_id == "OS_PERFECT"
     assert max_corr == pytest.approx(1.0, abs=1e-6)
 
-    # Against only the independent series, correlation should be near 0.0
+
     indep_corr, indep_id = compute_local_self_corr(
         cand_pnl, {"OS_INDEP": os_pnls["OS_INDEP"]}, rolling_years=4, pnl_is_cumulative=True
     )
     assert indep_id == "OS_INDEP"
     assert abs(indep_corr) < 0.12
 
-    # Empty OS history returns (0.0, None)
+
     assert compute_local_self_corr(cand_pnl, {}) == (0.0, None)
 
 
 def test_compute_local_self_corr_respects_rolling_years_window() -> None:
-    # 6 years of trading days (~1560 business days)
-    # First 2 years (outside 4y window): perfectly correlated
-    # Last 4 years (inside 4y window): independent/orthogonal
+
+
+
     rng = np.random.default_rng(7)
     n_old = 520
     n_recent = 1040
     old_shared = rng.normal(0, 1, size=n_old)
     recent_a = rng.normal(0, 1, size=n_recent)
-    # Make recent_b strictly orthogonal to recent_a
+
     recent_b = rng.normal(0, 1, size=n_recent)
     recent_b = recent_b - (np.dot(recent_b, recent_a) / np.dot(recent_a, recent_a)) * recent_a
 
@@ -81,7 +81,7 @@ def test_multichannel_decay_prune_thresholds_and_union() -> None:
     n_days = 500
     dates = pd.bdate_range("2023-01-02", periods=n_days)
 
-    # Create 10 mutually orthogonal base alphas (A01..A10) so all 10 enter rank 1..10
+
     Q, _ = np.linalg.qr(rng.normal(0, 1, size=(n_days, 12)))
     pnl_cols: dict[str, np.ndarray] = {}
     candidates: list[SimResult] = []
@@ -100,7 +100,7 @@ def test_multichannel_decay_prune_thresholds_and_union() -> None:
             )
         )
 
-    # Candidate EARLY_PASS: high sharpe (ranked #2), corr=0.82 with A01 (< 0.85 threshold for rank <= 5) -> PASS
+
     pnl_cols["EARLY_PASS"] = _correlated_series(Q[:, 0], 0.82, rng)
     candidates.append(
         SimResult(
@@ -113,8 +113,8 @@ def test_multichannel_decay_prune_thresholds_and_union() -> None:
         )
     )
 
-    # Candidate LATE_REJECT: low across all 3 channels (evaluated at rank > 10 where threshold=0.75),
-    # corr=0.78 with A01 (>= 0.75) -> REJECTED across all 3 channels!
+
+
     pnl_cols["LATE_REJECT"] = _correlated_series(Q[:, 0], 0.78, rng)
     candidates.append(
         SimResult(
@@ -127,8 +127,8 @@ def test_multichannel_decay_prune_thresholds_and_union() -> None:
         )
     )
 
-    # Candidate MARGIN_HERO: low sharpe & fitness (evaluated late in those channels -> rejected by 0.75),
-    # BUT #1 in margin channel -> enters via margin channel and survives in 3-channel union!
+
+
     pnl_cols["MARGIN_HERO"] = _correlated_series(Q[:, 0], 0.78, rng)
     candidates.append(
         SimResult(
@@ -145,9 +145,9 @@ def test_multichannel_decay_prune_thresholds_and_union() -> None:
     pruned = multichannel_decay_prune(candidates, pnl_matrix, cfg, pnl_is_cumulative=False)
     pruned_ids = {c.alpha_id for c in pruned}
 
-    assert "EARLY_PASS" in pruned_ids   # Rank <= 5 uses 0.85 threshold (0.82 < 0.85)
-    assert "LATE_REJECT" not in pruned_ids  # Rank > 10 uses 0.75 threshold (0.78 >= 0.75)
-    assert "MARGIN_HERO" in pruned_ids  # Saved by margin channel in 3-channel union
+    assert "EARLY_PASS" in pruned_ids
+    assert "LATE_REJECT" not in pruned_ids
+    assert "MARGIN_HERO" in pruned_ids
 
 
 def test_multichannel_decay_prune_blocks_negative_mirror_while_self_corr_stays_signed() -> None:
@@ -158,7 +158,7 @@ def test_multichannel_decay_prune_blocks_negative_mirror_while_self_corr_stays_s
     dates = pd.bdate_range("2023-01-02", periods=n_days)
 
     base = rng.normal(0.001, 0.01, size=n_days)
-    mirror = -base  # exact -1.0 mirror alpha
+    mirror = -base
 
     c1 = SimResult(alpha_id="POS_ORIG", expression="rank(a)", settings=settings, sharpe=2.5, fitness=1.8, margin_bps=20.0)
     c2 = SimResult(alpha_id="NEG_MIRROR", expression="-rank(a)", settings=settings, sharpe=2.4, fitness=1.7, margin_bps=19.0)
@@ -167,7 +167,7 @@ def test_multichannel_decay_prune_blocks_negative_mirror_while_self_corr_stays_s
     pruned = multichannel_decay_prune([c1, c2], pnl_matrix, cfg, pnl_is_cumulative=False)
     assert [c.alpha_id for c in pruned] == ["POS_ORIG"]
 
-    # Meanwhile compute_local_self_corr preserves signed max(corr)
+
     corr, aid = compute_local_self_corr(
         _make_cum_pnl(mirror),
         {"OS_ORIG": _make_cum_pnl(base)},

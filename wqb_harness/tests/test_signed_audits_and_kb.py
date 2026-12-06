@@ -42,7 +42,7 @@ def test_signed_audit_roundtrip_and_tamper(tmp_path):
     ok, payload, reason = verify_signed_audit(p)
     assert ok and reason == "ok"
     assert payload["verdict"] == "PASS"
-    # Tamper one byte.
+
     obj = json.loads(p.read_text(encoding="utf-8"))
     obj["nested"]["x"] = 2
     p.write_text(json.dumps(obj, sort_keys=True), encoding="utf-8")
@@ -51,7 +51,7 @@ def test_signed_audit_roundtrip_and_tamper(tmp_path):
 
 
 def test_kb_append_verified_skeletons_rejects_unsigned(tmp_path, monkeypatch):
-    # V6: no hand-filled fail_count/pc; needs a signed health card at campaign.
+
     camp = tmp_path / "campaign"
     (camp / "audits").mkdir(parents=True)
     rec = {
@@ -63,14 +63,14 @@ def test_kb_append_verified_skeletons_rejects_unsigned(tmp_path, monkeypatch):
         "pc": 0.1,
     }
     monkeypatch.setattr(state_gov, "SKELETONS_FILE", tmp_path / "verified_skeletons.md")
-    # No signed screen audit -> card submit_enabled False -> reject.
+
     assert state_gov.kb_append("verified-skeletons", rec) == 1
     assert not (tmp_path / "verified_skeletons.md").exists()
 
 
 def test_kb_append_verified_skeletons_rejects_duplicate(tmp_path, monkeypatch):
-    # Two appends of the same skeleton must be rejected the second time.
-    from wqb_harness.confirmation_desk import build_health_card  # noqa: F401
+
+    from wqb_harness.confirmation_desk import build_health_card
     from wqb_harness.core.task_exchange import write_signed_audit
 
     camp = tmp_path / "campaign"

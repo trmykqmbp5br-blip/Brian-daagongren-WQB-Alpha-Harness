@@ -1,4 +1,4 @@
-# Step 8A acceptance: outer-loop daemon slots + sim dry/live branch isolation.
+
 from __future__ import annotations
 
 import json
@@ -21,7 +21,7 @@ def test_stop_file_repo_root_and_goal_no_garble():
     assert daemon_scheduler.STOP_FILE == PACKAGE_ROOT.parent / ".state" / "STOP"
     goal = daemon_scheduler.build_goal({"regular": 2, "super": 0})
     assert "3+1" in goal and "槽位补缺" in goal
-    assert "\ufffd" not in goal  # no mojibake replacement char
+    assert "\ufffd" not in goal
 
 
 def test_plan_slots_without_storage_is_unknown():
@@ -36,7 +36,7 @@ def test_plan_slots_with_storage_reads_real_gaps(tmp_path):
 
     db = tmp_path / "state.db"
     st = StorageManager(db_path=db)
-    # seed one consumed regular slot today via the real ledger
+
     st.record_submission(
         alpha_id="A1", region="USA", slot_kind="REGULAR", outcome="SUBMITTED",
     )
@@ -51,9 +51,9 @@ def test_plan_slots_with_storage_reads_real_gaps(tmp_path):
 
 def test_sim_default_dryrun_never_builds_live_adapter(tmp_path, monkeypatch):
     from wqb_harness import sim_runner
-    # Force the lazy DryRunWQBAdapter import to bind the REAL base class BEFORE
-    # monkeypatching WQBAdapter (run_phase2 imports it by name at module load).
-    import wqb_harness.pipelines.run_phase2  # noqa: F401
+
+
+    import wqb_harness.pipelines.run_phase2
 
     camp, draft = _campaign(tmp_path)
     called = {"live": 0}
@@ -101,9 +101,9 @@ def test_sim_live_uses_keyword_wqb_adapter(tmp_path, monkeypatch):
     from wqb_harness.core.config import load_settings
 
     cfg = load_settings()
-    # P0-1: a live run projects into alphas_record, so it must not touch the real
-    # state DB. CI has no local catalogue either, so build the smallest complete
-    # snapshot that lets these two expressions through precheck.
+
+
+
     import sqlite3
 
     from wqb_harness.core.storage import StorageManager

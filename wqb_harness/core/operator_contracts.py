@@ -1,14 +1,14 @@
-# Operator contract validation beyond raw WQB signature arity.
-#
-# Loads explicit contracts from config/operator_contracts.yaml and validates:
-#   - minimum total argument count per operator (closes the placeholder gap);
-#   - enum values for keyword arguments (driver in gaussian/cauchy/uniform);
-#   - numeric ranges for keyword arguments (std, hump, sigma, lookback);
-#   - a global max_total_args ceiling (e.g. scale_down: 1).
-#
-# Parsing reuses ast_corrector._fastexpr_to_python so FastExpr constructs
-# (ternary, logical ops, semicolon statements) parse under mode=exec.
-# Returns error strings; never raises on malformed input.
+
+
+
+
+
+
+
+
+
+
+
 from __future__ import annotations
 
 import ast
@@ -76,7 +76,7 @@ def validate_operator_contracts(
     min_args_map: dict[str, int] = {str(k): int(v) for k, v in (c.get("min_total_args") or {}).items()}
     enum_map: dict[str, dict[str, list[str]]] = c.get("enum_keywords") or {}
     range_map: dict[str, dict[str, list[float]]] = c.get("range_keywords") or {}
-    # dict[op] -> per-operator ceiling; a bare int is a global fallback.
+
     raw_max = c.get("max_total_args", 0) or 0
     if isinstance(raw_max, dict):
         max_args_map: dict[str, int] = {str(k): int(v) for k, v in raw_max.items()}
@@ -93,7 +93,7 @@ def validate_operator_contracts(
     try:
         tree = ast.parse(source, mode="exec")
     except SyntaxError:
-        return []  # syntax handled upstream by expression_gate
+        return []
 
     local_names: set[str] = set()
     for node in ast.walk(tree):
@@ -108,7 +108,7 @@ def validate_operator_contracts(
             continue
         op = node.func.id
         if op == "__wqb_ternary__":
-            continue  # internal FastExpr helper, not a platform operator
+            continue
         total_args = len(node.args) + len(node.keywords)
 
         cap = max_args_map.get(op, max_args_global)

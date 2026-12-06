@@ -28,7 +28,7 @@ class FakeResponse:
 
 class FakeSession:
     def __init__(self, script: list[FakeResponse | Exception]):
-        # Share the script so re-authenticated sessions continue the same sequence.
+
         self.script = script
         self.calls: list[tuple[str, str, dict[str, Any]]] = []
 

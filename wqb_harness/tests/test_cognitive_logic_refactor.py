@@ -35,7 +35,7 @@ def _single(expr: str = "ts_rank(close, 20)") -> str:
     return f"-1 * ({expr})"
 
 
-# --- L1: Lesson 61 is a route TAG during search ---------------------------
+
 
 def test_search_phase_tags_instead_of_blocking():
     """A 1-field / 2-op skeleton is legal during search and only TAGGED."""
@@ -44,11 +44,11 @@ def test_search_phase_tags_instead_of_blocking():
     assert errors == []
     assert hint == "PPA_NATIVE_SHAPE"
     assert any("Lesson 61" in w for w in warnings)
-    # The PPA lane keeps its platform-hard ceiling at all times.
+
     wide = "rank(add(add(add(close, open), high), low))"
     ppa_errors, _w, _h = _check_channel(wide, "PPA", delay=1, mode="explore")
     assert ppa_errors
-    # A verify-time mode still adjudicates the route as before.
+
     late_errors, _wl, _hl = _check_channel(expr, "RA", delay=1, mode="verify")
     assert late_errors
 
@@ -65,7 +65,7 @@ def test_verified_skeleton_passes_explore_precheck(tmp_path):
     assert item.route_hint == "PPA_NATIVE_SHAPE"
 
 
-# --- L2: QUICK -> FULL promotion -----------------------------------------
+
 
 def test_quick_then_full_upgrade_is_allowed(tmp_path):
     expr = "rank(ts_delta(close, 7)) + rank(ts_mean(volume, 30))"
@@ -76,14 +76,14 @@ def test_quick_then_full_upgrade_is_allowed(tmp_path):
     )
     assert first.items[0].ok is True
 
-    # Same expression again as QUICK -> duplicate.
+
     dup = precheck_batch(
         {"expressions": [expr]}, channel="RA", cfg={}, mode="explore",
         fingerprint_db=fp, sim_mode="QUICK",
     )
     assert any("Duplicate" in e for e in dup.items[0].errors)
 
-    # FULL is the LEGAL promotion path, and records the upgrade.
+
     up = precheck_batch(
         {"expressions": [expr]}, channel="RA", cfg={}, mode="explore",
         fingerprint_db=fp, persist=True, sim_mode="FULL",
@@ -91,7 +91,7 @@ def test_quick_then_full_upgrade_is_allowed(tmp_path):
     assert up.items[0].ok is True
     assert any("Upgrading prior QUICK" in w for w in up.items[0].warnings)
 
-    # A second FULL is a genuine duplicate.
+
     again = precheck_batch(
         {"expressions": [expr]}, channel="RA", cfg={}, mode="explore",
         fingerprint_db=fp, sim_mode="FULL",
@@ -99,7 +99,7 @@ def test_quick_then_full_upgrade_is_allowed(tmp_path):
     assert any("Duplicate FULL" in e for e in again.items[0].errors)
 
 
-# --- L3: signed weight, topology skeleton, flip candidates ---------------
+
 
 def test_negative_alpha_never_scores_positive():
     from wqb_harness.ledger_digest import _rank_score
@@ -133,7 +133,7 @@ def test_topology_skeleton_collapses_field_swaps():
 def test_repeated_topology_trips_the_hot_skeleton_cap():
     from wqb_harness.core.optimization_guard import evaluate_explore_batch_diversity
 
-    # Same topology, four different fields: the old skeleton saw four novelties.
+
     exprs = [
         f"ts_av_diff(ts_min_max_diff({f}, 252), 252)"
         for f in ("spread", "close", "vwap", "returns")
@@ -148,7 +148,7 @@ def test_repeated_topology_trips_the_hot_skeleton_cap():
     assert any("reused" in e for e in res["errors"])
 
 
-# --- L4: mode boundaries -------------------------------------------------
+
 
 def test_diagnose_accepts_ugly_but_promising_parents(tmp_path):
     camp = tmp_path / "camp"
@@ -160,7 +160,7 @@ def test_diagnose_accepts_ugly_but_promising_parents(tmp_path):
                          "neutralization": "SUBINDUSTRY", "decay": 0},
         }],
     }), encoding="utf-8")
-    # A Sharpe -1.60 parent is legal to diagnose; the batch flips ONE axis.
+
     draft = {
         "parent_alpha_id": "P1",
         "settings": {"region": "USA", "delay": 1, "universe": "TOP3000",
@@ -229,7 +229,7 @@ def test_robust_mode_allows_neighbours_and_blocks_foreign_formulas(tmp_path):
     assert any("deterministic audit variants" in e for e in bad.batch_errors)
 
 
-# --- L5: quantitative-finance corrections --------------------------------
+
 
 def test_low_vol_ballast_and_attacker_both_pass_income_gate():
     from wqb_harness.core.gates import evaluate_income_quality
@@ -256,9 +256,9 @@ def test_end_gate_uses_mean_not_every_year():
     s = SimSettings(region="USA", universe="TOP3000", delay=1)
 
     def _sim(sharpes):
-        # V5: min_valid_years=5, so the fixture spans 5 years. The RULE under test is
-        # the recent-3Y MEAN, not the year count - a 3-year fixture would now trip
-        # SHORT_HISTORY_REJECT before the mean rule was ever evaluated.
+
+
+
         return SimResult(
             alpha_id="X", expression="rank(close)", settings=s,
             yearly_stats=[
@@ -267,14 +267,14 @@ def test_end_gate_uses_mean_not_every_year():
             ],
         )
 
-    # Ordinary annual noise around a genuine 2.0 signal: PASS.
+
     ok = end_gate(_sim([2.2, 2.4, 2.3, 1.25, 2.1]), channel="RA")
     assert ok["verdict"] == "PASS", ok["end_segment_health"]["reasons"]
-    # A genuinely losing recent year: CLOSE.
+
     bad = end_gate(_sim([2.2, 2.4, 2.3, -0.3, 1.8]), channel="RA")
     assert bad["verdict"] == "CLOSE"
-    # V5: fewer than min_valid_years real years cannot support a submission claim,
-    # however good they look.
+
+
     short = end_gate(_sim([2.3, 1.25, 2.1]), channel="RA")
     assert short["verdict"] == "CLOSE"
     assert short["end_segment_health"]["short_history"] is True
@@ -287,7 +287,7 @@ def test_decay_grid_never_forces_zero_for_slow_factors():
     assert 0 in decay_grid_for(2)
 
 
-# --- L6: Zero-IS skeptic pack -------------------------------------------
+
 
 def test_skeptic_pack_carries_formula_and_hides_is_magnitudes():
     from wqb_harness.skeptic_gate import pack_skeptic
@@ -335,12 +335,12 @@ def test_skeptic_rejects_identifier_free_risks():
     assert validate_verdict(concrete, pack=pack)["verdict"] == "PASS"
 
 
-# --- L7: cooldown scope, channel buckets, dual budgets -------------------
+
 
 def test_cooldown_is_dataset_scoped():
     from wqb_harness.core.expr_shape import compute_memory_landscape
 
-    # 2-3f/ts/grp+xsec is a LEGAL RA target bucket, so it can be cooled down.
+
     expr = "group_rank(ts_rank(close, 20), subindustry) - zscore(volume)"
     rows = [
         {"alpha_id": f"A{i}", "expression": expr,
@@ -349,7 +349,7 @@ def test_cooldown_is_dataset_scoped():
     ]
     on_old = compute_memory_landscape(rows, dataset_id="oldDS")
     assert on_old["cooldown_buckets"]
-    # A FRESH dataset must not inherit that cooldown.
+
     on_new = compute_memory_landscape(rows, dataset_id="newDS")
     assert on_new["cooldown_buckets"] == []
 
@@ -384,7 +384,7 @@ def test_audit_reserve_survives_discovery_exhaustion(tmp_path):
 
     expr = "rank(ts_delta(close, 5)) + rank(ts_mean(volume, 20)) + rank(ts_std_dev(high, 10))"
 
-    # Discovery pool is full -> blocked.
+
     blocked = run_sim(
         camp, _draft(camp, expr, upgrade=False), channel="RA", live=False,
         mode="explore", fingerprint_db=_fp(tmp_path, "l7"),
@@ -393,7 +393,7 @@ def test_audit_reserve_survives_discovery_exhaustion(tmp_path):
     assert blocked.get("code") == "TRACK_BUDGET_EXHAUSTED"
     assert blocked.get("pool") == "discovery"
 
-    # The SAME run marked as a promotion draws on the audit reserve -> allowed.
+
     promoted = run_sim(
         camp, _draft(camp, expr, upgrade=True), channel="RA", live=False,
         mode="repair", fingerprint_db=_fp(tmp_path, "l7b"),

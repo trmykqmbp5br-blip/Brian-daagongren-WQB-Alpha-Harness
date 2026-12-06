@@ -33,7 +33,7 @@ def test_seed_generator_strips_metadata_filters_banned_and_low_coverage(tmp_path
     recent_date = (now - timedelta(days=10)).isoformat()
     old_dates = [(now - timedelta(days=120 + i * 10)).isoformat() for i in range(3)]
 
-    # Mark f_banned within 90d, and f_heavy as >= 3 old submissions
+
     storage.record_submitted_field_usage(region="USA", field_ids=["f_banned"], alpha_id="A1", submitted_at=recent_date)
     for idx, dt in enumerate(old_dates):
         storage.record_submitted_field_usage(region="USA", field_ids=["f_heavy"], alpha_id=f"H{idx}", submitted_at=dt)
@@ -59,14 +59,14 @@ def test_seed_generator_strips_metadata_filters_banned_and_low_coverage(tmp_path
                         "fields": ["f_good_1", "f_good_2"],
                     },
                     {
-                        # Even if LLM hallucinated a banned field, post-LLM guard blocks it
+
                         "expression": "rank(f_banned)",
                         "hypothesis": "Should be blocked by 90d ban",
                         "economic_mechanism": "Test",
                         "fields": ["f_banned"],
                     },
                     {
-                        # Expression using ONLY heavy fields is dropped
+
                         "expression": "rank(f_heavy)",
                         "hypothesis": "All heavy should be dropped",
                         "economic_mechanism": "Test",
@@ -80,7 +80,7 @@ def test_seed_generator_strips_metadata_filters_banned_and_low_coverage(tmp_path
     pipeline = SeedGeneratorPipeline(adapter, storage, mock_llm)
     summary = pipeline.run("USA", 1, "TOP3000", "fundamental6", category="fundamental")
 
-    # Verify LLM prompt contained ONLY id & description, and excluded f_banned / f_low_cov / f_empty_desc
+
     assert len(mock_llm.call_history) == 1
     sent_fields = _extract_fields_block_from_prompt(mock_llm.call_history[0]["user_prompt"])
     sent_ids = {f["id"] for f in sent_fields}
@@ -121,7 +121,7 @@ def test_seed_generator_expands_vector_fields_up_to_3_variants(tmp_path: Path) -
     pipeline = SeedGeneratorPipeline(adapter, storage, mock_llm)
     summary = pipeline.run("USA", 1, "TOP3000", "news12")
 
-    # AST repaired ts_avg(..., window=5) -> ts_mean(..., 5) AND expanded bare VECTOR field into 3 scalar seeds
+
     assert summary.syntax_repaired_count == 1
     assert summary.vec_expanded_count == 3
     assert summary.inserted_seed_count == 3

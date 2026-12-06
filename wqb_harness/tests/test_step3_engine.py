@@ -66,7 +66,7 @@ def test_session_cache_double_check_and_invalidate(tmp_path, monkeypatch):
     monkeypatch.setattr("wqb_harness.core.auth.create_session", fake_create)
     s1 = create_session_cached({}, cache_path=cache, session_factory=FakeSession)
     s2 = create_session_cached({}, cache_path=cache, session_factory=FakeSession)
-    assert calls["n"] == 1  # second call reused the cache (double-check)
+    assert calls["n"] == 1
     assert s2.cookies.get("sid") == "abc"
     assert invalidate_session_cache(cache) is True
     assert _load_cached_cookies(cache, 1e9) is None
@@ -81,7 +81,7 @@ def test_precheck_then_sim_does_not_self_kill(tmp_path):
     first = precheck_from_file(draft, channel="PPA", fingerprint_db=fp)
     assert first.ok is True
     second = run_sim(camp, draft, channel="PPA", fingerprint_db=fp)
-    assert second["ok"] is True, second  # must NOT be an MD5 self-kill
+    assert second["ok"] is True, second
 
 
 def test_index_has_region_and_sanitizes_tsv(tmp_path):
@@ -97,9 +97,9 @@ def test_index_has_region_and_sanitizes_tsv(tmp_path):
     header = lines[0].split("\t")
     assert "region" in header and "universe" in header and "delay" in header
     row = dict(zip(header, lines[1].split("\t")))
-    # Default sim region from settings.yaml; explicit regions flow through too.
+
     assert row["region"] == "USA"
     assert row["universe"] == "TOP3000"
     assert row["delay"] == "1"
-    # No row may contain a raw tab/newline beyond the column separators.
+
     assert all(len(line.split("\t")) == len(header) for line in lines)

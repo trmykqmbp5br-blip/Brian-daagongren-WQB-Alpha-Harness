@@ -45,7 +45,7 @@ def test_region_chapter_is_scoped_to_its_region() -> None:
 
     assert "region_glb" not in deu, "a DEU run must not pay for the GLB chapter"
     assert "region_glb" in glb
-    # The generic handbooks apply everywhere.
+
     assert {"routing_and_genius", "expression_hygiene_and_tuning"} <= deu
 
 
@@ -58,7 +58,7 @@ def test_rulebooks_reach_the_pyramid_context() -> None:
     names = [r["name"] for r in ctx["rulebooks"]]
     assert "region_glb" in names
     assert all(isinstance(r["content"], str) and r["content"] for r in ctx["rulebooks"])
-    # The original 4 levels must be untouched.
+
     for level in (
         "level1_slot_and_syntax",
         "level2_vertical_playbooks",
@@ -81,7 +81,7 @@ def test_every_station_prompt_points_at_the_rulebooks() -> None:
     from wqb_harness.pipelines.auto_task_runner import _system_prompt_for
 
     for task_type in (
-        # seed_generation is intentionally minimal (GM/AEGIS cold start): no rulebooks.
+
         "hypothesis_spec",
         "symptom_optimization",
         "evolve_plan",
@@ -92,8 +92,8 @@ def test_every_station_prompt_points_at_the_rulebooks() -> None:
         prompt = _system_prompt_for(task_type)
         assert "rulebooks" in prompt, task_type
 
-    # GM/AEGIS cold start: seed prompts must stay minimal and explicitly NOT
-    # promise rulebooks that the envelope deliberately omits.
+
+
     seed_prompt = _system_prompt_for("seed_generation")
     assert "1-2 field" in seed_prompt and "2-4 basic ops" in seed_prompt
     assert "NO rulebooks" in seed_prompt
@@ -114,7 +114,7 @@ def test_station3_requires_the_ablation() -> None:
         yearly_stats=[],
     )
     assert "ABLATION" in sys_prompt.upper()
-    # Optional in the schema so older task results still validate.
+
     item = FinalReviewResponse(
         economic_explanation="e",
         high_value_meaning="h",

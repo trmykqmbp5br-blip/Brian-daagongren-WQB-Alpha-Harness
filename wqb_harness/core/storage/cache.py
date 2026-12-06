@@ -160,9 +160,9 @@ class CacheMixin:
             return False
         stamp = str(row["updated_at"] or "")
         try:
-            # SQLite CURRENT_TIMESTAMP is "YYYY-MM-DD HH:MM:SS" (naive UTC, no T).
+
             observed = _parse_iso_datetime(stamp) if stamp else None
-        except Exception:  # noqa: BLE001
+        except Exception:
             observed = None
         if observed is None:
             return False

@@ -123,9 +123,9 @@ def chunk_expressions(
     if not exprs:
         return [], []
     floor = max(1, int(min_size))
-    # ``size`` below the floor cannot produce legal batches on its own: clamp it up.
-    # (Without this, size=1/floor=2 emitted length-1 batches - the exact case Bug 5
-    # flagged - even though the infinite-loop half of that bug was already fixed.)
+
+
+
     step = max(floor, int(size))
     batches: list[list[str]] = []
     idx = 0
@@ -136,11 +136,11 @@ def chunk_expressions(
         take = min(step, left)
         tail = left - take
         if 0 < tail < floor:
-            # Never emit a sub-minimum batch: hand expressions from THIS batch to the
-            # tail so the leftover grows into a legal batch (11 -> 9 + 2, not 10 + 1).
-            # The borrow is only taken when the donor batch still clears ``floor``
-            # afterwards; otherwise (size < 2*floor) borrowing would itself create a
-            # single-expression batch - or, with take reaching 0, spin forever.
+
+
+
+
+
             borrow = floor - tail
             if take - borrow >= floor:
                 take -= borrow

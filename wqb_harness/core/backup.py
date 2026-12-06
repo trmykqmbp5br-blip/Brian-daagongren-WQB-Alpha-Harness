@@ -38,14 +38,14 @@ def backup_sqlite(
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     suffix = "_" + tag if tag else ""
     backup_path = target_dir / (src.stem + "_" + timestamp + suffix + ".db")
-    # Multiple backups in the same second: append a numeric suffix.
+
     collision = 1
     while backup_path.exists():
         backup_path = target_dir / (
             src.stem + "_" + timestamp + suffix + "_" + str(collision) + ".db"
         )
         collision += 1
-    # Online backup: works even while other connections hold WAL locks.
+
     source = sqlite3.connect("file:" + str(src) + "?mode=ro", uri=True)
     try:
         destination = sqlite3.connect(str(backup_path))
@@ -58,7 +58,7 @@ def backup_sqlite(
 
     logger.info("SQLite backup created: %s", backup_path)
 
-    # Retention: keep only the newest keep backups of the same stem.
+
     pattern = src.stem + "_*.db"
     backups = sorted(
         target_dir.glob(pattern),
@@ -69,7 +69,7 @@ def backup_sqlite(
         try:
             stale.unlink()
             logger.info("Removed stale backup: %s", stale)
-        except OSError as exc:  # pragma: no cover - defensive cleanup
+        except OSError as exc:
             logger.warning("Could not remove stale backup %s: %s", stale, exc)
 
     return backup_path

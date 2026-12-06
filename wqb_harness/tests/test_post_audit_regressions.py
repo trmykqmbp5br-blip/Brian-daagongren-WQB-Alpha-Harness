@@ -29,9 +29,9 @@ from wqb_harness.core.storage import StorageManager
 CFG = load_settings()
 
 
-# ---------------------------------------------------------------------------
-# Bug 5: chunk_expressions invariants
-# ---------------------------------------------------------------------------
+
+
+
 
 def test_chunk_never_emits_sub_minimum_batch() -> None:
     """Bug 5: size=2 with 3 items must not produce a length-1 batch."""
@@ -58,9 +58,9 @@ def test_chunk_absorbs_tail_instead_of_dropping() -> None:
     assert tail == []
 
 
-# ---------------------------------------------------------------------------
-# Bug 1: ingest_evolve_task must not NameError on Rule A/B candidates
-# ---------------------------------------------------------------------------
+
+
+
 
 def test_ingest_evolve_task_defines_min_batch_size() -> None:
     """Bug 1: the name used to live only in build_evolve_wave."""
@@ -70,13 +70,13 @@ def test_ingest_evolve_task_defines_min_batch_size() -> None:
 
     src = inspect.getsource(aep.ingest_evolve_task)
     assert "min_batch_size = batch_bounds(full_cfg, reg_u)[0]" in src
-    # The A/B packer must be the one that consumes it.
+
     assert "chunk_expressions(" in src
 
 
-# ---------------------------------------------------------------------------
-# Bug 3: GLB Rule C must split 8 slots into 5 + 3
-# ---------------------------------------------------------------------------
+
+
+
 
 def _glb_slot_split() -> list[list[int]]:
     c_min, c_default, c_max = bp.batch_bounds(CFG, "GLB")
@@ -90,7 +90,7 @@ def test_glb_rule_c_split_is_five_plus_three() -> None:
     """Bug 3: a GLB 6+2 prescription is 8 slots but GLB caps a task at 5."""
     groups = _glb_slot_split()
     assert [len(g) for g in groups] == [5, 3]
-    # Every piece must survive the loader's own validation.
+
     for group in groups:
         assert BP_OK("GLB", len(group))
 
@@ -107,9 +107,9 @@ def test_non_glb_rule_c_keeps_eight_slots_together() -> None:
     assert [len(g) for g in groups] == [8]
 
 
-# ---------------------------------------------------------------------------
-# Bug 4: SelfCorr band (0.45 advisory, 0.50 hard)
-# ---------------------------------------------------------------------------
+
+
+
 
 def _insert_alpha(st: StorageManager, alpha_id: str, *, self_corr: float) -> None:
     with st._connect() as conn:
@@ -140,7 +140,7 @@ def test_self_corr_in_advisory_band_is_not_vetoed(tmp_path: Path) -> None:
     rec = next(r for r in res["scored"] if r["alpha_id"] == "BAND")
     assert not any("SELF_CORR_VETO" in reason for reason in rec["demote_reasons"]), rec["demote_reasons"]
     assert rec["tier"] == "A"
-    # Still surfaced as an advisory, just never as a veto.
+
     assert any("strict_band" in w for w in rec.get("warnings") or [])
 
 
@@ -167,9 +167,9 @@ def test_submitter_and_ranker_agree_on_the_self_corr_ceiling() -> None:
     assert "self_corr_ceiling = self_corr_hard_max(full_cfg)" in src
 
 
-# ---------------------------------------------------------------------------
-# Bug 2: web server logger
-# ---------------------------------------------------------------------------
+
+
+
 
 def test_web_server_defines_a_logger() -> None:
     """Bug 2: the failure paths called logger.warning with no logger defined."""
@@ -177,7 +177,7 @@ def test_web_server_defines_a_logger() -> None:
 
     assert hasattr(server, "logger")
     assert server.logger.name == "wqb_harness.web_server"
-    # And the two failure branches still route through it.
+
     import inspect
 
     src = inspect.getsource(server)
@@ -185,9 +185,9 @@ def test_web_server_defines_a_logger() -> None:
     assert 'logger.warning("[Web] dataset catalogue fetch failed' in src
 
 
-# ---------------------------------------------------------------------------
-# Extra: offline adapter must mirror the live adapter contract
-# ---------------------------------------------------------------------------
+
+
+
 
 def test_dry_run_adapter_matches_live_batch_window_and_blue_signature(tmp_path: Path) -> None:
     from wqb_harness.pipelines.run_phase2 import DryRunWQBAdapter
@@ -195,19 +195,19 @@ def test_dry_run_adapter_matches_live_batch_window_and_blue_signature(tmp_path: 
     adapter = DryRunWQBAdapter(data_dir=tmp_path, config=CFG)
     settings = SimSettings(region="DEU", universe="TOP500", delay=1, neutralization="INDUSTRY")
 
-    # 3 expressions is inside the live 2..10 window, so the dry run must accept it.
+
     assert len(adapter.submit_multi_simulation(["rank(f1)", "rank(f2)", "rank(f3)"], settings)) == 3
 
     with pytest.raises(ValueError):
         adapter.submit_multi_simulation(["rank(f1)"], settings)
 
-    # Keyword must exist or a live-shaped test dies with TypeError.
+
     assert adapter.mark_alpha_blue("X", "d", i_authorize_color_write=True) is True
 
 
-# ---------------------------------------------------------------------------
-# Spec 2026-12-03: remaining bugs (4A/5/6/7/8) — regression pins
-# ---------------------------------------------------------------------------
+
+
+
 
 def test_orchestrator_priority_final_audit_precedes_distill(tmp_path: Path) -> None:
     """FINAL_AUDIT must win over a distillation backlog (submission window is time-critical)."""
@@ -239,7 +239,7 @@ def test_orchestrator_two_quick_candidates_trigger_promote(tmp_path: Path) -> No
     from wqb_harness.core.task_exchange import TaskExchange
     from wqb_harness.pipelines.orchestrator import compute_next_action
 
-    cfg = json.loads(json.dumps(CFG))  # isolate from other tests mutating the shared CFG
+    cfg = json.loads(json.dumps(CFG))
     min_batch = bp.batch_bounds(cfg, "DEU")[0]
     assert min_batch == 2
     st = StorageManager(db_path=tmp_path / "state.db", config=cfg)
@@ -261,8 +261,8 @@ def test_orchestrator_two_quick_candidates_trigger_promote(tmp_path: Path) -> No
                 "VALUES (?,?,?,?,'DEU','TOP500',1,'INDUSTRY',6,0.03,'QUICK_CANDIDATE',1.5,1.1)",
                 (f"q{i}", f"QC{i}", f"rank(f{i+1})", f"rank(f{i+1})"),
             )
-    # Two candidates must be enough to reach the promotion gate. The old < 4 gate
-    # skipped it entirely; now it is attempted and either promotes or records a summary.
+
+
     res = compute_next_action(st, ex, region="DEU", delay=1, dataset_id="model109", cfg=cfg)
     assert res["stage"] in {"PROMOTE_QUICK", "COMPILE_SEEDS", "PREPARE_HYPOTHESIS", "PREPARE_SEEDS"}
     if res["stage"] != "PROMOTE_QUICK":
@@ -298,7 +298,7 @@ def test_station1_abandon_records_preferred_verdict(tmp_path: Path) -> None:
     src = inspect.getsource(hc.ingest_hypothesis_task)
     assert 'verdict="preferred"' in src
     assert 'reason=f"preferred over {requested_ds}:' in src
-    assert "recommended_ds" not in src  # the old dead variable is gone
+    assert "recommended_ds" not in src
 
 
 def test_stations_inject_kb_pyramid_in_envelope_context(tmp_path: Path) -> None:
@@ -311,7 +311,7 @@ def test_stations_inject_kb_pyramid_in_envelope_context(tmp_path: Path) -> None:
         src = inspect.getsource(mod)
         assert "build_pyramid_context(" in src
         assert "query_hint=" in src
-    # The distiller must use a real delay source, not hard-code 1.
+
     assert "envelope_delay" in inspect.getsource(delta_distiller.DeltaDistillerPipeline.prepare_distill)
 
 
@@ -337,9 +337,9 @@ def test_station1_prompt_prioritizes_clean_signals() -> None:
     assert "obey Lesson 61 slot constraints" not in prompt
 
 
-# ---------------------------------------------------------------------------
-# Follow-ups from deliberately NOT reintroducing Task 4B (dataset auto-skip)
-# ---------------------------------------------------------------------------
+
+
+
 
 def test_handoff_surfaces_ai_dataset_verdicts(tmp_path: Path) -> None:
     """Handoff must show the auditable abandon/preferred evidence to the operator."""
@@ -378,15 +378,15 @@ def test_orchestrator_warns_on_auto_selected_abandoned_dataset(tmp_path: Path) -
     assert "warning" in res
     assert "abandon" in res["warning"]
 
-    # Explicit --dataset is authoritative: never warn/override an operator choice.
+
     res2 = compute_next_action(
         st, ex, region="DEU", delay=1, dataset_id="model109", cfg=cfg,
     )
     assert "warning" not in res2
 
-# ---------------------------------------------------------------------------
-# GM/AEGIS rearchitecture spec: cold start, thresholds, handoff observability
-# ---------------------------------------------------------------------------
+
+
+
 
 def test_orchestrator_defaults_to_prepare_seeds_on_cold_start(tmp_path: Path) -> None:
     """Empty seed pool must emit PREPARE_SEEDS; hypothesis mode stays opt-in."""
@@ -468,9 +468,9 @@ def test_enhancer_imports_still_intact() -> None:
 
     assert SimBudgetTracker is not None and TieredEnhancerPipeline is not None
 
-# ---------------------------------------------------------------------------
-# QUICK_AMPLIFY + handoff low-signal false-positive patch
-# ---------------------------------------------------------------------------
+
+
+
 
 def _pnl_for_amplify(days: int = 40, seed: int = 7) -> dict[str, float]:
     import math
@@ -480,7 +480,7 @@ def _pnl_for_amplify(days: int = 40, seed: int = 7) -> dict[str, float]:
     cum = 0.0
     start = date(2025, 1, 1)
     for i in range(days):
-        # Deterministic pseudo-random walk: different seeds give |corr| < 0.50.
+
         cum += (((i * (seed + 3)) % 11) - 5) * 0.07
         out[(start + timedelta(days=i)).isoformat()] = cum
     return out

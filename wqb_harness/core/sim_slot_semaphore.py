@@ -36,10 +36,10 @@ logger = logging.getLogger("wqb_harness.sim_slot")
 
 _DEFAULT_TOKEN_DIR = DEFAULT_DATA_DIR / "sim_slots"
 
-# A held token is refreshed by a heartbeat thread every _HEARTBEAT_S seconds.
-# If the owner dies the heartbeat stops, so the token goes stale after
-# _STALE_AFTER_S and is reaped. This is the backstop for PID REUSE: a recycled
-# PID would make _pid_alive() say "alive" forever.
+
+
+
+
 _HEARTBEAT_S = 60.0
 _STALE_AFTER_S = 900.0
 
@@ -59,7 +59,7 @@ def _pid_alive(pid: int) -> bool:
             kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
             handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
             if not handle:
-                # Access denied still proves the process exists.
+
                 return ctypes.get_last_error() == ERROR_ACCESS_DENIED
             try:
                 code = wintypes.DWORD()
@@ -93,7 +93,7 @@ def _pid_alive_tasklist(pid: int) -> bool:
         ).stdout or ""
     except Exception:
         return True
-    # CSV rows look like: "python.exe","15800","Console","1","45,678 K"
+
     for line in out.splitlines():
         fields = [f.strip().strip('"') for f in line.split(",")]
         if len(fields) >= 2 and fields[1] == str(int(pid)):
@@ -113,19 +113,19 @@ class SimSlotSemaphore:
         self.max_slots = max(1, int(max_slots))
         self.token_dir = Path(token_dir) if token_dir else _DEFAULT_TOKEN_DIR
         self.token_dir.mkdir(parents=True, exist_ok=True)
-        # Never allow a staleness window shorter than the heartbeat cadence: with
-        # stale_after < heartbeat a LIVE owner looks stale between beats and the
-        # reaper would steal its slot, breaking the mutual exclusion it exists for.
+
+
+
         self.heartbeat_s = max(0.0, float(heartbeat_s))
         self.stale_after_s = max(float(stale_after_s), self.heartbeat_s * 2.0, 1.0)
         self._hb: dict[Path, tuple[threading.Event, threading.Thread]] = {}
         self._hb_lock = threading.Lock()
 
-    # -- token introspection ------------------------------------------------
+
     def _live_tokens(self) -> list[Path]:
         try:
             return [p for p in self.token_dir.glob("slot_*.token") if p.is_file()]
-        except OSError:  # directory removed under us
+        except OSError:
             return []
 
     def _ensure_dir(self) -> None:
@@ -182,13 +182,13 @@ class SimSlotSemaphore:
             )
         return rows
 
-    # -- stale reaping ------------------------------------------------------
+
     def reap_stale(self) -> int:
         """Delete tokens whose owner is gone or whose heartbeat has lapsed."""
         reaped = 0
         for p in self._live_tokens():
             with self._hb_lock:
-                if p in self._hb:      # we own it; never reap ourselves
+                if p in self._hb:
                     continue
             pid, _ts = self._read_owner(p)
             try:
@@ -208,7 +208,7 @@ class SimSlotSemaphore:
                 pass
         return reaped
 
-    # -- heartbeat ----------------------------------------------------------
+
     def _start_heartbeat(self, token: Path) -> None:
         if self.heartbeat_s <= 0:
             return
@@ -216,11 +216,11 @@ class SimSlotSemaphore:
 
         def _beat() -> None:
             while not stop.wait(self.heartbeat_s):
-                # Refresh only the MTIME. `write_text` would open(path, "w"), and if the
-                # main thread had just released the slot, that would RECREATE the token -
-                # or worse, clobber a slot another worker had already claimed with
-                # O_EXCL. os.utime on a deleted path raises FileNotFoundError and the
-                # thread exits, which is exactly the behaviour we want.
+
+
+
+
+
                 try:
                     os.utime(token, None)
                 except OSError:
@@ -238,13 +238,13 @@ class SimSlotSemaphore:
             return
         stop, thread = entry
         stop.set()
-        # Join BEFORE release() unlinks, so no beat can race the deletion.
+
         try:
             thread.join(timeout=1.0)
-        except RuntimeError:  # pragma: no cover - joining self is not possible
+        except RuntimeError:
             pass
 
-    # -- acquisition --------------------------------------------------------
+
     def _try_take(self, index: int) -> Path | None:
         """Atomically claim slot ``index``. Returns None when it is already held."""
         token = self.token_dir / ("slot_%d.token" % int(index))
@@ -283,8 +283,8 @@ class SimSlotSemaphore:
                 if token is not None:
                     self._start_heartbeat(token)
                     return token
-            # Every slot looks taken. Clear out owners that are provably gone, then
-            # retry immediately: a crashed worker must not block us for the full timeout.
+
+
             if self.reap_stale() > 0:
                 continue
             if time.monotonic() >= deadline:
@@ -295,7 +295,7 @@ class SimSlotSemaphore:
         self._stop_heartbeat(Path(token))
         try:
             Path(token).unlink(missing_ok=True)
-        except OSError:  # pragma: no cover - defensive
+        except OSError:
             pass
 
     @contextmanager
@@ -327,7 +327,7 @@ class SimSlotSemaphore:
                     for tok in held:
                         self.release(tok)
                 return
-            # Not enough slots: release immediately (no deadlock hold) and retry.
+
             for tok in held:
                 self.release(tok)
             if self.reap_stale() > 0:
@@ -335,8 +335,8 @@ class SimSlotSemaphore:
             if time.monotonic() >= deadline:
                 yield []
                 return
-            # Randomized backoff breaks the symmetric retry loop: without jitter
-            # two GLB workers release/retry in lockstep forever.
+
+
             backoff = random.uniform(0.01, 0.25)
             time.sleep(min(backoff, max(0.0, deadline - time.monotonic())))
 

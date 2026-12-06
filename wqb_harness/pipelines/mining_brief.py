@@ -35,8 +35,8 @@ def build_mining_brief(
     remaining_quota = quota.remaining_today()
 
     gate_cfg = full_cfg.get("expression_gate") or {}
-    # P1-3: Tier A / Tier B counts follow family_strategy.pc_hard_max instead of a
-    # duplicated 0.70 literal (which drifted from the submission gate).
+
+
     pc_ceiling = pc_hard_max(full_cfg)
     batch_min, batch_default, batch_max = batch_bounds(full_cfg, reg)
     guardrails = {
@@ -152,7 +152,7 @@ def build_mining_brief(
             ]
 
     import sys
-    py_exe = f'"{sys.executable}"'  # FIX: use the active interpreter, never a hardcoded path
+    py_exe = f'"{sys.executable}"'
     commands = {
         "sync_fields": f"& {py_exe} -m wqb_harness.pipelines.harness_cli sync-fields --targets DEU/1/TOP500,DEU/0/TOP500",
         "inspect_dataset_fields": f"& {py_exe} -m wqb_harness.pipelines.harness_cli mining-brief --region {reg} --delay {dly} --dataset <dataset_id>",

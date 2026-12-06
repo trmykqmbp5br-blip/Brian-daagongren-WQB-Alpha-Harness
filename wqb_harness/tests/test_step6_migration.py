@@ -45,7 +45,7 @@ def test_proceed_pack_passes_with_two_risks():
         "risks": ["risk one", "risk two"],
     }
     assert validate_verdict(verdict, pack=pack)["verdict"] == "PASS"
-    # Tampered hash -> REJECT (producer cannot rewrite)
+
     verdict["pack_sha256"] = "0" * 64
     assert validate_verdict(verdict, pack=pack)["verdict"] == "REJECT"
 

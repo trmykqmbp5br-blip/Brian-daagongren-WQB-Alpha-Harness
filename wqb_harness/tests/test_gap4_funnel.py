@@ -10,12 +10,12 @@ from wqb_harness.pipelines.verify_active import VerifyResult, parse_alpha_detail
 
 
 def test_triangle_lower_bound():
-    # y=1, pc=0.5 -> bound = 0.5; y=0.9, pc=0.7 -> ~0.34
+
     assert abs(lower_bound_prod_corr(1.0, 0.5) - 0.5) < 1e-9
     assert lower_bound_prod_corr(0.9, 0.7) < 0.5
     assert lower_bound_prod_corr(2.0, 0.5) is None
     assert should_skip_platform_pc([0.8, 0.75], 0.70) is True
-    assert should_skip_platform_pc([0.8, 0.6], 0.70) is True  # any() semantics
+    assert should_skip_platform_pc([0.8, 0.6], 0.70) is True
     assert should_skip_platform_pc([], 0.70) is False
 
 
@@ -53,7 +53,7 @@ def test_ppa_order_and_cap():
         "DUAL": {"POWER_POOL:POWER_POOL_ELIGIBLE", "DATA_USAGE:SINGLE_DATA_SET"},
     }
     assert order_ppa_submissions(["PURE", "DUAL"], classes) == ["DUAL", "PURE"]
-    # P2-3: 10 pure-PPA alphas fill the cap exactly; only 11 is over the line.
+
     assert pure_ppa_cap_blocked({f"P{i}": {"POWER_POOL:POWER_POOL_ELIGIBLE"} for i in range(10)}) is False
     assert pure_ppa_cap_blocked({f"P{i}": {"POWER_POOL:POWER_POOL_ELIGIBLE"} for i in range(11)}) is True
     assert pure_ppa_cap_blocked(classes) is False

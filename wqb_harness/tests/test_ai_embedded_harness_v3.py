@@ -29,8 +29,8 @@ from wqb_harness.pipelines.seed_generator import compile_pending_seeds_to_wave
 
 def _cfg() -> dict[str, Any]:
     cfg = load_settings()
-    # Preserve the legacy cold-start contract asserted in this module: the default
-    # discovery mode is now PREPARE_SEEDS, so pin the thematic path explicitly.
+
+
     cfg.setdefault("harness", {})["default_discovery_mode"] = "hypothesis"
     return cfg
 
@@ -86,7 +86,7 @@ def test_envelope_sha256_integrity_and_tamper_rejection(tmp_path: Path) -> None:
     loaded = ex.load_envelope(tp)
     assert loaded.envelope_sha256 == env.envelope_sha256
 
-    # Tamper payload and verify load_envelope rejects
+
     raw = json.loads(tp.read_text(encoding="utf-8"))
     raw["payload"]["fields"].append({"id": "tampered", "description": "bad"})
     tp.write_text(json.dumps(raw), encoding="utf-8")
@@ -98,7 +98,7 @@ def test_wave_seal_blocks_unsealed_wave_and_unwraps_compile_seeds_dict(tmp_path:
     st = _mk_storage(tmp_path)
     _seed_fields(st, [("f1", "MATRIX", "ds1"), ("f2", "MATRIX", "ds1"), ("f3", "MATRIX", "ds1"), ("f4", "MATRIX", "ds1")])
 
-    # 1. compile-seeds returns {"batches": [...]} wrapper dict with sealed batches
+
     with st._connect() as conn:
         for i in range(1, 5):
             conn.execute(
@@ -117,7 +117,7 @@ def test_wave_seal_blocks_unsealed_wave_and_unwraps_compile_seeds_dict(tmp_path:
     assert len(unwrapped) == 1
     assert unwrapped[0]["batch_seal"]
 
-    # 2. Unsealed hand-written wave JSON is blocked by --require-seal
+
     unsealed_path = tmp_path / "hand_wave.json"
     unsealed_path.write_text(
         json.dumps([
@@ -132,7 +132,7 @@ def test_wave_seal_blocks_unsealed_wave_and_unwraps_compile_seeds_dict(tmp_path:
     rc_wave = harness_main(["run-wave", "--dry-run", "--db-path", str(st.db_path), "--wave", str(unsealed_path), "--require-seal"])
     assert rc_wave == 2
 
-    # 3. Un-enveloped spec is blocked by compile-spec --require-envelope
+
     raw_spec = tmp_path / "raw_spec.json"
     raw_spec.write_text(json.dumps({"region": "DEU", "dataset_id": "ds1", "pillars": {"p1": ["f1"]}}), encoding="utf-8")
     rc_spec = harness_main([
@@ -147,8 +147,8 @@ def test_pyramid_kb_context_and_prepare_ingest_hypothesis_station1(tmp_path: Pat
     _seed_fields(st, [("f1", "MATRIX", "ds1"), ("f2", "MATRIX", "ds1"), ("f3", "MATRIX", "ds1"), ("f4", "MATRIX", "ds1")])
     kb = KBStore(config=_cfg())
     pyr = kb.build_pyramid_context(region="DEU", delay=1, category="model", slot_type="PURE_ATOM", query_hint="ds1")
-    # The four Pyramid levels, plus the kb/rules handbooks that AGENTS.md points at
-    # (they used to be prose only, so an embedded AI never saw them).
+
+
     assert set(pyr.keys()) == {
         "level1_slot_and_syntax",
         "level2_vertical_playbooks",
@@ -189,7 +189,7 @@ def test_station2_prepare_ingest_evolve_with_prodcorr_feedback_and_delta_distill
     st = _mk_storage(tmp_path)
     _seed_fields(st, [("f1", "MATRIX", "ds1"), ("f2", "MATRIX", "ds1"), ("f3", "MATRIX", "ds2"), ("f4", "MATRIX", "ds2")])
     s = SimSettings(region="DEU", universe="TOP500", delay=1, neutralization="INDUSTRY", decay=6, truncation=0.03)
-    # Seed high-Sharpe mother with PROD_CORRELATION = 0.72 + low-corr Rule B pair
+
     st.record_sim_result(
         SimResult(
             alpha_id="PC_HIGH_1",
@@ -272,16 +272,16 @@ def test_orchestrator_next_action_waiting_for_ai_and_priority_transitions(tmp_pa
     st = _mk_storage(tmp_path)
     ex = TaskExchange(tasks_dir=tmp_path / "tasks", config=_cfg())
 
-    # 1. No cached fields -> SYNC_FIELDS
+
     act1 = compute_next_action(st, ex, region="DEU", delay=1, universe="TOP500", dataset_id="ds1", cfg=_cfg())
     assert act1["stage"] == "SYNC_FIELDS"
 
-    # 2. Seed fields -> PREPARE_HYPOTHESIS
+
     _seed_fields(st, [("f1", "MATRIX", "ds1")])
     act2 = compute_next_action(st, ex, region="DEU", delay=1, universe="TOP500", dataset_id="ds1", cfg=_cfg())
     assert act2["stage"] == "PREPARE_HYPOTHESIS"
 
-    # 3. Pending envelope in workspace/tasks -> WAITING_FOR_AI
+
     env = ex.create_envelope(
         task_type="hypothesis_spec",
         context={"region": "DEU", "dataset_id": "ds1"},
@@ -318,7 +318,7 @@ def test_jobs_symptom_optimize_fixed_and_planner_enqueues_distill(tmp_path: Path
         tier=1,
     )
 
-    # 1. llm=None -> returns WAITING_FOR_AI without FileExchange ImportError
+
     handlers_wait = build_handlers(
         adapter_factory=lambda: None,
         llm_factory=lambda: None,
@@ -330,7 +330,7 @@ def test_jobs_symptom_optimize_fixed_and_planner_enqueues_distill(tmp_path: Path
     assert res_wait["status"] == "WAITING_FOR_AI"
     assert Path(res_wait["task_path"]).is_file()
 
-    # 2. Planner.tick() enqueues distill when undistilled breakthrough exists
+
     st.record_optimization_run(
         task_id="t1",
         region="DEU",

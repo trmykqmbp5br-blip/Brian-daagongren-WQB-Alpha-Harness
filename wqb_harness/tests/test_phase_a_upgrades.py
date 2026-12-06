@@ -42,17 +42,17 @@ def test_dynamic_official_operator_signatures_and_temporal_windows() -> None:
     assert sigs["max"].variadic is True
     assert "std" in sigs["winsorize"].optional_keywords
 
-    # Missing required window arg -> rejected
+
     bad_arity = repair_and_validate("ts_mean(close)", operators_registry_path=reg_path)
     assert bad_arity.valid is False
     assert any("requires at least 2" in e for e in bad_arity.errors)
 
-    # Hallucinated keyword arg -> rejected
+
     bad_kw = repair_and_validate("winsorize(close, bogus_kw=3)", operators_registry_path=reg_path)
     assert bad_kw.valid is False
     assert any("invalid keyword" in e for e in bad_kw.errors)
 
-    # Scalar constant `+ 7` must NOT be mistaken for a temporal lookback window
+
     wins = extract_temporal_windows("ts_mean(close, 21) + 7", operators_registry_path=reg_path)
     assert wins == [21]
     assert estimate_operator_count("rank(ts_mean(close, 21) + 7)") == 3
@@ -126,7 +126,7 @@ def test_inflight_batch_crash_recovery_avoids_duplicate_post(tmp_path: Path) -> 
     exprs = ["rank(a)", "rank(b)", "rank(c)", "rank(d)"]
     settings = SimSettings(region="USA", delay=1, universe="TOP3000", neutralization="SUBINDUSTRY")
 
-    # Pre-seed an IN_FLIGHT record simulating a prior crash right after POST returned Location
+
     import hashlib, json as _json, re as _re
     ident = _json.dumps(
         {"expressions": [_re.sub(r"\s+", "", e) for e in exprs], "settings": settings.to_wqb_payload()},
@@ -143,13 +143,13 @@ def test_inflight_batch_crash_recovery_avoids_duplicate_post(tmp_path: Path) -> 
 
     results = adapter.submit_multi_simulation(exprs, settings)
     assert len(results) == 4
-    # Crucial: zero POST calls because IN_FLIGHT Location URL was recovered via GET!
+
     assert sess.post_calls == 0
     assert storage.get_inflight_batch(bhash)["status"] == "COMPLETED"
 
 
 def test_optimization_guard_stage_a_atom_lock_and_negative_flip() -> None:
-    # Pure window tweak on weak parent (Sharpe 1.10 < 1.40) -> blocked in Stage A
+
     assert is_pure_parameter_finetune("ts_rank(rev / assets, 20)", "ts_rank(rev / assets, 60)") is True
     ok, errs, _ = check_candidate_optimization_guard(
         parent_expr="ts_rank(rev / assets, 20)",
@@ -161,7 +161,7 @@ def test_optimization_guard_stage_a_atom_lock_and_negative_flip() -> None:
     assert ok is False
     assert any("Stage A forbids pure parameter fine-tuning" in e for e in errs)
 
-    # Structural upgrade with cross-dataset field when ATOM lock is active -> blocked
+
     ok_atom, errs_atom, _ = check_candidate_optimization_guard(
         parent_expr="ts_rank(rev / assets, 20)",
         child_expr="winsorize(ts_rank(rev / assets, 20) + est_eps, std=3)",
@@ -173,7 +173,7 @@ def test_optimization_guard_stage_a_atom_lock_and_negative_flip() -> None:
     assert ok_atom is False
     assert any("ATOM single-dataset lock" in e for e in errs_atom)
 
-    # Strong negative signal -> flipped automatically
+
     neg_sim = SimResult(
         alpha_id="NEG01",
         expression="ts_delta(rev, 5)",
@@ -192,7 +192,7 @@ def test_portfolio_marginal_sharpe_and_2y_decay_and_anti_false_positive_blocker(
         "OS1": {f"2024-01-{d:02d}": float(d * 1.0 + (d % 2) * 0.2) for d in range(1, 25)},
         "OS2": {f"2024-01-{d:02d}": float(d * 0.8 - (d % 3) * 0.1) for d in range(1, 25)},
     }
-    # Complementary upward candidate PnL
+
     cand_pnl = {f"2024-01-{d:02d}": float(d * 1.5 + (d % 3) * 0.15) for d in range(1, 25)}
     cmp_res = compute_portfolio_marginal_sharpe(cand_pnl, os_pnls)
     assert cmp_res["os_count"] == 2
@@ -208,7 +208,7 @@ def test_portfolio_marginal_sharpe_and_2y_decay_and_anti_false_positive_blocker(
     assert any("17" in w for w in diag["warnings"])
     assert any("20%-40%" in w for w in diag["warnings"])
 
-    # Anti-false-positive blocker: weak parent (<1.0) ignored, and single parent not promoted when min_distinct_parents=2
+
     storage = StorageManager(db_path=tmp_path / "state.db")
     kb = KBStore(kb_dir=tmp_path / "kb")
     distiller = DeltaDistillerPipeline(storage, kb, TaskExchange(tasks_dir=tmp_path / "tasks"))
@@ -221,7 +221,7 @@ def test_portfolio_marginal_sharpe_and_2y_decay_and_anti_false_positive_blocker(
         "child_alpha_id": "C1",
         "symptom_code": "LOW_MARGIN",
         "tactic_signature": "good_op_on_bad_parent",
-        "parent_sharpe": 0.82,  # < 1.0 -> must NOT increment blocker streak
+        "parent_sharpe": 0.82,
         "child_sharpe": 0.80,
         "parent_margin_bps": 8.0,
         "child_margin_bps": 7.8,

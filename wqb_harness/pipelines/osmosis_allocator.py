@@ -56,11 +56,11 @@ def score_osmosis_targets(
         ).fetchall()
 
     scores: dict[str, float] = {}
-    # P1-4: the platform hard ceiling comes from family_strategy.pc_hard_max, so the
-    # Osmosis weighting cannot silently disagree with the submission gate.
+
+
     ceiling = pc_hard_max(full_cfg)
-    # An unmeasured ProdCorr is MISSING EVIDENCE, not a perfect 0.0. Paying it the full
-    # correlation weight favours exactly the alphas nobody has vetted yet.
+
+
     pc_missing_discount = float(osm_cfg.get("pc_missing_discount", 0.5))
     for aid, expr, sh, fit, mgn, pc, tvr in rows:
         quality = max(0.0, float(sh or 0.0)) * max(0.0, float(fit or 0.0))
@@ -68,7 +68,7 @@ def score_osmosis_targets(
             continue
         margin_bps = normalize_margin_bps(mgn)
         cushion = min(max(margin_bps, 0.0), 45.0) / 45.0
-        # Fewer distinct operators -> less Genius dilution -> higher point efficiency.
+
         try:
             ops = int(measure_expression_complexity(str(expr or "")).genius_distinct_ops)
         except Exception:
@@ -78,11 +78,11 @@ def score_osmosis_targets(
             pc_term = max(0.0, min(1.0, pc_missing_discount))
         elif ceiling > 0.0:
             pc_term = min(1.0, max(0.0, (ceiling - float(pc)) / ceiling))
-        else:  # pragma: no cover - misconfiguration
+        else:
             pc_term = 0.0
-        # P1-4: turnover arrives as a FRACTION (0.15) on the platform but can be stored as
-        # a PERCENT (15.0). Without normalization a 15% alpha scored 0.40/15 = 0.027 and
-        # its Osmosis weight collapsed to almost nothing.
+
+
+
         tvr = float(tvr or 0.0)
         if tvr > 2.0:
             tvr = tvr / 100.0

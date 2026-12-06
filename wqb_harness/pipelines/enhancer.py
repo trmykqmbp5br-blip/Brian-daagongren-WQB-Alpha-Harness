@@ -184,7 +184,7 @@ class TieredEnhancerPipeline:
         )
 
     def _count_promising(self, region: str, dataset_id: str) -> int:
-        # T06: early-stop counts by portfolio_score, not legacy tier thresholds.
+
         min_score = float(self.cfg.get("portfolio_objective", {}).get("min_delta_for_promising", 0.0))
         with self.storage._connect() as conn:
             row = conn.execute(
@@ -210,7 +210,7 @@ class TieredEnhancerPipeline:
         if not candidates:
             return [], 0, 0
 
-        # Canonicalize via ast_corrector and compute MD5
+
         normalized: list[tuple[AlphaCandidate, str, str]] = []
         for cand in candidates:
             try:
@@ -232,7 +232,7 @@ class TieredEnhancerPipeline:
             seen_batch_md5s.add(md5_hash)
             fresh_items.append((cand, canonical, md5_hash))
 
-        # Group by shared_settings signature
+
         grouped: dict[tuple[Any, ...], list[tuple[AlphaCandidate, str, str]]] = defaultdict(list)
         for item in fresh_items:
             grouped[_settings_signature(item[0].settings)].append(item)
@@ -248,9 +248,9 @@ class TieredEnhancerPipeline:
             min_size, region_size, region_max = batch_bounds(self.cfg, region)
             idx = 0
             while idx + min_size <= len(group_items):
-                # Shrink the batch to whatever the remaining budget can pay for, as long
-                # as it still clears min_batch_size - a hard "must fit 10" rule would
-                # strand a 8-sim budget and silently simulate nothing.
+
+
+
                 remaining = max(0, int(budget.max_sims) - int(budget.spent))
                 allow = min(region_size, region_max, remaining)
                 if allow < min_size:
@@ -299,7 +299,7 @@ class TieredEnhancerPipeline:
                     score_result = None
                     if self._baseline is not None and sim.alpha_id and sim.pnl_series:
                         score_result = score_and_store(self.storage, self._baseline, sim, canonical)
-                    # Persist the score-derived status after scoring.
+
                     if (
                         final_status == "SIMULATED"
                         and fail_ra_count == 0
@@ -319,8 +319,8 @@ class TieredEnhancerPipeline:
                         )
                     results.append(sim)
 
-            # A sub-minimum remainder is NEVER degraded to single-sim; stash it for the
-            # next round (a 2-3 expression tail is now a legal batch on its own).
+
+
             if idx < len(group_items):
                 for cand, _, _ in group_items[idx:]:
                     self.deferred_queue.append(cand)
@@ -328,7 +328,7 @@ class TieredEnhancerPipeline:
 
         return results, skipped_md5, deferred_count
 
-    # Backward-compatible alias for external callers using the old Exact-4 name.
+
     _submit_candidates_exact4 = _submit_candidates_batched
 
     def _filter_and_prune_tier(
@@ -372,7 +372,7 @@ class TieredEnhancerPipeline:
                 continue
             alive.append(sim)
 
-        # T06: score-first ordering (None last), then existing guardrails/pruning.
+
         def _score_key(s: SimResult) -> float:
             with self.storage._connect() as conn:
                 row = conn.execute(
@@ -462,7 +462,7 @@ class TieredEnhancerPipeline:
         target_promising = int(phase2_cfg.get("target_promising_count", 5))
         default_max_sims = int(phase2_cfg.get("default_max_sims", 16))
         tracker = budget if budget is not None else SimBudgetTracker(default_max_sims)
-        # T06: baseline computed once per run; each backtest is scored immediately.
+
         self._baseline = PortfolioBaseline.from_storage(self.storage, self.cfg, region=region_upper)
 
         summary = EnhancementSummary(
@@ -474,7 +474,7 @@ class TieredEnhancerPipeline:
         )
         base_settings = self._default_base_settings(region_upper, int(delay), universe_upper, neutralization)
 
-        # ---- Step 3.1: Tier 0 (Bare Signals) ----
+
         pending_seeds = self.storage.fetch_pending_seeds(
             region=region_upper,
             delay=int(delay),
@@ -498,7 +498,7 @@ class TieredEnhancerPipeline:
         if t0_sims or pending_seeds:
             summary.tiers_executed.append(0)
 
-        # Dataset health check on Tier 0 zero-sharpe ratio
+
         max_zero_ratio = float(self.cfg.get("funnel_gates", {}).get("dataset_max_zero_sharpe_ratio", 0.50))
         if len(t0_sims) >= 4:
             zero_count = sum(1 for s in t0_sims if s.sharpe is None or abs(float(s.sharpe)) < 1e-9)
@@ -529,7 +529,7 @@ class TieredEnhancerPipeline:
         if tracker.budget_exhausted or not t0_survivors:
             return self._finalize_summary(summary, tracker, region_upper, dataset_id)
 
-        # ---- Step 3.3a: Tier 1 ----
+
         tier1_templates = list(self.templates.get("tier1_templates", []))
         t1_candidates = self._expand_templates(
             t0_survivors, tier1_templates, dataset_id=dataset_id, summary=summary
@@ -558,7 +558,7 @@ class TieredEnhancerPipeline:
         if tracker.budget_exhausted or not t1_survivors:
             return self._finalize_summary(summary, tracker, region_upper, dataset_id)
 
-        # ---- Step 3.3b: Tier 2 ----
+
         tier2_templates = list(self.templates.get("tier2_templates", []))
         t2_candidates = self._expand_templates(
             t1_survivors, tier2_templates, dataset_id=dataset_id, summary=summary
@@ -587,7 +587,7 @@ class TieredEnhancerPipeline:
         if tracker.budget_exhausted or not t2_survivors:
             return self._finalize_summary(summary, tracker, region_upper, dataset_id)
 
-        # ---- Step 3.3c: Tier 3 (only if promising < target & budget remains) ----
+
         tier3_templates = list(self.templates.get("tier3_templates", []))
         alt_neuts = list(
             self.templates.get("tier3_alt_neutralizations_by_region", {}).get(region_upper, [])

@@ -29,8 +29,8 @@ def test_five_successes_promote_one_slot() -> None:
     c = DynamicConcurrencyController(success_to_promote=5)
     for _ in range(4):
         assert c.record_success() == 3
-    assert c.record_success() == 4       # 5th success -> 4
-    assert c.success_count == 0          # streak reset
+    assert c.record_success() == 4
+    assert c.success_count == 0
     for _ in range(5):
         c.record_success()
     assert c.get_current_concurrent() == 5
@@ -48,13 +48,13 @@ def test_failure_resets_streak_without_promoting() -> None:
     c.record_success()
     c.record_failure_429()
     assert c.success_count == 0
-    assert c.get_current_concurrent() == 1   # 429 collapses to floor
+    assert c.get_current_concurrent() == 1
 
 
 def test_429_collapses_to_floor_and_returns_exponential_wait() -> None:
     c = DynamicConcurrencyController(first_429_wait=100, max_wait=600)
     for _ in range(5):
-        c.record_success()                   # 3 -> 4
+        c.record_success()
     assert c.get_current_concurrent() == 4
     wait0 = c.record_failure_429(retry_count=0)
     assert wait0 == 100
@@ -62,20 +62,20 @@ def test_429_collapses_to_floor_and_returns_exponential_wait() -> None:
     assert c.total_429 == 1
     wait1 = c.record_failure_429(retry_count=1)
     assert wait1 == 200
-    assert c.record_failure_429(retry_count=10) == 600   # capped
+    assert c.record_failure_429(retry_count=10) == 600
 
 
 def test_header_throttling_thresholds() -> None:
     c = DynamicConcurrencyController(success_to_promote=1)
     for _ in range(5):
-        c.record_success()                   # up to 8
+        c.record_success()
     assert c.get_current_concurrent() == 8
     c.update_from_response_header(30)
-    assert c.get_current_concurrent() == 8   # >20: unchanged
+    assert c.get_current_concurrent() == 8
     c.update_from_response_header(20)
-    assert c.get_current_concurrent() == 7   # <=20: -1
+    assert c.get_current_concurrent() == 7
     c.update_from_response_header(10)
-    assert c.get_current_concurrent() == 1   # <=10: collapse to floor (min)
+    assert c.get_current_concurrent() == 1
     assert c.last_remaining == 10
 
 
@@ -91,7 +91,7 @@ def test_backoff_has_jitter_upper_bound() -> None:
         for _ in range(20):
             d = backoff_delay(attempt, base_delay=1, max_delay=60)
             assert 0 <= d <= 60
-    # no-jitter path is deterministic
+
     assert backoff_delay(2, base_delay=1, jitter=False) == 4.0
 
 
@@ -121,4 +121,4 @@ def test_reset_keeps_learned_ceiling() -> None:
     assert c.get_current_concurrent() == 6
     c.reset()
     assert c.success_count == 0
-    assert c.get_current_concurrent() == 6   # learned concurrency is kept
+    assert c.get_current_concurrent() == 6

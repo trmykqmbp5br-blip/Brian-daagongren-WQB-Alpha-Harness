@@ -21,10 +21,10 @@ from wqb_harness.core.task_exchange import atomic_write_text
 from wqb_harness.ledger_digest import refresh_index
 
 
-# P1 §3.2: single-track hard budget. Stored in CURRENT.json["extra"]["budget"]
-# so the snapshot SHA256 (and all existing state governance) stays authoritative.
+
+
 TRACK_BUDGET_EXHAUSTED = "TRACK_BUDGET_EXHAUSTED"
-# Compatibility aliases for the runtime-guardrails contract (a9fd9ca3 patch).
+
 DRY_RUN_BLOCKED_IN_LIVE_CAMPAIGN = "DRY_RUN_IN_LIVE_CAMPAIGN"
 PROBE_BUDGET_EXHAUSTED = "PROBE_LEGS_EXHAUSTED"
 
@@ -49,7 +49,7 @@ def _campaign_write_lock(camp: Path):
                 yield
             finally:
                 fh.seek(0); msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
-        else:  # pragma: no cover - POSIX path
+        else:
             import fcntl
             fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
             try:
@@ -152,7 +152,7 @@ def _campaign_has_real_records(camp: Path) -> tuple[bool, str]:
                 continue
             _mode = str(doc.get("mode") or "")
             if _mode == "WQBAdapter" or _mode == "DryRunWQBAdapter":
-                pass  # WQBAdapter = real batch; DryRunWQBAdapter falls through to alpha-id check
+                pass
             elif _mode.startswith("DryRun"):
                 continue
             if _mode == "WQBAdapter":
@@ -196,8 +196,8 @@ def _enforce_track_budget(
         requested = default_for_pool
 
     if existing > 0:
-        # Only an EXPLICIT larger --max-legs is an escalation attempt; when the
-        # caller omits max_legs we simply honour the already-initialized cap.
+
+
         if max_legs is not None and requested > existing:
             return {
                 "ok": False, "stage": "budget", "code": "BUDGET_ESCALATION_FORBIDDEN",
@@ -205,18 +205,18 @@ def _enforce_track_budget(
                 "max_legs": existing, "requested_max_legs": requested,
                 "pool": "audit" if use_audit else "discovery",
             }
-        # BUG: this used to be ``effective = min(requested, existing)`` and then
-        # WRITE ``effective`` back into CURRENT.json. Passing --max-legs 8 once -
-        # a per-batch guard rail, not a track decision - permanently shrank the
-        # track cap from 100 to 8, and every later attempt to restore it hit
-        # BUDGET_ESCALATION_FORBIDDEN, i.e. the track locked itself out. An
-        # already-initialised cap is now the ONLY authority; --max-legs below it
-        # is treated purely as this batch's ceiling and never persisted.
+
+
+
+
+
+
+
         effective = existing
     else:
         effective = min(requested, default_for_pool)
     budget[cap_key] = effective
-    # ``max_legs`` stays the canonical discovery key for older readers.
+
     if not use_audit:
         budget["max_legs"] = effective
     budget.setdefault("max_polish_legs_per_seed", default_polish)
@@ -225,14 +225,14 @@ def _enforce_track_budget(
     budget.setdefault("audit_max_legs", reserve_cap)
     budget.setdefault("probe_legs", 0)
     budget.setdefault("max_probe_legs", default_probe_cap)
-    # P1-3: a DryRun rehearsal must never mutate the track state.
+
     if not dry_run:
         _write_budget(camp, budget)
     used = int(budget.get(used_key, 0) or 0)
-    # The per-batch guard rail: --max-legs still caps THIS BATCH (incoming legs),
-    # even though it never rewrites the track cap. Comparing it against the
-    # cumulative ``used`` instead would make any track already past that number
-    # permanently unusable, which is the bug this guard exists to avoid.
+
+
+
+
     batch_ceiling = min(effective, requested)
     if int(incoming_legs) > batch_ceiling:
         return {
@@ -292,15 +292,15 @@ def _project_live_results(
                 prod_corr=res.prod_corr,
                 channel=str(channel or "RA"),
                 dataset_id=dataset_id,
-                # R1: the projection must carry WHICH mode produced it. Writing
-                # every row as an unqualified fact is what made a QUICK record
-                # look like a finished FULL run and dead-locked the promotion.
+
+
+
                 simulation_mode=str(
                     getattr(res.settings, "simulation_mode", "") or "FULL"
                 ),
             )
             written += 1
-        except Exception as exc:  # noqa: BLE001 - ledger projection must not kill a batch
+        except Exception as exc:
             import logging
 
             logging.getLogger("wqb_harness.sim_runner").warning(
@@ -327,8 +327,8 @@ def _settings_from_draft(
     sim.update(draft_sim)
     reg_u = str(sim.get("region", "USA")).strip().upper()
     ch_u = str(channel or "RA").strip().upper()
-    # GLB and PPA lack critical checks in QUICK mode -> default directly to FULL
-    # unless the draft explicitly requested a simulation_mode.
+
+
     explicit_mode = draft_sim.get("simulation_mode")
     if explicit_mode:
         mode = str(explicit_mode).strip().upper()
@@ -384,16 +384,16 @@ def _run_chunks_parallel(
     def _one(chunk: list[str]) -> list[SimResult]:
         return submit(chunk)
 
-    # NOTE: this context variable must NOT be called ``pool``. The function already
-    # has a ``pool`` parameter (the ACCOUNT being charged: discovery|audit), and the
-    # old ``as pool`` shadowed it for the whole block - so the returned "pool" field
-    # was a ThreadPoolExecutor repr instead of the account name.
+
+
+
+
     with ThreadPoolExecutor(max_workers=max(1, int(parallelism))) as executor:
         futures = {executor.submit(_one, chunk): i for i, chunk in enumerate(chunks)}
         for fut in as_completed(futures):
             try:
                 produced = fut.result()
-            except Exception as exc:  # noqa: BLE001 - one chunk must not kill the rest
+            except Exception as exc:
                 failures.append(str(exc))
                 continue
             with lock:
@@ -407,8 +407,8 @@ def _run_chunks_parallel(
     index = _locked_refresh_index(camp)
     return {
         "ok": True,
-        # The pool is decided by the caller and forwarded so a parallel AUDIT run
-        # still reports (and charges) the right account.
+
+
         "pool": str(pool or "discovery").strip().lower(),
         "batch": batch_no,
         "simulated": len(all_results),
@@ -452,23 +452,23 @@ def build_precheck_kwargs(
                             must see the same mode or it keys the wrong scope.
     """
     cfg = cfg if cfg is not None else load_settings()
-    # sim_mode: an explicit CLI override wins, then the draft, then the default.
+
     settings = _settings_from_draft(draft, cfg)
     wanted_mode = settings.simulation_mode
     _override = str(sim_mode_override or "").strip().upper()
     if _override in {"QUICK", "FULL"}:
         wanted_mode = _override
-    # A mode whose whole question is "has this already been simulated?" cannot
-    # leave the historical store optional: without it the duplicate check is
-    # structurally blind. probe/robust/upgrade_full stay opt-in because a canary
-    # or a torture variant is EXPECTED to reproduce known work.
-    # skip_history is the ONLY escape hatch, and it is explicit on purpose: a gate
-    # that can be bypassed by forgetting a flag is not a gate. It exists for
-    # deliberately independent runs (a fresh-machine rehearsal, a counterfactual),
-    # not for getting past a duplicate complaint.
-    # Expressed as a single expression so there is no ordering bug: an earlier
-    # version computed the mode/live terms first and then tried to zero it out,
-    # which is the kind of two-step the compiler is happy to get wrong silently.
+
+
+
+
+
+
+
+
+
+
+
     wants_history = not skip_history and (
         live or bool(db)
         or str(mode or "").strip().lower() in MODES_REQUIRING_HISTORY
@@ -495,11 +495,11 @@ def run_sim(
     allow_ppa_dual: bool = False,
     live: bool = False,
     db: str | Path | None = None,
-    mode: str = "probe",  # FIX(ced11a4-audit): forward precheck mode
-    slot_token_dir: Path | None = None,  # live-only: override the shared slot dir
-    sim_mode: str | None = None,  # explicit QUICK|FULL override for this batch
-    max_legs: int | None = None,  # P1 §3.2: first write/update budget.max_legs
-    precheck_token: str | dict[str, Any] | None = None,  # consumed just before submit
+    mode: str = "probe",
+    slot_token_dir: Path | None = None,
+    sim_mode: str | None = None,
+    max_legs: int | None = None,
+    precheck_token: str | dict[str, Any] | None = None,
     token_channel: str = "RA",
     token_mode: str = "explore",
 ) -> dict[str, Any]:
@@ -510,9 +510,9 @@ def run_sim(
     """
     cfg = cfg if cfg is not None else load_settings()
     camp = Path(campaign_dir)
-    # Isolation: DryRun emits synthetic DRY* alpha_ids. Never let them land in a
-    # campaign that already holds real sim evidence (alpha-index.tsv / batches):
-    # a single DRY* row would poison ranking and CURRENT.json leg budgets.
+
+
+
     if not live:
         _has_real, _where = _campaign_has_real_records(camp)
         if _has_real:
@@ -525,11 +525,11 @@ def run_sim(
                 ],
             }
     if live and history_storage is None:
-        # BUGFIX: storage used to be created ONLY when --db was passed, so a default
-        # live run had no inflight-batches row and no MD5 history. A EUR batch that
-        # timed out at progress 0.35 could therefore never be resumed: the parent was
-        # cancelled and its completed children were lost. StorageManager already
-        # defaults to the standard state DB, so always wire it in live mode.
+
+
+
+
+
         from wqb_harness.core.storage import StorageManager
 
         history_storage = StorageManager(db_path=db, config=cfg)
@@ -537,14 +537,14 @@ def run_sim(
     batches_dir.mkdir(parents=True, exist_ok=True)
     draft = json.loads(Path(draft_path).read_text(encoding="utf-8-sig"))
     expressions = _draft_expressions(draft)
-    # P1 §3.2 / V5: single fail-closed budget gate, BEFORE precheck/network.
-    # In repair mode the incoming leg count must also respect the per-parent
-    # polish cap; the helper enforces the track-level ceiling and no-escalation.
-    # L7: FULL promotion and the deterministic robustness audit draw on the Audit
-    # Reserve; everything else (explore / diagnose / repair / probe) draws on the
-    # discovery pool. Both are independent accounts in CURRENT.json["extra"]["budget"].
-    # upgrade_full is written into the draft by the CLI promotion path, so the
-    # budget gate can tell a promotion run from an ordinary polish.
+
+
+
+
+
+
+
+
     _is_upgrade = bool(draft.get("upgrade_full")) or str(mode) == "upgrade_full"
     _pool = "audit" if (str(mode) == "robust" or _is_upgrade) else "discovery"
     _bg = _enforce_track_budget(
@@ -553,20 +553,20 @@ def run_sim(
     )
     if not _bg["ok"]:
         return _bg
-    # R1: the promotion batch declares a parent (the alpha under audit) but is NOT
-    # a polish round; charging it against max_polish_legs_per_seed would let an
-    # earlier repair phase silently block the FULL measurement.
-    # §2.1: repair and diagnose draw on SEPARATE per-seed accounts.
-    # default_max_polish_legs_per_seed (16 = 2 rounds x 8) and
-    # default_max_diagnose_legs_per_seed (8 = one full sweep) are documented as
-    # independent, but only the repair half was ever enforced: a wide diagnostic
-    # sweep could therefore eat the two surgeries the seed was saved for without
-    # tripping anything. Both halves are checked here, by the shared rule below.
+
+
+
+
+
+
+
+
+
     _parent_id = str(draft.get("parent_alpha_id") or "")
-    # Each entry is (ledger key, CURRENT.json cap key, settings.yaml cap key,
-    # rejection code). The two cap keys are NOT interchangeable: the budget holds
-    # the resolved value under `max_*`, while settings ships it under `default_max_*`.
-    # Reading one as the other silently froze the cap at the hardcoded fallback.
+
+
+
+
     _multi_round = {
         "repair": (
             "polish_legs_by_parent", "max_polish_legs_per_seed",
@@ -580,8 +580,8 @@ def run_sim(
     _rule = _multi_round.get(str(mode))
     if _rule is not None:
         _key, _cap_budget_key, _cap_settings_key, _code = _rule
-        # The caps are per SEED and cross-batch. Checking only len(expressions)
-        # let a parent be polished 8 legs at a time forever.
+
+
         _sim_cfg = cfg.get("simulation") or {}
         _cap = int(
             _bg["budget"].get(_cap_budget_key)
@@ -602,15 +602,15 @@ def run_sim(
                 "parent_alpha_id": _parent_id, "prior_legs": _prior,
                 "account": _key,
             }
-            # The original repair keys are kept: callers and tests read them, and a
-            # renamed field in a budget rejection is a silent behaviour change.
+
+
             _reject["polish_cap"] = _cap
             _reject["prior_polish_legs"] = _prior
             return _reject
 
-    # Exclusive probe hard limit: --mode probe is a one-time canary only.
-    # Cumulative across batches in the same campaign; over cap -> reject and
-    # force a real mode (explore for diverse skeletons, diagnose for contrasts).
+
+
+
     if str(mode).strip().lower() == "probe" and not str(draft.get("parent_alpha_id") or ""):
         _pb = _read_budget(camp)
         _probe_used = int(_pb.get("probe_legs", 0) or 0)
@@ -632,12 +632,12 @@ def run_sim(
                 ),
             }
 
-    # Requirement 3: for a LIVE backtest the operator whitelist must reflect the
-    # CURRENT account BEFORE precheck validates any expression. WQBAdapter
-    # re-fetches GET /operators when the registry is older than 7 days and
-    # writes it atomically; `wqb state sync-operators` forces it sooner.
-    # Fail-closed: a refresh error must not let a stale whitelist through.
-    # Only build a real adapter when one was not injected.
+
+
+
+
+
+
     if live and adapter is None:
         try:
             from wqb_harness.core.auth import create_session_cached
@@ -650,7 +650,7 @@ def run_sim(
             _refresh = getattr(_reg_adapter, "get_operators", None)
             if callable(_refresh):
                 _refresh()
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             return {
                 "ok": False, "stage": "operators_sync",
                 "errors": [
@@ -661,60 +661,60 @@ def run_sim(
 
     settings = _settings_from_draft(draft, cfg, channel=channel)
     if sim_mode is not None:
-        # The batch mode decides which checks the platform even reports, so this
-        # must be settled BEFORE the MD5/skeleton scope is computed below.
+
+
         _m = str(sim_mode).strip().upper()
         settings = settings.model_copy(
             update={"simulation_mode": _m, "visualization": _m != "QUICK"}
         )
 
-    # Stage 1: deterministic precheck (fail-closed).
-    # §6.3: the facts come from the shared builder so a manual precheck and this
-    # run can never disagree about duplicates again.
+
+
+
     _pc = build_precheck_kwargs(
         draft, db=db, cfg=cfg, history_storage=history_storage, live=live,
-        # §6.3: the mode and the --sim-mode override travel WITH the facts. Passing
-        # only `live` let `wqb sim --sim-mode FULL` run its precheck under the
-        # draft's QUICK mode, so a FULL rerun was judged against the wrong dedup key.
+
+
+
         mode=mode, sim_mode_override=sim_mode,
     )
     report = precheck_batch(
         draft, channel=channel, cfg=cfg, allow_ppa_dual=allow_ppa_dual,
         fingerprint_db=fingerprint_db, history_storage=_pc["history_storage"],
         mode=mode, strict_catalogue=bool(live), campaign_dir=camp,
-        # L2: the SAME setting decides which mode the platform report will carry,
-        # so dedup must judge the record against it.
+
+
         sim_mode=_pc["sim_mode"],
     )
     if not report.ok:
         return {
             "ok": False, "stage": "precheck",
             "rejected": report.rejected, "total": report.total,
-            # FIX(#1): batch-level gate errors (cooldown/hot/template) must
-            # surface too — never an empty errors=[] on a precheck FAILED.
+
+
             "errors": ([e for i in report.items for e in i.errors]
                        + list(report.batch_errors)),
         }
 
     accepted = [i.repaired_expression or i.expression for i in report.items]
-    # Stage 2: pack into legal batch windows and simulate.
+
     if adapter is None:
         if live:
-            # Explicit opt-in only: real network + quota. Keyword args required.
+
             from wqb_harness.core.auth import create_session_cached, invalidate_session_cache
             from wqb_harness.core.wqb_adapter import WQBAdapter
 
             session = create_session_cached(cfg)
-            # §2.2: a robust decay sweep submits one point per task, because the
-            # platform shares one settings block per multi-sim and decay lives in
-            # settings. The flag is scoped to this construction - no other caller
-            # gets a single-expression window.
+
+
+
+
             adapter = WQBAdapter(
                 config=cfg, storage=history_storage, session=session,
                 allow_single_sim=(str(mode) == "robust"),
             )
 
-            # 401 -> drop the shared session cache and re-login exactly once.
+
             def _reauth_once() -> None:
                 invalidate_session_cache()
                 with adapter._session_lock:
@@ -728,12 +728,12 @@ def run_sim(
             adapter = DryRunWQBAdapter(data_dir=camp, config=cfg)
     _min, _default, max_size = batch_bounds(cfg, settings.region)
     if str(mode) == "robust" and len(accepted) < _min:
-        # §2.2: a robust decay sweep varies settings.decay one point at a time, so a
-        # single-point batch is the NORMAL shape here, not a violation. The platform
-        # shares one settings block per multi-sim task, which is exactly why decay
-        # points cannot be packed together - refusing <2 would make the whole grid
-        # unreachable. The adapter accepts a one-expression task for this mode only;
-        # a single-sim is still refused everywhere else (see chunk_expressions).
+
+
+
+
+
+
         chunks = [[e] for e in accepted]
         _remainder: list[str] = []
     else:
@@ -743,8 +743,8 @@ def run_sim(
             "ok": False, "stage": "pack",
             "errors": [f"sub-minimum remainder cannot be simulated: {_remainder}"],
         }
-    # Live submissions take a cross-process slot first (GLB multi-sim counts as
-    # 2 slots, everything else 1). DryRun never touches the token dir.
+
+
     _sem = None
     if live:
         from wqb_harness.core.sim_slot_semaphore import SimSlotSemaphore
@@ -756,8 +756,8 @@ def run_sim(
             token_dir=slot_token_dir,
         )
 
-    # P1 §3.2: re-check with the EXACT accepted count after precheck/prune.
-    # Read-only: one batch writes CURRENT.json exactly once (in _bg above).
+
+
     budget = _read_budget(camp)
     _cap_key = "audit_max_legs" if _pool == "audit" else "max_legs"
     _used_key = "audit_used_legs" if _pool == "audit" else "used_legs"
@@ -800,32 +800,32 @@ def run_sim(
         if _sem is None:
             _consume_token()
             return list(adapter.submit_multi_simulation(chunk, settings))
-        # BUG-A: acquire all required slots atomically. Nested slot() contexts
-        # deadlocked when two GLB workers each held 1 of 2 global slots.
+
+
         with _sem.slots(_slots_needed, timeout_s=_slot_timeout_s) as got:
             if len(got) < _slots_needed:
                 raise TimeoutError(
                     f"only {len(got)} of {_slots_needed} global sim slots free "
                     f"within {_slot_timeout_s}s"
                 )
-            # Token is consumed INSIDE the slot context: a slot timeout/denial
-            # must never burn the precheck token.
+
+
             _consume_token()
             return list(adapter.submit_multi_simulation(chunk, settings))
 
-    # P0-5: one batch file, written INCREMENTALLY after each chunk. Budget was
-    # already spent by the time a later chunk can time out, so refusing to persist
-    # the finished work threw away paid-for results (and their fingerprints/legs).
+
+
+
     all_results: list[SimResult] = []
-    batch_no = _claim_batch_no(batches_dir)  # atomic O_EXCL placeholder
+    batch_no = _claim_batch_no(batches_dir)
     raw_path = batches_dir / f"batch_{batch_no:03d}_results.json"
     _dataset_id = str((draft.get("settings") or {}).get("dataset_id") or "") or None
     _parent_alpha_id = str(draft.get("parent_alpha_id") or "")
 
     def _persist_chunk(chunk_results: list[SimResult], *, partial: bool) -> None:
         """Atomically rewrite the batch file with everything completed so far."""
-        # P1-4: lineage rides WITH the record so refresh_index can write it into
-        # alpha-index.tsv; the repair round cap / polish budget are counted from there.
+
+
         _parent = str(draft.get("parent_alpha_id") or "")
         _records: list[dict[str, Any]] = []
         for res in all_results:
@@ -840,10 +840,10 @@ def run_sim(
             "channel": channel,
             "mode": type(adapter).__name__,
             "precheck_mode": str(mode),
-            # WHICH draft produced this batch. Without it a written-but-never-run
-            # batch_draft_*.json is indistinguishable from a consumed one, so the
-            # briefing either nagged about a finished draft or stayed silent about
-            # an orphan that had already been paid for.
+
+
+
+
             "draft_file": Path(draft_path).name,
             "parent_alpha_id": _parent or None,
             "settings": settings.model_dump(mode="json"),
@@ -853,21 +853,21 @@ def run_sim(
         atomic_write_text(raw_path, json.dumps(payload, ensure_ascii=False, indent=2))
         if not live:
             return
-        # Fingerprints and the leg budget are advanced per chunk for the same
-        # reason: a crash after chunk 2 must not let the same MD5 be re-submitted
-        # (which would double-burn quota on an already-simulated expression).
+
+
+
         for res in chunk_results:
             for item in report.items:
                 if (item.repaired_expression or item.expression) == res.expression:
                     try:
-                        # L2: store WHICH mode produced this fingerprint, so a
-                        # later FULL upgrade of the same MD5 is legal exactly once.
+
+
                         record_fingerprint(
                             item.md5, item.repaired_expression or item.expression,
                             fingerprint_db=fingerprint_db, settings=settings,
                             sim_mode=settings.simulation_mode,
                         )
-                    except Exception:  # noqa: BLE001 - fingerprint store is advisory
+                    except Exception:
                         pass
                     break
         if history_storage is not None:
@@ -878,21 +878,21 @@ def run_sim(
         with _campaign_write_lock(camp):
             budget_now = _read_budget(camp)
         if budget_now:
-            # L7: charge the pool this run is ACTUALLY drawing on.
+
             _used_key = "audit_used_legs" if _pool == "audit" else "used_legs"
             budget_now[_used_key] = (
                 int(budget_now.get(_used_key, 0) or 0) + len(chunk_results)
             )
-            # Exclusive probe ledger: cumulative across the whole campaign, so
-            # a one-time canary cannot be repeated under a different batch.
+
+
             if str(mode).strip().lower() == "probe" and not str(draft.get("parent_alpha_id") or ""):
                 budget_now["probe_legs"] = (
                     int(budget_now.get("probe_legs", 0) or 0) + len(chunk_results)
                 )
-            # P1-4 / §2.1: accumulate the per-SEED burden in the account the mode
-            # actually draws on, so each cap is truly cross-batch rather than
-            # per-call. diagnose keeps its OWN ledger, otherwise a sweep would
-            # silently consume the two surgeries the seed was saved for.
+
+
+
+
             _account_key = {
                 "repair": "polish_legs_by_parent",
                 "diagnose": "diagnose_legs_by_parent",
@@ -908,14 +908,14 @@ def run_sim(
         try:
             with _campaign_write_lock(camp):
                 refresh_index(camp)
-        except Exception:  # noqa: BLE001 - a stale index must not lose the batch
+        except Exception:
             pass
 
-    # S3: a single track used to run one chunk at a time, leaving 6-7 of the
-    # account's 8 concurrency slots idle while the operator waited. Chunks are
-    # independent POSTs, so they run in a bounded pool - bounded by the SAME global
-    # SimSlotSemaphore, which is what actually enforces the account ceiling
-    # (GLB takes 2 slots per task, everything else 1).
+
+
+
+
+
     _parallelism = max(1, int((cfg.get("simulation") or {}).get("chunk_parallelism", 1)))
     if settings.region.upper() == "GLB":
         _parallelism = min(_parallelism, 4)
@@ -932,7 +932,7 @@ def run_sim(
         try:
             all_results.extend(_submit_chunk(chunk))
         except TimeoutError as exc:
-            # Fail closed: no slot means no submission, never a silent queue-jump.
+
             if all_results:
                 _persist_chunk([], partial=True)
                 _done = _locked_refresh_index(camp)
@@ -945,7 +945,7 @@ def run_sim(
                 }
             return {"ok": False, "stage": "slot", "errors": [str(exc)]}
         except RuntimeError as exc:
-            # Token rejected at submit time -> fail closed before any quota burn.
+
             if all_results:
                 _persist_chunk([], partial=True)
                 _done = _locked_refresh_index(camp)
@@ -957,17 +957,17 @@ def run_sim(
                     "errors": [str(exc)],
                 }
             return {"ok": False, "stage": "precheck_token", "errors": [str(exc)]}
-        # Slice by POSITION, not by chunk length: an adapter may return fewer (or
-        # more) results than it was handed, and mis-slicing would double-count legs.
+
+
         _persist_chunk(all_results[_before:], partial=_idx < len(chunks) - 1)
 
     _persist_chunk([], partial=False)
 
-    # Post-sim: refresh alpha-index.tsv at once, so the caller never has to pick
-    # between `wqb digest` and opening the (large) batch JSON just to read
-    # Sharpe/Fitness. Pure file -> file; no PnL enters the conversation.
-    # (P0-5: fingerprints / used_legs / alphas_record are already advanced per
-    # chunk inside _persist_chunk, so nothing is repeated here.)
+
+
+
+
+
     index = _locked_refresh_index(camp)
 
     return {

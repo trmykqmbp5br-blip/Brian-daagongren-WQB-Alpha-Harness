@@ -34,9 +34,9 @@ def test_shrink_respects_minimum() -> None:
     assert pool.limit == 1
 
 
-# ---------------------------------------------------------------------------
-# result_fetch_workers: child results are fetched in parallel but capped
-# ---------------------------------------------------------------------------
+
+
+
 
 def test_result_fetch_workers_caps_parallel_child_fetches() -> None:
     """With 10 children and a cap of 3, never exceed 3 concurrent child GETs."""
@@ -71,11 +71,11 @@ def test_result_fetch_workers_setting_is_read_from_config() -> None:
     cfg = load_settings()
     workers = max(1, int(cfg.get("simulation", {}).get("result_fetch_workers", 4)))
     assert workers >= 1
-    assert workers <= 16  # guard against accidental enormous pools
+    assert workers <= 16
 
-# ---------------------------------------------------------------------------
-# 401 reauth dedup, Retry-After poll, fast timeout cancel (concurrency hotfix)
-# ---------------------------------------------------------------------------
+
+
+
 
 def test_brain_http_401_reauth_is_deduplicated_across_threads() -> None:
     """Concurrent 401 responses must trigger only ONE re-login (not one per thread)."""
@@ -130,7 +130,7 @@ def test_brain_http_401_reauth_is_deduplicated_across_threads() -> None:
 
     assert not any(t.is_alive() for t in threads)
     assert statuses == [200, 200, 200, 200]
-    assert reauth_calls == 2  # 1 initial + exactly 1 shared re-login
+    assert reauth_calls == 2
 
 
 def test_brain_http_poll_obeys_retry_after_without_60s_override() -> None:
@@ -210,11 +210,11 @@ def test_submit_multi_simulation_cancels_fast_on_timeout(tmp_path) -> None:
                 return _FakeResp({"children": ["c0", "c1", "c2"]})
             if url.endswith("/c1"):
                 raise WQBPollTimeoutError("c1 timed out")
-            time.sleep(2.0)  # slow sibling; old code waited for this before DELETE
+            time.sleep(2.0)
             return _FakeResp({"alpha": "A_SLOW"})
 
     adapter = WQBAdapter(config=cfg, data_dir=tmp_path, session=object())
-    adapter.http = _FakeHttp()  # type: ignore[assignment]
+    adapter.http = _FakeHttp()
     settings = SimSettings(
         region="DEU", universe="TOP500", delay=1,
         neutralization="INDUSTRY", decay=6, truncation=0.03,

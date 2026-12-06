@@ -126,7 +126,7 @@ def test_paired_and_single_rank_sign_batches_verdict_reject_and_reports(tmp_path
         )
 
     adapter = _AuditMockAdapter(tmp_path, pnl_map, prod_corr=0.35)
-    # T12: recommended alphas become PENDING_REVIEW (no automatic blue marking).
+
     mock_llm = MockLLMClient(
         responses=[
             _review_payload("RECOMMEND"),
@@ -138,23 +138,23 @@ def test_paired_and_single_rank_sign_batches_verdict_reject_and_reports(tmp_path
     auditor = FinalAuditorPipeline(adapter, storage, mock_llm, reports_dir=tmp_path / "reports")
     report = auditor.run("USA", "fundamental6", budget=SimBudgetTracker(8), skip_prod_corr=False, dry_run=False)
 
-    # Verify batches: 1 pair [rank(A), sign(A), rank(B), sign(B)] + 1 single [rank(C), sign(C), zscore(C), ts_decay_linear(C, 5)]
+
     assert len(adapter.submitted_batches) == 2
     assert adapter.submitted_batches[0] == ["rank(f_a)", "sign(f_a)", "rank(f_b)", "sign(f_b)"]
     assert adapter.submitted_batches[1] == ["rank(f_c)", "sign(f_c)", "zscore(f_c)", "ts_decay_linear(f_c, 5)"]
-    # Original expressions must never be re-submitted
+
     all_submitted = [e for b in adapter.submitted_batches for e in b]
     assert "f_a" not in all_submitted and "f_b" not in all_submitted and "f_c" not in all_submitted
 
-    # Verify REJECT never calls mark_alpha_blue, and submit_alpha does not exist
+
     assert not hasattr(adapter, "submit_alpha")
     marked_ids = [aid for aid, _ in adapter.marked_blue]
-    assert marked_ids == []  # T12: no automatic blue marking
+    assert marked_ids == []
     assert all(it.status in {"PENDING_REVIEW", "REJECTED"} for it in report.items)
-    assert report.marked_blue_count == 0  # T12: humans approve via review page
+    assert report.marked_blue_count == 0
     assert report.rejected_count == 1
 
-    # Verify Markdown + CSV reports exist on disk
+
     assert Path(report.markdown_report_path).is_file()
     assert Path(report.csv_report_path).is_file()
     md_text = Path(report.markdown_report_path).read_text(encoding="utf-8")
@@ -166,7 +166,7 @@ def test_seen_field_blocks_self_corr_045_while_fresh_field_allows_045(tmp_path: 
     storage = StorageManager(db_path=tmp_path / "state.db")
     settings = SimSettings(region="USA", universe="TOP3000", delay=1, neutralization="SUBINDUSTRY")
 
-    # Mark f_seen as submitted 120 days ago -> seen_fields (triggers 0.40 strict SelfCorr cap)
+
     old_date = (datetime.now(timezone.utc) - timedelta(days=120)).isoformat()
     storage.record_submitted_field_usage(region="USA", field_ids=["f_seen"], alpha_id="OS_OLD", submitted_at=old_date)
 
@@ -177,7 +177,7 @@ def test_seen_field_blocks_self_corr_045_while_fresh_field_allows_045(tmp_path: 
         expression="rank(close)", submitted_at=old_date, pnl_series=_make_cum_pnl(os_ret),
     )
 
-    # Both candidates have exact SelfCorr = 0.45 against OS001
+
     pnl_045 = _make_cum_pnl(_corr_vector(os_ret, 0.45, seed=77))
     pnl_map = {"ALP_SEEN": pnl_045, "ALP_FRESH": pnl_045}
 

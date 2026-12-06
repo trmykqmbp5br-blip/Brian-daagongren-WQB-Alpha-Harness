@@ -1,4 +1,4 @@
-# Step 8C acceptance: official snapshot migration + dynamic decay fallback.
+
 from __future__ import annotations
 
 from wqb_harness.core.ast_corrector import repair_expression
@@ -43,8 +43,8 @@ def test_migrate_keeps_legal_universe_without_gap():
 
 def test_decay_exponential_dynamic_fallback():
     repaired, changes = repair_expression("ts_decay_exponential(close, d=10)")
-    # The registry (now live-synced per account) decides: exp_window when
-    # authorized, otherwise the ts_decay_linear fallback.
+
+
     assert repaired in {
         "ts_decay_exp_window(close, 10)",
         "ts_decay_linear(close, 10)",

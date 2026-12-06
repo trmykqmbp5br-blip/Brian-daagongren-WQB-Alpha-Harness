@@ -87,7 +87,7 @@ def _load_token(token: str | dict[str, Any]) -> dict[str, Any] | None:
             parsed = json.loads(str(token))
             data = parsed if isinstance(parsed, dict) else None
         except (TypeError, ValueError):
-            # FIX: wqb precheck prints a bare 32-hex nonce; restore that path.
+
             raw = str(token)
             if raw and all(c in "0123456789abcdef" for c in raw):
                 p = _TOKENS / (raw + ".json")
@@ -104,7 +104,7 @@ def _load_token(token: str | dict[str, Any]) -> dict[str, Any] | None:
         return None
     p = _TOKENS / (nonce + ".json")
     if not p.is_file():
-        return None  # consumed or never issued -> no replay
+        return None
     try:
         return json.loads(p.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -139,8 +139,8 @@ def verify_token(
         return False, "precheck token is not ok"
     nonce = str(payload.get("nonce", ""))
     token_file = _TOKENS / (nonce + ".json")
-    # FIX(ced11a4-audit): never pass without a live token record; consume means
-    # delete it so a second verification (JSON or nonce form) fails closed.
+
+
     if not token_file.exists():
         return False, "token already consumed"
     if consume:

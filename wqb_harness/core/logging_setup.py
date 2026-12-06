@@ -18,7 +18,7 @@ def configure(log_dir: Path, *, max_bytes: int = 10 * 1024 * 1024, backup_count:
     file_handler.setFormatter(fmt)
     console = logging.StreamHandler()
     console.setFormatter(fmt)
-    # avoid duplicate handlers on repeated calls
+
     for h in list(root.handlers):
         if getattr(h, "_wqb_handler", False):
             root.removeHandler(h)

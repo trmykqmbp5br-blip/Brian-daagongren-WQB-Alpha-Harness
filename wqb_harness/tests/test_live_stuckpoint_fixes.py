@@ -58,10 +58,10 @@ def test_gate_screen_from_campaign_without_input(tmp_path, capsys):
     from wqb_harness.core.task_exchange import write_signed_audit
 
     camp = _campaign(tmp_path, 1)
-    # screen needs SimResult; auto-loaded from batch. Verify one alpha is graded.
+
     rc = main(["gate", "screen", "--campaign", str(camp), "--alpha-id", "A0"])
     capsys.readouterr()
-    assert rc in (0, 1)  # verdict may pass or reject; must not crash with empty input
+    assert rc in (0, 1)
     audit = camp / "audits" / "screen_A0.json"
     assert audit.is_file()
 
@@ -117,7 +117,7 @@ def test_sim_precheck_batch_errors_surfaced_and_token_preserved(tmp_path):
     camp = tmp_path / "c"
     camp.mkdir()
     draft = tmp_path / "d.json"
-    # 8 all-frequent expressions in explore mode -> diversity batch_errors.
+
     exprs = [f"rank(ts_sum(close, {20 + i}))" for i in range(8)]
     draft.write_text(json.dumps({"expressions": exprs}), encoding="utf-8")
     tok = issue_token(draft, channel="RA",
@@ -127,7 +127,7 @@ def test_sim_precheck_batch_errors_surfaced_and_token_preserved(tmp_path):
                   precheck_token=tok, token_mode="explore")
     assert res["ok"] is False and res["stage"] == "precheck"
     assert res["errors"], "batch_errors must surface even when item errors are empty"
-    # dry_run never consumes; token still valid.
+
     ok, _ = verify_token(tok, draft, channel="RA", mode="explore", consume=False)
     assert ok is True
 
@@ -170,8 +170,8 @@ def test_corr_retry_on_empty_then_valid():
             return _Resp(json.dumps({"schema": {"max": 0.31}, "records": []}))
 
     http = _Http()
-    # The default budget (300s) is a TIME bound now; the fake returns instantly, so
-    # this exercises the transient-empty retry, not a sleep schedule.
+
+
     out = _poll_corr_endpoint(http, "/alphas/X/correlations/self", max_wait_s=5.0)
     assert out["schema"]["max"] == 0.31
     assert http.calls == 2

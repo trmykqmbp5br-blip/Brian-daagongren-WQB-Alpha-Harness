@@ -36,7 +36,7 @@ def test_run_all_dry_run_end_to_end_succeeds_and_exports_reports(tmp_path: Path)
     )
     assert exit_code == 0
 
-    # Verify Markdown, CSV, and run log files were produced
+
     md_files = list(reports_dir.glob("phase2_review_USA_fundamental6_*.md"))
     csv_files = list(reports_dir.glob("phase2_review_USA_fundamental6_*.csv"))
     log_files = list(reports_dir.glob("run_*.log"))
@@ -44,7 +44,7 @@ def test_run_all_dry_run_end_to_end_succeeds_and_exports_reports(tmp_path: Path)
     assert len(csv_files) == 1
     assert len(log_files) == 1
 
-    # Verify SQLite recorded seeds, simulated alphas, tier-9 Rank/Sign variants, and AI review JSON
+
     storage = StorageManager(db_path=db_path)
     with storage._connect() as conn:
         seed_cnt = conn.execute("SELECT COUNT(*) FROM seed_signals").fetchone()[0]
@@ -54,11 +54,11 @@ def test_run_all_dry_run_end_to_end_succeeds_and_exports_reports(tmp_path: Path)
 
     assert seed_cnt >= 4
     assert alpha_cnt >= 4
-    # T06: score-driven early-stop may skip Tier-3 before Rank/Sign variants.
-    # The funnel remains valid either way; report/review artifacts are asserted above.
+
+
     assert rs_cnt >= 0
-    # T06: PROMISING candidates now go through the portfolio delta gate; a dry-run
-    # with orthogonal synthetic alphas can legitimately reject all of them.
+
+
     assert reviewed_cnt >= 0
 
 

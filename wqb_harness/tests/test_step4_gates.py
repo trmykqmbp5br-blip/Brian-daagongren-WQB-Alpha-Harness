@@ -65,14 +65,14 @@ def test_screen_channel_specific_failed_determination():
     assert "IS_LADDER_SHARPE" in ra["evidence_rows"][0]["failed_checks"]
     assert "IS_LADDER_SHARPE" not in atom["evidence_rows"][0]["failed_checks"]
     assert "IS_LADDER_SHARPE" in atom["evidence_rows"][0]["diagnostic_checks"]
-    # LOW_2Y_SHARPE is strict on ATOM -> both channels still reject.
+
     assert "LOW_2Y_SHARPE" in atom["evidence_rows"][0]["failed_checks"]
     assert ra["verdict"] == atom["verdict"] == "REJECT"
 
     ppa_checks = [{"name": "SUBMISSION_LIMIT", "result": "WARNING"}]
     ppa_sim = SimResult(alpha_id="PPA1", expression="rank(close)", settings=S,
                         pnl_series=_healthy_pnls(), checks=ppa_checks,
-                        # §2.1: a PPA verdict needs the platform eligibility fact.
+
                         classifications=[{"group": "POWER_POOL",
                                           "value": "POWER_POOL_ELIGIBLE"}])
     ra_ppa = screen([ppa_sim], channel="RA")
@@ -158,10 +158,10 @@ def test_neighbor_grid_preserves_field_digits_and_minus_one():
     """Regression: window +/-1 must not corrupt model110 or the -1 sentinel."""
     expr = "trade_when(ts_delta(close, 1) > 0, group_rank(model110, industry), -1)"
     variants = build_neighbor_grid(expr)
-    assert variants  # window 1 detected
+    assert variants
     for v in variants:
-        assert "model110" in v, v          # field-name digits intact
-        assert v.endswith(", -1)"), v       # keep-position sentinel intact
+        assert "model110" in v, v
+        assert v.endswith(", -1)"), v
         assert "model120" not in v
 
 
@@ -171,7 +171,7 @@ def test_audit_persists_evidence(tmp_path):
     camp.mkdir()
     expr = "group_rank(ts_delta(close, 20), industry)"
     result = audit("A1", expr, campaign_dir=camp, orig_sharpe=1.5)
-    assert result["verdict"] == "UNKNOWN"  # no measured variants
+    assert result["verdict"] == "UNKNOWN"
     assert result["missing_count"] > 0
     payload = json.loads((camp / "audits" / "robust_A1.json").read_text(encoding="utf-8"))
     assert payload["evidence_rows"] and payload["missing_count"] == result["missing_count"]
@@ -185,7 +185,7 @@ def test_decay_batch_keys_are_unique(tmp_path):
     assert len(set(keys)) == 4
     for d in (0, 3, 9, 20):
         assert decay_variant_key(expr, d) in keys
-    # Audit records each decay point independently in evidence_rows.
+
     camp = tmp_path / "camp"
     camp.mkdir()
     result = audit("A2", expr, campaign_dir=camp, orig_sharpe=1.5)
@@ -199,10 +199,10 @@ def test_decay_batch_keys_are_unique(tmp_path):
 
 def test_missing_data_never_passes():
     """Regression: screen/end_gate return UNKNOWN (not PASS) when evidence is missing."""
-    # screen: missing pnl+checks, no rejection -> UNKNOWN
+
     incomplete = SimResult(alpha_id="M", expression="rank(close)", settings=S)
     sres = screen([incomplete])
     assert sres["verdict"] == "UNKNOWN" and sres["missing_count"] >= 1
-    # end_gate: missing yearly_stats -> UNKNOWN
+
     eres = end_gate(incomplete)
     assert eres["verdict"] == "UNKNOWN" and eres["missing_count"] >= 1

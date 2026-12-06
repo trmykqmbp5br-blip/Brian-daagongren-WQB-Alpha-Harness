@@ -109,9 +109,9 @@ def test_archive_is_not_referenced_by_active_docs():
     """The prohibition list may name the archive; a command must not send you there."""
     for doc in _active_docs():
         if doc.name == "KNOWLEDGE_BASE.md":
-            continue  # documents history rather than instructing
+            continue
         text = doc.read_text(encoding="utf-8")
-        # No documented command may read/cat the archive.
+
         for argv in _extract_commands(text):
             joined = " ".join(argv)
             assert "archive" not in joined, (

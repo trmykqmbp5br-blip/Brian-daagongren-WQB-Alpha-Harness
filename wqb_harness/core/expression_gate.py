@@ -28,9 +28,9 @@ from wqb_harness.core.storage import StorageManager
 
 logger = logging.getLogger("wqb_harness.expression_gate")
 
-# Built-in platform GROUP fields (not stored in datafields_cache). Using one as a
-# numeric/time-series input is a classic late-rejection: "Grouping data used outside
-# of group operator". Group fields are legal only as a group argument or in densify().
+
+
+
 _BUILTIN_GROUP_FIELDS = {
     "market", "sector", "industry", "subindustry", "country",
     "exchange", "currency", "region",
@@ -43,13 +43,13 @@ _GROUP_ARG_OPS = (
     "bucket",
 )
 
-# Weapons constituting a "first layer"; wrapping one over another is the
-# "stacked weapon" anti-pattern the KB warns against (winsorize(quantile(...))) .
+
+
 _WEAPON_OPS = ("winsorize", "quantile", "trade_when", "hump", "reverse")
 
-# KB 44174743998999 / 26054361848343: bucket / densify / group_cartesian_product
-# and the six bare grouping ids are REAL Group-typed values. group_rank /
-# group_zscore / group_neutralize return Matrix and must stay legal everywhere.
+
+
+
 GROUP_CONSTRUCTORS = frozenset({"bucket", "densify", "group_cartesian_product"})
 GROUP_BARE_IDS = frozenset({
     "market", "sector", "industry", "subindustry", "country", "exchange",
@@ -61,15 +61,15 @@ _MATRIX_NUMERIC_OPS = frozenset({
     "rank", "zscore", "normalize", "scale", "winsorize", "quantile",
 })
 
-# A vec_* op maps VECTOR -> MATRIX. Its arguments must stay in vector space:
-# only these element-wise scalar functions are allowed to pass the vec context
-# through (e.g. vec_avg(abs(v))). Any other call resets it to False.
+
+
+
 _VECTOR_ELEMENTWISE_OPS = frozenset({"abs", "log", "sqrt", "sign"})
 _EVENT_EXPR_OPS = frozenset({
     "is_nan", "is_invalid", "is_nil",
 })
-# Matrix-producing / Matrix-only ops that must never appear INSIDE a vec_* call.
-# ts_backfill(vec_max(field), d) is the correct order; vec_max(ts_...) is not.
+
+
 _NON_VECTOR_IN_VEC_OPS = frozenset({
     "rank", "group_rank", "zscore", "group_zscore", "winsorize", "scale",
     "quantile", "trade_when", "normalize", "reverse", "hump",
@@ -87,8 +87,8 @@ class GateConfig:
     validate_ast: bool = True
     validate_fields: bool = True
     use_fastplus: bool = True
-    # RISK-10: ``py-fastplus`` ships dated operator signatures; a locally lagging
-    # version must never hard-block an expression the platform already accepts.
+
+
     fastplus_strict: bool = False
     slot_type: str | None = None
     operators_registry_path: Path = DEFAULT_DATA_DIR / "operators_registry.json"
@@ -131,7 +131,7 @@ def _fastplus_precheck(expr: str) -> tuple[list[str], dict[str, list[str]]]:
     errors: list[str] = []
     fields: dict[str, list[str]] = {}
     try:
-        import fastplus  # type: ignore
+        import fastplus
     except Exception:
         return errors, fields
     try:
@@ -141,7 +141,7 @@ def _fastplus_precheck(expr: str) -> tuple[list[str], dict[str, list[str]]]:
         detail = next((ln[2:].strip() for ln in reversed(msg) if ln.startswith("= ")), "")
         if not detail and msg:
             detail = msg[-1]
-        # Rust parser localizes diagnostics via the OS locale; keep logs ASCII-clean.
+
         detail = detail.encode("ascii", "replace").decode("ascii")
         errors.append("fastplus: " + (detail[:300] or type(exc).__name__))
         return errors, fields
@@ -199,7 +199,7 @@ def _count_weapon_layers(expr: str) -> int:
         from wqb_harness.core.ast_corrector import _parse_fastexpr
 
         tree, _ = _parse_fastexpr(expr)
-    except Exception:  # noqa: BLE001 - unparsable input is handled by the AST gate
+    except Exception:
         return 0
     weapons = {op.lower() for op in _WEAPON_OPS}
     env: dict[str, int] = {}
@@ -210,7 +210,7 @@ def _count_weapon_layers(expr: str) -> int:
         if isinstance(node, ast.Name):
             return env.get(node.id, 0)
         if isinstance(node, ast.Assign):
-            # ``x = quantile(f1, ...); winsorize(x)`` must count as depth 2.
+
             value_depth = _depth(node.value)
             for target in node.targets:
                 if isinstance(target, ast.Name):
@@ -225,7 +225,7 @@ def _count_weapon_layers(expr: str) -> int:
             elif isinstance(node.func, ast.Attribute):
                 fname = node.func.attr.lower()
             return child_depth + 1 if fname in weapons else child_depth
-        # Generic traversal for binary/unary/ternary/comprehension nodes.
+
         child_depth = 0
         for child in ast.iter_child_nodes(node):
             child_depth = max(child_depth, _depth(child))
@@ -257,7 +257,7 @@ def _check_constant_weight_and_offset(expr: str) -> list[str]:
         from wqb_harness.core.ast_corrector import _parse_fastexpr
 
         tree, _ = _parse_fastexpr(expr)
-    except Exception:  # noqa: BLE001 - unparsable input is rejected elsewhere
+    except Exception:
         return errors
 
     def _const(node: ast.AST) -> float | None:
@@ -284,7 +284,7 @@ def _check_constant_weight_and_offset(expr: str) -> list[str]:
             return parent.func.id.lower() in {"add", "subtract"}
         return False
 
-    # Build a parent map so a "*" inside an add/subtract is recognised as a weight.
+
     parents: dict[int, ast.AST] = {}
     for node in ast.walk(tree):
         for child in ast.iter_child_nodes(node):
@@ -292,14 +292,14 @@ def _check_constant_weight_and_offset(expr: str) -> list[str]:
 
     for node in ast.walk(tree):
         parent = parents.get(id(node))
-        # --- constant signal weight: c * expr inside a linear combination ------
+
         if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Mult, ast.Div)):
             if _is_linear_parent(parent):
                 for side in (node.left, node.right):
                     val = _const(side)
                     if val is None:
                         continue
-                    # -1 is the sign flip, 1 / 0 are identity and must survive.
+
                     if val in (1.0, -1.0, 0.0):
                         continue
                     if float(val).is_integer():
@@ -309,7 +309,7 @@ def _check_constant_weight_and_offset(expr: str) -> list[str]:
                         "(use add()/rank fusion instead of hand-picked weights)"
                     )
                     break
-        # --- multiply(c, expr) / divide(expr, c) as a weighted term -----------
+
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
             fname = node.func.id.lower()
             if fname in {"multiply", "divide", "multiply_both"} and _is_linear_parent(parent):
@@ -325,7 +325,7 @@ def _check_constant_weight_and_offset(expr: str) -> list[str]:
                         "combination (use add()/rank fusion instead)"
                     )
                     break
-        # --- tiny rescue offset: x + 0.001 -------------------------------------
+
         if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Sub)):
             for side in (node.left, node.right):
                 val = _const(side)
@@ -353,11 +353,11 @@ def _check_constant_weight_and_offset(expr: str) -> list[str]:
     return errors
 
 
-# ----------------------------------------------------------------------
-# R: anti-blend / cross-frequency static gates (shared by precheck + sim).
-# Deterministic AST checks; never consult IS numbers and never guess from
-# partial metadata - an UNKNOWN scope simply contributes no evidence.
-# ----------------------------------------------------------------------
+
+
+
+
+
 _ADD_SUB_NAMES = frozenset({"add", "subtract"})
 _Z_FAMILY = frozenset({"zscore", "ts_zscore", "group_zscore", "normalize"})
 _R_FAMILY = frozenset({"rank", "ts_rank", "group_rank", "quantile"})
@@ -464,7 +464,7 @@ def _field_meta(storage, fields):
             )
             for r in rows
         }
-    except Exception:  # noqa: BLE001 - catalogue is an optional accelerator
+    except Exception:
         return {}
 
 
@@ -507,8 +507,8 @@ def _raw_diff_combo(nodes):
     ]
     if not adds:
         return False
-    # Only the OUTER combination node may hold nested legs; the inner legs
-    # themselves are raw-field subtracts.
+
+
     for node in adds:
         for operand in _addsub_operands(node):
             if not _is_addsub(operand):
@@ -559,7 +559,7 @@ def _check_noop_wrappers(expr: str, *, mode: str = "") -> list[str]:
         from wqb_harness.core.ast_corrector import _parse_fastexpr
 
         tree, _ = _parse_fastexpr(expr)
-    except Exception:  # noqa: BLE001 - handled by the AST gate
+    except Exception:
         return []
 
     def _name(node):
@@ -592,7 +592,7 @@ def _check_anti_blend(expr, storage):
         from wqb_harness.core.ast_corrector import _parse_fastexpr
 
         tree, _ = _parse_fastexpr(expr)
-    except Exception:  # noqa: BLE001 - unparsable input is rejected elsewhere
+    except Exception:
         return []
     op_names = _all_call_names(tree)
     errors = _check_cross_freq_short_corr(tree, op_names, storage)
@@ -634,7 +634,7 @@ def _check_anti_blend(expr, storage):
             return not any(_is_addsub(c) for c in node.args)
         if _is_addsub(node):
             return all(_scale_safe(op) for op in _addsub_operands(node))
-        return True  # raw field
+        return True
 
     uniform = bool(nodes) and all(_scale_safe(op)
                                   for n in nodes for op in _addsub_operands(n))
@@ -682,11 +682,11 @@ def _check_group_type_in_matrix_op(expr: str) -> list[str]:
         from wqb_harness.core.ast_corrector import _parse_fastexpr
 
         tree, _ = _parse_fastexpr(expr)
-    except Exception:  # noqa: BLE001 - unparsable input is rejected elsewhere
+    except Exception:
         return []
 
-    # Ops whose non-group operands must be Matrix. Every ts_* numeric op counts;
-    # group_* ops are excluded (their group slot is deliberately Group-typed).
+
+
     numeric_ops = set(_MATRIX_ARITH_OPS) | set(_MATRIX_NUMERIC_OPS)
 
     def _is_group_value(node: ast.AST) -> str:
@@ -717,10 +717,10 @@ def _check_group_type_in_matrix_op(expr: str) -> list[str]:
             if name in numeric_ops:
                 _check_op(name, list(node.args))
             elif name.startswith("ts_"):
-                # ts_* numeric operators: every positional arg is a numeric input;
-                # the optional window is a literal and never a Group value.
+
+
                 _check_op(name, list(node.args))
-    # One concise line per distinct violation keeps precheck output tight.
+
     return sorted(set(errors))
 
 
@@ -736,7 +736,7 @@ def _check_vector_scope(expr: str) -> list[str]:
     try:
         from wqb_harness.core.ast_corrector import _parse_fastexpr
         tree, _ = _parse_fastexpr(expr)
-    except Exception:  # noqa: BLE001 - syntax errors are reported upstream
+    except Exception:
         return []
 
     errors: list[str] = []
@@ -861,25 +861,25 @@ def check_expression(
     if gc.forbid_stacked_weapons and _count_weapon_layers(expr) >= 2:
         errors.append("stacked weapon layer detected (second weapon wrapped over core)")
 
-    # P1-1: constant signal weights and micro NaN offsets (AST-level, deterministic).
+
     errors.extend(_check_constant_weight_and_offset(expr))
 
-    # R: anti-blend / cross-frequency gates -- shared by precheck and sim.
+
     errors.extend(_check_anti_blend(expr, storage))
 
-    # KB 45155172103063 / 44349557269655: no-op wrappers burn repair slots.
+
     _noop = _check_noop_wrappers(expr, mode=str(mode or ""))
     if str(mode or "").strip().lower() == "repair":
         errors.extend(_noop)
     else:
         warnings.extend(_noop)
 
-    # KB 44174743998999: real Group values must not enter Matrix-only operands.
+
     errors.extend(_check_group_type_in_matrix_op(expr))
 
-    # Pure-AST vector/matrix boundary guards: independent of datafields_cache,
-    # so a cache miss can never let a structurally invalid vec_*/ts_backfill
-    # expression through to the simulator.
+
+
+
     errors.extend(_check_vector_scope(expr))
 
     repaired_for_fields = expr
@@ -898,9 +898,9 @@ def check_expression(
             from wqb_harness.core.operator_contracts import validate_operator_contracts
             repaired, _repairs = repair_expression(expr)
             repaired_for_fields = repaired
-            # fastplus has dated operator signatures (e.g. ts_backfill only takes a
-            # positional window). Run it on the project-normalized expression so
-            # supported keyword forms (lookback=63) are not false-rejected.
+
+
+
             if gc.use_fastplus:
                 fp_errors, _fp_fields = _fastplus_precheck(repaired)
                 _route_fastplus(gc, fp_errors, errors, warnings)
@@ -917,7 +917,7 @@ def check_expression(
             sigs = load_operator_signatures(gc.operators_registry_path)
             if sigs:
                 errors.extend(validate_ast_against_signatures(tree, sigs))
-            # Beyond signature arity: placeholder-window + keyword enum/range contracts.
+
             errors.extend(validate_operator_contracts(repaired))
             total_ops = count_total_operators(repaired)
             if gc.max_total_operators > 0 and total_ops > gc.max_total_operators:
@@ -927,7 +927,7 @@ def check_expression(
                 errors.append("distinct operator count %d > %d" % (distinct_ops, gc.max_distinct_operators))
         except SyntaxError as exc:
             errors.append("AST SyntaxError: " + str(exc.msg))
-        except Exception as exc:  # pragma: no cover - defensive
+        except Exception as exc:
             errors.append("AST validation error: " + str(exc))
     elif gc.max_total_operators > 0 or gc.max_distinct_operators > 0:
         try:
@@ -948,17 +948,17 @@ def check_expression(
             _route_fastplus(gc, fp_errors, errors, warnings)
 
     l61 = _normalize_lesson61_mode(enforce_lesson61)
-    # "off" disables ONLY the Lesson 61 force-route check; the PPA admission cap is a
-    # separate rule and must keep firing on PPA requests regardless of the mode.
+
+
     eff_slot = str(slot_type or gc.slot_type or "").strip().upper()
     if eff_slot and not any("SyntaxError" in e or "AST" in e for e in errors):
         try:
             from wqb_harness.core.op_compressor import measure_expression_complexity
             cm = measure_expression_complexity(repaired_for_fields, delay=int(delay))
-            # Lesson 61 is a PLATFORM routing fact about a D1 alpha, not a property of the
-            # channel we asked for: the platform force-routes on <=8 unique ops AND <=3
-            # non-group fields regardless. RA was previously not checked at all, so
-            # PPA-forced alphas reached the submit queue carrying slot_type=RA.
+
+
+
+
             if l61 != "off" and eff_slot and eff_slot != "PPA" \
                     and int(delay) == 1 and cm.ppa_forced_route:
                 lesson61_msg = (
@@ -973,10 +973,10 @@ def check_expression(
             elif eff_slot == "PPA":
                 if int(delay) != 1:
                     errors.append(f"PPA slot requires delay=1, got delay={delay}")
-                # KB 42973293006231 / 44529018842775 / 45243923553815: Power Pool entry is
-                # "唯一算子数量 <= 8 且 唯一非分组字段 <= 3" - a UNIQUE-operator cap, not a
-                # call cap. Judging by call count rejected expressions such as
-                # add(add(..., rank(a)), rank(b)) that are perfectly legal on the platform.
+
+
+
+
                 if cm.genius_distinct_ops > 8 or cm.field_count > 3:
                     errors.append(
                         "PPA slot requires unique_ops <= 8 and non_group_fields <= 3 "
@@ -985,22 +985,22 @@ def check_expression(
         except Exception:
             pass
 
-    # BUGFIX: field validation used to require an injected storage, and the plain
-    # `wqb precheck` path never supplied one - so it was dead code. A typo'd field
-    # name (measured: EUR/D1 `mdl26_arm_score_change_30`) therefore sailed through
-    # precheck, burned a simulation slot, and only failed on the platform 30 min later.
-    # When a catalogue exists for this (region, delay, universe) it is authoritative;
-    # with no catalogue we stay silent rather than guess.
-    # NOTE: this runs for BOTH the storage-less and storage-injected paths. The
-    # original guard was gated on `storage is None`, so as soon as a caller passed
-    # a StorageManager (which `wqb sim --live` does, for MD5 history) the catalogue
-    # check silently switched off - measured by a GLB batch that used
-    # `anl69_ltg_dif_best_eeps_nxt_yr`, a field that exists in EUR but not GLB,
-    # passing precheck and then ERRORing on the platform with all siblings cancelled.
+
+
+
+
+
+
+
+
+
+
+
+
     if gc.validate_fields and used_fields:
-        # One connection, one catalogue check, one field-type/Vector/ban check.
-        # The two blocks used to open the same DB twice and the except branch
-        # assigned `{}` where a set is expected (BUG-C).
+
+
+
         _sm = storage
         try:
             if _sm is None:
@@ -1014,8 +1014,8 @@ def check_expression(
                     (str(region).upper(), int(delay), str(universe or "").upper(),
                      str(instrument_type).upper()),
                 ).fetchall()
-                # Only trust the catalogue when EVERY dataset in this scope was
-                # synced completely. A partial sync must never invent a false FAIL.
+
+
                 _snap = _conn.execute(
                     "SELECT COUNT(*) AS n, SUM(CASE WHEN is_complete = 1 THEN 1 ELSE 0 END) AS ok "
                     "FROM dataset_snapshots WHERE region = ? AND delay = ? AND universe = ? "
@@ -1026,14 +1026,14 @@ def check_expression(
             catalogue = {str(row["field_id"]) for row in _rows}
             if _snap is None or int(_snap["n"] or 0) == 0 or int(_snap["ok"] or 0) != int(_snap["n"]):
                 catalogue = set()
-        except Exception:  # noqa: BLE001 - catalogue is an optional accelerator
+        except Exception:
             catalogue = set()
         if catalogue:
             unknown = sorted(str(f) for f in used_fields if str(f) not in catalogue)
             if unknown:
                 errors.append("fields not in the synced catalogue: " + ", ".join(unknown))
         elif not catalogue:
-            # FIX(V3): a missing/partial catalogue is no longer a silent pass.
+
             scope = f"{region}/{delay}/{universe or ''}"
             msg = "field catalogue not synced for " + scope + "; run 'uv run wqb state sync-fields' first"
             if strict_catalogue:
@@ -1041,10 +1041,10 @@ def check_expression(
             else:
                 warnings.append(msg + " [catalogue check SKIPPED]")
 
-        # FIX(V2): the field-types / bare-VECTOR / 90-day ban checks must run on
-        # BOTH main paths (wqb precheck and wqb sim). _sm is always resolved above
-        # (injected storage or a fresh StorageManager); gate on _sm, not on the
-        # caller having injected storage.
+
+
+
+
         if _sm is not None:
             try:
                 field_types = _cached_field_types(
@@ -1052,9 +1052,9 @@ def check_expression(
                 )
                 missing = sorted(used_fields - set(field_types.keys()))
                 if missing:
-                    # A missing field-types cache is an UNKNOWN scope, not a proven
-                    # invalid field: fail-closed only on an explicitly synced
-                    # catalogue or when strict_catalogue was requested.
+
+
+
                     if strict_catalogue:
                         errors.append("fields not in datafields_cache: " + ", ".join(missing))
                     else:
@@ -1071,7 +1071,7 @@ def check_expression(
                 allowed = _sm.check_fields_allowed(used_fields, region=region, delay=delay)
                 if not allowed.get("allowed", True):
                     errors.append("; ".join(allowed.get("reasons") or ["90-day field ban"]))
-            except Exception as exc:  # pragma: no cover - defensive
+            except Exception as exc:
                 errors.append("field validation error: " + str(exc))
     return GateResult(
         not errors,
@@ -1160,8 +1160,8 @@ def _find_bare_vector_fields(expr: str, vector_fields: set[str]) -> set[str]:
             if not in_vec:
                 bare.add(node.id)
             return
-        # BinOp / UnaryOp and all other structural nodes pass the current
-        # context through unchanged.
+
+
         for child in ast.iter_child_nodes(node):
             _walk(child, in_vec)
 

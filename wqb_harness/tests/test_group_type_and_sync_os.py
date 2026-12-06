@@ -109,11 +109,11 @@ def test_sync_os_cli_writes_watermark_and_unlocks_empty_region(tmp_path, monkeyp
             calls.append(region)
             return {"USA": 2, "GLB": 0}.get(region, 0)
 
-    # Redirect the water mark into this test's temp dir.
+
     monkeypatch.setattr(state_gov, "REPO_ROOT", tmp_path)
     monkeypatch.setattr(state_gov, "create_session_cached", lambda cfg: object(), raising=False)
-    # create_session_cached / StorageManager / WQBAdapter are imported INSIDE
-    # _cli_sync_os, so patch their source modules instead.
+
+
     import wqb_harness.core.auth as auth_mod
     import wqb_harness.core.storage as storage_mod
     import wqb_harness.core.wqb_adapter as adapter_mod
@@ -132,7 +132,7 @@ def test_sync_os_cli_writes_watermark_and_unlocks_empty_region(tmp_path, monkeyp
     assert wm["regions"]["GLB"]["os_count"] == 0
     assert wm["regions"]["GLB"]["verified_empty"] is True
 
-    # The verified-empty flag is exactly what selfcorr accepts as PASS/0.0.
+
     from wqb_harness.quality_gate import selfcorr
 
     cand = SimResult(

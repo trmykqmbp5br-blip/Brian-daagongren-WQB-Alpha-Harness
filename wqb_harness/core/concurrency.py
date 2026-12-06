@@ -44,8 +44,8 @@ def backoff_delay(
     """Exponential backoff with +/-25% jitter (KB 39224259294999 part 1)."""
     delay = float(base_delay) * (int(exponential_base) ** max(0, int(attempt)))
     if jitter:
-        # 0.75 + random * 0.5 == +/-25%, the range the KB calls out as avoiding the
-        # thundering-herd effect when many clients retry together.
+
+
         import random
 
         delay *= 0.75 + random.random() * 0.5
@@ -62,7 +62,7 @@ def request_jitter_delay(min_seconds: float = 0.1, max_seconds: float = 0.3) -> 
     return random.uniform(lo, hi)
 
 
-_STATE_PATH_DEFAULT = None  # resolved lazily (repo .state/concurrency_state.json)
+_STATE_PATH_DEFAULT = None
 
 
 def _state_path() -> "Path":
@@ -103,7 +103,7 @@ def _write_shared_state(state: dict[str, Any], path: "Path | None" = None) -> No
     p = path or _state_path()
     try:
         atomic_write_text(p, _json.dumps(state, ensure_ascii=False, sort_keys=True, indent=2))
-    except Exception:  # noqa: BLE001 - throttle sharing must never break a submit
+    except Exception:
         pass
 
 
@@ -146,9 +146,9 @@ class DynamicConcurrencyController:
         self.total_429 = 0
         self.last_remaining: int | None = None
         self._lock = threading.Lock()
-        # R4: cross-process throttle sharing. state_path=None uses the repo's
-        # .state/concurrency_state.json; sync_shared=False keeps the controller
-        # purely in-memory (unit tests, DryRun).
+
+
+
         self.state_path = state_path
         self.shared_ttl_s = max(0.0, float(shared_ttl_s))
         self.sync_shared = bool(sync_shared)
@@ -156,7 +156,7 @@ class DynamicConcurrencyController:
         if self.sync_shared:
             self._adopt_shared_state()
 
-    # -- cross-process sharing (R4) -----------------------------------------
+
     def _shared_file(self) -> "Path":
         if self.state_path is not None:
             from pathlib import Path as _Path
@@ -181,7 +181,7 @@ class DynamicConcurrencyController:
         except (TypeError, ValueError):
             until = 0.0
         if until > 0 and until < now - self.shared_ttl_s:
-            return  # expired: ignore the stale demotion
+            return
         try:
             shared_level = int(state.get("current_concurrent") or 0)
         except (TypeError, ValueError):
@@ -220,7 +220,7 @@ class DynamicConcurrencyController:
             until = 0.0
         return max(0.0, until - time.time())
 
-    # -- observation -------------------------------------------------------
+
     def get_current_concurrent(self) -> int:
         with self._lock:
             return self.current_concurrent
@@ -238,7 +238,7 @@ class DynamicConcurrencyController:
                 "rate_limit_remaining": self.last_remaining,
             }
 
-    # -- feedback ----------------------------------------------------------
+
     def record_success(self) -> int:
         """Count a success; promote one slot every N consecutive successes."""
         with self._lock:
@@ -280,9 +280,9 @@ class DynamicConcurrencyController:
                     "[concurrency] 429: %d -> %d (min); waiting %.0fs",
                     old, self.current_concurrent, wait_seconds,
                 )
-            # R4: publish while holding our own lock is not needed (the helper takes
-            # it again), but the value must be visible to every sibling process the
-            # moment this one backs off - otherwise the other miners keep hammering.
+
+
+
             self._cooldown_until = max(
                 float(getattr(self, "_cooldown_until", 0.0) or 0.0),
                 time.time() + float(wait_seconds),
@@ -319,7 +319,7 @@ class DynamicConcurrencyController:
                 )
             else:
                 return
-        # R4: only a real change is worth the disk write.
+
         self._publish_shared_state()
 
     def reset(self) -> None:
@@ -356,8 +356,8 @@ def controller_from_cfg(
         max_wait=float(raw.get("max_wait", 600.0)),
         low_remaining_threshold=int(raw.get("low_remaining_threshold", 20)),
         critical_remaining_threshold=int(raw.get("critical_remaining_threshold", 10)),
-        # R4: share the 429 throttle across processes unless explicitly disabled in
-        # settings (a test harness or an isolated DryRun sets this to false).
+
+
         sync_shared=bool(raw.get("share_across_processes", True)),
         shared_ttl_s=float(raw.get("shared_state_ttl_s", 1800)),
     )

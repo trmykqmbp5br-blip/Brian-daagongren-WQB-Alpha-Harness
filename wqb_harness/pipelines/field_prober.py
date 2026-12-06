@@ -231,7 +231,7 @@ class FieldProberPipeline:
                 std66_ls_count=_ls(res4[3]),
             )
 
-            # Optional Steps 5-6: value bounds (|f|>1), negative ratio, monthly update
+
             if include_extended and budget.can_spend(4):
                 ext_exprs = build_field_probe_extended_batch(fid, is_vector=(ftype == "VECTOR"))
                 budget.spend(4)

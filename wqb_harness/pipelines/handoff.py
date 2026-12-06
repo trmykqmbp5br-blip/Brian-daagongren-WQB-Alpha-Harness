@@ -118,8 +118,8 @@ def build_handoff_summary(
                 (reg,),
             ).fetchall()
             os_counts["total"] = len(os_rows)
-            # BUG-02: ``sync_os_alphas`` writes "POWER_POOL" (with underscore); the old
-            # {"PPA", "POWERPOOL"} set never matched it, so PPA counts were always 0.
+
+
             os_counts["ppa"] = sum(
                 1
                 for r in os_rows
@@ -163,8 +163,8 @@ def build_handoff_summary(
         {
             "slot": "PURE_ATOM",
             "priority": "ATOM_RECOVERY_PRIORITY" if atom_recovery_priority else "NORMAL",
-            # Lesson 61 (KB 45027857179415): violating this force-routes the alpha to PPA
-            # and yields HTTP 403 once the daily PPA quota is spent.
+
+
             "constraint": "unique_ops>8 or non_group_fields>3 on D1 (Lesson 61 / else HTTP 403)",
             "S_A": scores_30d["S_A"],
         },
@@ -186,12 +186,12 @@ def build_handoff_summary(
     crowded_families = _load_crowded_families(storage)
     breakthroughs = storage.fetch_undistilled_breakthroughs(region=reg)
     undistilled_cnt = len(breakthroughs)
-    # Station-1 AI dataset verdicts are auditable evidence, not a routing override.
-    # Surface them in handoff so the operator/AI can SEE the abandon decision and the
-    # recommended next dataset without silently rewriting the target.
+
+
+
     dataset_verdicts = storage.latest_dataset_verdicts(region=reg, delay=dly)
 
-    # Delta-Gate breakthrough backlog staleness: advisory only, never blocks.
+
     stale_h = float((full_cfg.get("delta_distiller") or {}).get("stale_alert_hours", 12.0))
     stale_breakthrough_age_h: float | None = None
     stale_breakthrough_alert = False
@@ -208,8 +208,8 @@ def build_handoff_summary(
         except (ValueError, TypeError, KeyError):
             stale_breakthrough_age_h = None
 
-    # AEGIS low-signal early-stop advisory: derived metrics, no new schema columns.
-    # sims/zero_sharpe_ratio/max_abs_sharpe are computed by SQL, not stored.
+
+
     low_signal_datasets: list[dict[str, Any]] = []
     try:
         cutoff = (datetime.now(timezone.utc) - timedelta(days=7)).strftime("%Y-%m-%d %H:%M:%S")
@@ -240,7 +240,7 @@ def build_handoff_summary(
             }
             for r in rows
         ]
-    except Exception:  # pragma: no cover - observability must never block handoff
+    except Exception:
         low_signal_datasets = []
 
     return {

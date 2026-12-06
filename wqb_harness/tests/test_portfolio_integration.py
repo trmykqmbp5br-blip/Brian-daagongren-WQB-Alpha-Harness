@@ -54,7 +54,7 @@ def test_overview_orders_by_score(tmp_path: Path) -> None:
     storage.update_alpha_score("HIGH", type("R", (), {"delta_sharpe": 1.0, "score": 1.0, "max_corr": 0.0, "version": "v1"})())
     storage.update_alpha_score("LOW", type("R", (), {"delta_sharpe": -1.0, "score": -1.0, "max_corr": 0.0, "version": "v1"})())
     ctx = HarnessAppContext(data_dir=tmp_path, config=_cfg())
-    # Copy records into the app's expected DB name.
+
     import shutil
     shutil.copy(tmp_path / "state.db", tmp_path / "wqb_dry_run_state.db")
     ov = ctx.build_overview(region="USA", dataset="d", dry_run=True)

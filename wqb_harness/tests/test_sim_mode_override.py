@@ -19,9 +19,9 @@ class _RecordingAdapter:
                 for i, e in enumerate(expressions)]
 
 
-# Real fields: the field-catalogue guard (correctly) rejects placeholders like
-# "rank(x)" once a region/universe catalogue is synced, so this test must use
-# genuine ids or it would be measuring the guard instead of the mode plumbing.
+
+
+
 _EXPRS = [
     "add(add(rank(ts_backfill(fnd23_aor, 60)), rank(ts_backfill(fnd23_net_income, 60))),"
     " add(rank(ts_backfill(fnd23_tot_assets, 60)), rank(ts_backfill(fnd23_tot_revenue, 60))))",
@@ -45,8 +45,8 @@ def _cfg():
 
 def test_cli_sim_mode_override_wins(tmp_path):
     """The flag must beat both the draft and simulation.default_mode."""
-    # EUR/TOP800: fnd23_* are real EUR fields, so the catalogue guard (correctly)
-    # stays out of the way and this test measures mode plumbing only.
+
+
     draft = _draft(tmp_path, {"region": "EUR", "universe": "TOP800",
                               "simulation_mode": "QUICK"})
     adapter = _RecordingAdapter()

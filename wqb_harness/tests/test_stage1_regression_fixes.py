@@ -37,7 +37,7 @@ def _batch(camp: Path, records: list[dict]) -> Path:
     return path
 
 
-# --- R1: the QUICK -> FULL promotion path -------------------------------
+
 
 def test_upgrade_full_draft_is_a_legal_two_expression_batch(tmp_path):
     """R1(2): one promoted alpha must not die on min_batch_size=2."""
@@ -54,7 +54,7 @@ def test_upgrade_full_draft_is_a_legal_two_expression_batch(tmp_path):
     draft = built["draft"]
     assert len(draft["expressions"]) == 2
     assert draft["expressions"][0] == "ts_delta(close, 5)"
-    # The second leg is the rank() sibling: real robustness evidence, not filler.
+
     assert draft["expressions"][1] == "rank(ts_delta(close, 5))"
     assert draft["settings"]["simulation_mode"] == "FULL"
     assert draft["upgrade_full"] is True
@@ -106,19 +106,19 @@ def test_quick_projection_does_not_block_full_upgrade(tmp_path):
     )
     draft = {"expressions": ["ts_delta(close, 5)"],
              "settings": {"region": "USA", "universe": "TOP3000", "delay": 1}}
-    # A repeat QUICK is still a duplicate.
+
     quick = precheck_batch(draft, channel="RA", cfg={}, fingerprint_db=fp,
                            history_storage=storage, mode="explore",
                            sim_mode="QUICK")
     assert quick.ok is False
     assert any("Duplicate" in e for i in quick.items for e in i.errors)
-    # The FULL promotion is legal and carries an explicit warning.
+
     full = precheck_batch(draft, channel="RA", cfg={}, fingerprint_db=fp,
                           history_storage=storage, mode="upgrade_full",
                           sim_mode="FULL")
     assert full.ok is True, [i.errors for i in full.items]
     assert any("Upgrading prior QUICK" in w for i in full.items for w in i.warnings)
-    # ... and a SECOND FULL is permanent history.
+
     again = precheck_batch(
         {**draft, "settings": {**draft["settings"], "simulation_mode": "FULL"}},
         channel="RA", cfg={}, fingerprint_db=fp, history_storage=storage,
@@ -148,7 +148,7 @@ def test_project_live_results_records_simulation_mode(tmp_path):
     assert _project_live_results(storage, [res], camp=camp, channel="RA") == 1
     row = storage.get_alpha_record("A1")
     assert row["simulation_mode"] == "QUICK"
-    # A later FULL measurement upgrades the same row; a later QUICK never downgrades.
+
     res.settings = res.settings.model_copy(update={"simulation_mode": "FULL"})
     _project_live_results(storage, [res], camp=camp, channel="RA")
     assert storage.get_alpha_record("A1")["simulation_mode"] == "FULL"
@@ -176,7 +176,7 @@ def test_get_existing_md5_modes_returns_the_strongest_mode(tmp_path):
     assert storage.get_existing_md5_modes([]) == {}
 
 
-# --- R2: end-gate is channel specific -----------------------------------
+
 
 def _green_minus_end_gate(camp: Path, alpha: str, channel: str) -> None:
     (camp / "alpha-index.tsv").write_text(
@@ -220,7 +220,7 @@ def test_skeptic_next_cmd_uses_the_black_box_runner(tmp_path):
     assert cmd == f"uv run wqb skeptic --alpha-id A1 --campaign {camp}"
 
 
-# --- R4-a: no implicit campaign guessing ---------------------------------
+
 
 def test_precheck_explore_without_campaign_exits_2(tmp_path, capsys):
     draft = tmp_path / "d.json"
@@ -259,7 +259,7 @@ def test_brief_reports_ambiguous_instead_of_reading_the_newest(tmp_path, monkeyp
     assert one == root / "a" and ambiguous_one is False
 
 
-# --- R4: cross-process 429 throttle persistence -------------------------
+
 
 def test_429_in_one_controller_is_visible_to_the_next(tmp_path):
     """R4: a 429 in process A must demote process B BEFORE it fires a request."""
@@ -272,7 +272,7 @@ def test_429_in_one_controller_is_visible_to_the_next(tmp_path):
     assert a.get_current_concurrent() == 8
     a.record_failure_429()
     assert a.get_current_concurrent() == 1
-    # A NEW process builds its own controller and immediately starts demoted.
+
     b = DynamicConcurrencyController(state_path=shared)
     assert b.get_current_concurrent() == 1
     assert b.shared_cooldown_remaining() > 0
@@ -289,7 +289,7 @@ def test_stale_shared_state_expires_instead_of_pinning_the_pool(tmp_path):
     fresh = conc.DynamicConcurrencyController(
         state_path=shared, shared_ttl_s=1800,
     )
-    # The demotion is two hours old -> expired, so the pool starts at its default.
+
     assert fresh.get_current_concurrent() == 3
 
 
@@ -303,14 +303,14 @@ def test_controller_can_opt_out_of_shared_state(tmp_path):
     assert isolated.get_current_concurrent() == 3
 
 
-# --- R5: the outer loop is a PASS, not a loop ----------------------------
+
 
 def test_start_daemon_is_a_single_shot_pass():
     text = (REPO / "start_daemon.bat").read_text(encoding="utf-8", errors="replace")
     assert "goto loop" not in text
     assert "timeout /t" not in text
     assert "loop:" not in text.replace(":maybe_sync_fields", "")
-    # It must still run the three read-only steps and RETURN the exit code.
+
     assert "sync-weekly" in text
     assert "daemon --region" in text
     assert "exit /b %_RC%" in text
@@ -334,7 +334,7 @@ def test_brief_stale_hint_is_zero_network(tmp_path, monkeypatch):
     lines = brief_mod.render_brief(blocks)
     assert any(line.startswith("stale=") for line in lines)
 
-# --- Defect from the knowledge audit: an unactionable batch gate ---
+
 
 THEME_FAMILIES = (
     "A_conditional_freeze", "B_denoise_backfill", "C_tail_truncation",
@@ -358,8 +358,8 @@ def test_theme_gate_error_names_what_is_missing():
     msg = res["errors"][0]
     assert ("hit=none" in msg) or ("covered: none" in msg)
     assert "per-expression:" in msg
-    # §6.2: the message must also name the available families WITH operators, so a
-    # mining agent that cannot read core/ can act on it without bypassing the gate.
+
+
     assert "available=" in msg
     assert "cheapest fix:" in msg
     assert any(family in msg for family in THEME_FAMILIES), msg

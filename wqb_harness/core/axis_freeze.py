@@ -23,9 +23,9 @@ from typing import Any
 from wqb_harness.core.axis import axis_key, axis_label, axis_signature
 from wqb_harness.core.task_exchange import atomic_write_text
 
-# Modes that spend SEARCH legs on an axis. diagnose/upgrade_full/robust are
-# excluded on purpose: they consume their own accounts and are how a frozen axis
-# gets its last honest reading.
+
+
+
 AXIS_GATED_MODES = frozenset({"explore", "probe"})
 
 FROZEN_FILE = "frozen_axes.json"
@@ -133,7 +133,7 @@ def check_axis(
         sig = axis_signature(str(expr), settings)
         if axis_key(sig) in keys:
             hits.append(axis_label(sig))
-    # Deduplicate while keeping order: one message per offending axis.
+
     uniq = list(dict.fromkeys(hits))
     return {"ok": not uniq, "blocked": uniq, "mode_gated": gated}
 

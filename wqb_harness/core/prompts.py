@@ -30,8 +30,8 @@ class FinalReviewResponse(BaseModel):
     high_value_meaning: str = Field(..., min_length=1)
     long_short_rationale: str = Field(..., min_length=1)
     counter_arguments_and_risks: list[str] = Field(..., min_length=2)
-    # AGENTS.md Station 3 mandates a pre-submit redundancy ablation. Optional so task
-    # results produced before this was wired still validate.
+
+
     redundant_terms: list[str] = Field(default_factory=list)
     verdict: Literal["RECOMMEND", "CAUTION", "REJECT"]
     platform_description: str = Field(..., min_length=1, max_length=300)

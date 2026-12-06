@@ -102,8 +102,8 @@ class PlaybookEntry(BaseModel):
     boundary: str = ""
     source: str = "layer1"
     score: float = 1.0
-    tags: str = ""          # Gap 2: compact tag string for TSV summary
-    snippet_80c: str = ""   # Gap 2: <=80-char snippet for TSV summary
+    tags: str = ""
+    snippet_80c: str = ""
 
 
 class BlockerRule(BaseModel):
@@ -319,7 +319,7 @@ def _build_fts_match_query(symptom: str, category: str = "", query_hint: str = "
         r"[a-zA-Z0-9_]+",
         f"{symptom} {symptom.replace('_', ' ')} {category} {query_hint}",
     )
-    # Keep distinct meaningful tokens (length >= 2)
+
     stop = {"the", "and", "for", "with", "all", "general", "of", "in", "to"}
     tokens: list[str] = []
     seen: set[str] = set()
@@ -354,10 +354,10 @@ class KBStore:
         self.external_dir = self.kb_dir / "external"
         self.decision_trees_dir = self.kb_dir / "decision_trees"
         self.memory_dir = self.kb_dir / "memory"
-        # On-demand handbooks that AGENTS.md points at (PPA/ATOM rules, expression
-        # hygiene, agent discipline, GLB specifics). They used to be prose only - read
-        # by a human or an AI that happened to open them - so an embedded AI never saw
-        # them. load_rulebooks() below makes them part of the task envelope.
+
+
+
+
         self.rules_dir = self.kb_dir / "rules"
         self.playbooks_dir.mkdir(parents=True, exist_ok=True)
         self.blockers_dir.mkdir(parents=True, exist_ok=True)
@@ -385,9 +385,9 @@ class KBStore:
         with self._connect_fts() as conn:
             conn.executescript(_FTS_SCHEMA_SQL)
 
-    # ------------------------------------------------------------------
-    # Layer 1: Playbooks & Blockers (Obsidian Markdown)
-    # ------------------------------------------------------------------
+
+
+
 
     def _playbook_file_for(self, region: str, category: str) -> Path:
         reg = region.upper()
@@ -401,9 +401,9 @@ class KBStore:
     def _blocker_file_for(self, region: str) -> Path:
         return self.blockers_dir / f"{region.upper()}_blockers.md"
 
-    # ------------------------------------------------------------------
-    # kb/rules handbooks (on-demand reference, now injected into envelopes)
-    # ------------------------------------------------------------------
+
+
+
 
     def list_rulebook_files(self) -> list[Path]:
         """All ``kb/rules/*.md`` handbooks, excluding the README index.
@@ -431,7 +431,7 @@ class KBStore:
         """
         reg_u = str(region or "").strip().upper()
         if max_chars_per_file is None:
-            # Default from config so callers cannot accidentally inject unbounded text.
+
             kb_cfg = self.cfg.get("knowledge_base") or {}
             max_chars_per_file = int(kb_cfg.get("rulebook_max_chars", 6000))
         out: list[dict[str, Any]] = []
@@ -481,7 +481,7 @@ class KBStore:
         target = self._playbook_file_for(entry.region, entry.category)
         existing = self.load_playbook_file(target)
 
-        # Auto-assign sequential ID if missing
+
         pid = entry.prescription_id.strip()
         existing_ids = {e.prescription_id for e in existing}
         if not pid:
@@ -500,7 +500,7 @@ class KBStore:
             }
         )
 
-        # Replace if same ID or exact (symptom + tactic_signature) already exists
+
         replaced = False
         for i, old in enumerate(existing):
             if old.prescription_id == new_entry.prescription_id or (
@@ -638,9 +638,9 @@ class KBStore:
         atomic_write_text(target, render_blocker_markdown(existing, rule.region))
         return target
 
-    # ------------------------------------------------------------------
-    # Layer 2: SQLite FTS5 Community Index
-    # ------------------------------------------------------------------
+
+
+
 
     def upsert_community_item(
         self,
@@ -790,8 +790,8 @@ class KBStore:
         out.extend(_row_to_entry(sc, d, True) for sc, d in explore_pairs)
         return out, len(explore_pairs)
 
-    # ------------------------------------------------------------------
-    # Gap 2: compact TSV summary + sliced document read
+
+
 
     def search_summary(self, query: str, top: int = 7, explore: int = 3) -> list[dict[str, str]]:
         """Return 4-column TSV-ready rows: item_id / title / tags / snippet_80c."""
@@ -879,9 +879,9 @@ class KBStore:
             raise ValueError(f"no community item: {item_id}")
         d = dict(row)
         qa = str(d.get("qa_summary") or "")
-        # FIX: forum exports already store the title as the body's first heading,
-        # so prepending it again printed every post twice. Only add a heading when
-        # the body does not already start with one.
+
+
+
         first = qa.lstrip().splitlines()[0].lstrip("#").strip() if qa.strip() else ""
         title = str(d.get("title") or d["item_id"])
         parts: list[str] = []
@@ -908,9 +908,9 @@ class KBStore:
             raise ValueError("lines must be 1-based and slice <=120")
         lines = target.read_text(encoding="utf-8").splitlines()
         return "\n".join(lines[start - 1:start - 1 + max_lines])
-    # ------------------------------------------------------------------
-    # Unified Dual-Layer Query Router
-    # ------------------------------------------------------------------
+
+
+
 
     def retrieve_for_symptom(
         self,
@@ -1046,7 +1046,7 @@ class KBStore:
             l2_count = len(selected_l2)
             l2_explore_count = sum(1 for item in selected_l2 if item.source == "layer2_explore")
 
-        # Hard cap on total prescriptions injected into task context
+
         prescriptions = prescriptions[:max_total]
         blockers = self.load_blockers(reg_upper, symptom=sym_upper, category=cat_clean)
 
@@ -1185,10 +1185,10 @@ class KBStore:
             if p.source != "layer1"
         ][:5]
 
-        # kb/rules handbooks. They are prose today, but AGENTS.md makes them the
-        # authoritative detail layer, so an embedded AI that never opens them works from
-        # a truncated handbook. Inject them (region-scoped) into the same context the
-        # task envelope already carries, so no caller has to remember to do it.
+
+
+
+
         rulebooks = self.load_rulebooks(region=reg_u)
 
         return {

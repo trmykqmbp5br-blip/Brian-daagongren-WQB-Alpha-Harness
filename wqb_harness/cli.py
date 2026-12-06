@@ -14,12 +14,12 @@ from typing import Any
 
 from wqb_harness import state_gov
 
-# S3: the shared 300s ProdCorr lock is BUSY, not failed. A distinct exit code lets a
-# caller (orchestrator / scheduler) retry without treating the candidate as rejected.
+
+
 EXIT_PRODCORR_BUSY = 75
 PRODCORR_LOCK_BUSY = "PRODCORR_LOCK_BUSY"
 
-# (name, short help) — 9 skeleton subcommands per refactor manual Step 1.
+
 SUBCOMMANDS: tuple[tuple[str, str], ...] = (
     ("precheck", "AST self-heal + MD5 dedup + Lesson 61 route guard"),
     ("sim", "Three-stage concurrent simulation runner"),
@@ -68,16 +68,16 @@ def build_parser() -> argparse.ArgumentParser:
                              help="Required for --mode diagnose|robust (the alpha under test)")
             sub.add_argument("--strict-catalogue", action="store_true",
                              help="Fail-closed when the field catalogue is not fully synced")
-            # BUG #2: `wqb sim` runs its own precheck with history_storage and a
-            # concrete simulation_mode, while the manual `wqb precheck` passed
-            # neither. The same draft could therefore PASS by hand and then be
-            # rejected as a duplicate inside sim (or the reverse). These flags let
-            # the manual check run under the IDENTICAL facts.
+
+
+
+
+
             sub.add_argument("--history-db", default=None,
                              help="wqb_state.db used as the history source (same as sim --db)")
-            # explore/repair/diagnose consult the history store by DEFAULT now (a
-            # duplicate check that can be skipped by forgetting a flag is not a
-            # check). This is the explicit, auditable way to turn it off.
+
+
+
             sub.add_argument("--no-history", action="store_true",
                              help="Skip the historical duplicate check (explore/repair/"
                                   "diagnose consult it by default)")
@@ -138,15 +138,15 @@ def build_parser() -> argparse.ArgumentParser:
             g = sub.add_subparsers(dest="gate_cmd")
             for cmd in ("screen", "prune", "end-gate", "selfcorr", "prodcorr", "evidence", "pc-preflight"):
                 sp = g.add_parser(cmd)
-                # P0 §2.2: selfcorr/prodcorr can run from --alpha-id + --campaign
-                # without a SimResult input file; other gates still require --input.
+
+
                 sp.add_argument("--input", default=None, help="JSON file: SimResult dict(s)")
                 sp.add_argument("--alpha-id", default=None, help="Alpha id for live corr queries")
                 sp.add_argument("--live", action="store_true",
                                 help="Query platform /correlations/* (must be explicitly requested)")
                 sp.add_argument("--campaign", default=None, help="H1: persist verdict to audits/<cmd>_<alpha_id>.json")
-                # S3: multi-campaign input, used by the orchestrator to cluster
-                # siblings before any of them spends the shared ProdCorr lock.
+
+
                 sp.add_argument("--campaigns", nargs="+", default=None,
                                 help="S3: prune ACROSS these campaigns (cluster same-PnL "
                                      "twins into one champion per component)")
@@ -156,8 +156,8 @@ def build_parser() -> argparse.ArgumentParser:
                 sp.add_argument("--self-corr", type=float, default=None)
                 sp.add_argument("--channel", default="RA", choices=("RA", "ATOM", "PPA"),
                                 help="Channel for radar/funnel Failed determination")
-                # S3: bounded wait on the shared 300s ProdCorr lock. A longer
-                # cooldown than this returns exit 75 (PRODCORR_LOCK_BUSY) at once.
+
+
                 sp.add_argument("--lock-timeout", type=float, default=None,
                                 dest="lock_timeout",
                                 help="Seconds to wait for the 300s ProdCorr lock "
@@ -167,8 +167,8 @@ def build_parser() -> argparse.ArgumentParser:
         if name == "robust":
             sub = subs.add_parser(name, help=help_text)
             sub.add_argument("--alpha-id", required=True)
-            # P0-3: both are resolved from --campaign/--alpha-id when omitted, so the
-            # next_cmd emitted by the confirmation desk is actually executable.
+
+
             sub.add_argument("--expr", default=None)
             sub.add_argument("--campaign", required=True)
             sub.add_argument("--original-sharpe", type=float, default=None)
@@ -233,9 +233,9 @@ def build_parser() -> argparse.ArgumentParser:
             sub = subs.add_parser(name, help="Six-dimension confirmation health card")
             sub.add_argument("--alpha-id", required=True)
             sub.add_argument("--campaign", required=True)
-            # BOUNDARY 1/2: the ONLY sanctioned way to upgrade an UNCONFIRMED PPA
-            # alpha is to ask the platform again. Without this flag the desk could
-            # only ever say "unconfirmed" and the middle state would be a dead end.
+
+
+
             sub.add_argument("--refresh-ppa", action="store_true",
                              help="Re-read /alphas/{id} and record the platform's "
                                   "current PPA eligibility as a signed audit")
@@ -294,8 +294,8 @@ def build_parser() -> argparse.ArgumentParser:
             sub.add_argument("--fingerprint-db", default=None)
             continue
         sub = subs.add_parser(name, help=help_text)
-        # Skeleton: each subcommand accepts pass-through args so later steps can
-        # extend without breaking the entry point.
+
+
         sub.add_argument("args", nargs="*", help="Subcommand arguments (wired in later steps)")
     return parser
 
@@ -442,9 +442,9 @@ def _build_upgrade_draft(
             "error": f"--upgrade-full alpha(s) {missing} not found in {camp}/batches",
         }
     settings = dict(records[0].get("settings") or {})
-    # R1: density/liquidity settings must MATCH the QUICK run under promotion, or
-    # the FULL measurement would not describe the same alpha. Only the mode and the
-    # expensive-to-recompute fields are taken from the record verbatim.
+
+
+
     settings["simulation_mode"] = "FULL"
     settings.pop("visualization", None)
     expressions: list[str] = []
@@ -462,8 +462,8 @@ def _build_upgrade_draft(
             pairs.append({"alpha_id": str(rec.get("alpha_id") or ""), "pair": pair})
     if not expressions:
         return {"error": "--upgrade-full found no usable expression in the batch record"}
-    # The platform hard floor is 2 expressions per POST; one promoted alpha is
-    # already paired above, so this only guards a pathological single record.
+
+
     if len(expressions) < 2:
         return {"error": "--upgrade-full could not assemble a >=2 expression batch"}
     draft = {
@@ -472,7 +472,7 @@ def _build_upgrade_draft(
         "parent_alpha_id": str(records[0].get("alpha_id") or alpha_ids[0]),
         "channel": str(channel or "RA").upper(),
         "dataset_id": settings.get("dataset_id") or records[0].get("dataset_id"),
-        # L7/R1: marks this run as an Audit Reserve draw, not discovery.
+
         "upgrade_full": True,
         "upgrade_alpha_ids": list(alpha_ids),
     }
@@ -562,10 +562,10 @@ def _check_miner_role_violation(args: argparse.Namespace) -> str | None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    # Force UTF-8 stdout/stderr on Windows regardless of console code page.
-    # line_buffering=True matters because we are usually piped: without it a long
-    # run shows nothing until the process exits, which looks like a hang. Each
-    # stream is reconfigured independently so one failure cannot silence the other.
+
+
+
+
     for stream in (sys.stdout, sys.stderr):
         reconfigure = getattr(stream, "reconfigure", None)
         if reconfigure:
@@ -573,7 +573,7 @@ def main(argv: list[str] | None = None) -> int:
                 reconfigure(encoding="utf-8", line_buffering=True)
             except (ValueError, OSError):
                 try:
-                    # Older/odd stream wrappers may reject line_buffering.
+
                     reconfigure(encoding="utf-8")
                 except (ValueError, OSError):
                     pass
@@ -599,35 +599,35 @@ def main(argv: list[str] | None = None) -> int:
         from wqb_harness.core.config import load_settings as _load_cfg
 
         _pmode = getattr(args, "mode", "probe")
-        # T1.4/R4: the campaign-scoped modes must know WHICH campaign to audit for
-        # round/gap/cooldown limits. Guessing "the newest" silently graded a batch
-        # against another track's history the moment two miners ran in parallel, so
-        # a missing --campaign is now a hard exit 2 with no fallback.
+
+
+
+
         if _pmode in {"explore", "repair", "diagnose", "robust"} and not getattr(
                 args, "campaign", None):
             print(f"precheck FAILED: --mode {_pmode} requires --campaign", file=sys.stderr)
             return 2
-        # T1.2: explore/repair default to fail-closed catalogue; probe stays lenient
-        # unless the operator explicitly opts in with --strict-catalogue.
+
+
         _strict = bool(getattr(args, "strict_catalogue", False)) or _pmode in {"explore", "repair"}
         _inject_parent(args.draft, getattr(args, "parent_alpha_id", None))
-        # V3: --force-repair / --symptom travel WITH the draft so the repair gate
-        # can downgrade the near-gate gap to an audited warning.
+
+
         _symptom = str(getattr(args, "symptom", None) or "").strip()
         if _symptom or getattr(args, "force_repair", False):
             _inject_repair_override(args.draft, symptom=_symptom)
-        # §6.3: ONE builder decides the precheck facts for BOTH entry points, so
-        # the manual command can no longer disagree with sim about duplicates.
+
+
         from wqb_harness.sim_runner import build_precheck_kwargs as _build_pc
 
         _draft_doc = _json.loads(Path(args.draft).read_text(encoding="utf-8-sig"))
-        # §6.3: the builder decides the facts, INCLUDING whether the historical
-        # store participates. Keying `live` off --history-db meant a plain
-        # `wqb precheck --mode explore` skipped the duplicate check while
-        # `wqb sim --live` (no --db) opened the default wqb_state.db - the exact
-        # "passed by hand, rejected inside sim" split this helper exists to end.
-        # `live` stays tied to --history-db because probe/robust are EXPECTED to
-        # reproduce known work; explore/repair/diagnose are forced on by `mode`.
+
+
+
+
+
+
+
         _pc = _build_pc(
             _draft_doc, db=getattr(args, "history_db", None), cfg=_load_cfg(),
             live=(bool(getattr(args, "history_db", None))
@@ -655,21 +655,21 @@ def main(argv: list[str] | None = None) -> int:
             payload["precheck_token"] = _token["nonce"] if _token else ""
             print(_json.dumps(payload, ensure_ascii=False))
         else:
-            # Compact conclusion: one line per rejected item + summary.
+
             for item in report.items:
                 if not item.ok:
                     print(f"REJECT #{item.index}: {'; '.join(item.errors)}")
-            # BUG: batch_errors were never printed. A batch could report
-            # "total=4 passed=4 rejected=0 ok=False" with no reason anywhere on
-            # stdout, so the operator had to re-run with --json to discover that a
-            # theme/bucket/skeleton gate had refused it - and usually guessed wrong
-            # instead, e.g. switching to --mode repair, which does not run those
-            # checks at all. A verdict without a reason is not a verdict.
+
+
+
+
+
+
             for err in report.batch_errors:
                 print(f"BATCH-REJECT: {err}")
             for warn in report.batch_warnings:
                 print(f"BATCH-WARN: {warn}")
-            # T1.1: make a probe-mode multi-sim token visibly non-actionable.
+
             if _pmode == "probe" and report.total > 2:
                 print("WARN: probe token cannot be used for live multi-sim (>2 exprs); "
                       "use --mode explore|repair")
@@ -691,7 +691,7 @@ def main(argv: list[str] | None = None) -> int:
                   file=sys.stderr)
             return 2
 
-        # Hard guardrail: no silent DryRun fallback. Exactly one of --live/--dry-run.
+
         _live = bool(getattr(args, "live", False))
         _dry = bool(getattr(args, "dry_run", False))
         if _live == _dry:
@@ -701,10 +701,10 @@ def main(argv: list[str] | None = None) -> int:
             return 2
 
         _tok = getattr(args, "precheck_token", None)
-        # L2/R1: --upgrade-full <alpha_id ...> rebuilds a FULL draft from the
-        # campaign's own batch record. Without this there was NO legal way to
-        # promote a QUICK candidate: its MD5 was already on record and precheck
-        # rejected the re-run.
+
+
+
+
         _upgrade = getattr(args, "upgrade_full", None)
         if _upgrade:
             _up_ids = [str(x) for x in (
@@ -725,15 +725,15 @@ def main(argv: list[str] | None = None) -> int:
             )
             args.draft = str(_draft_path)
             args.sim_mode = "FULL"
-            # R1: a promotion is NOT a repair. It has its own internal mode so the
-            # 20% near-gate rule, the polish cap and the exploration quotas cannot
-            # veto it, while the audit reserve (not the discovery pool) pays for it.
+
+
+
             args.mode = "upgrade_full"
             args.parent_alpha_id = _up_ids[0] if _up_ids else None
-            # R1: precheck the generated draft HERE and mint its one-time token, so
-            # `--upgrade-full --live` no longer needs a manual precheck of a temp
-            # file the operator never sees (that missing token was one leg of the
-            # three-way deadlock).
+
+
+
+
             _uok, _umessage = _precheck_upgrade_draft(
                 args.draft, report_ctx={
                     "channel": args.channel, "mode": "upgrade_full",
@@ -746,8 +746,8 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"sim FAILED stage=upgrade_precheck {_umessage}", file=sys.stderr)
                 return 1
             _tok = _umessage
-            # Do NOT print a truncated nonce: the operator cannot use it, and the
-            # token is consumed by THIS call anyway. Say what happened, not a tease.
+
+
             print(
                 f"sim upgrade-full alpha={','.join(_up_ids)} "
                 f"draft={_draft_path.name} batch={len(_built['draft']['expressions'])} "
@@ -755,9 +755,9 @@ def main(argv: list[str] | None = None) -> int:
             )
 
         _smode = getattr(args, "mode", "probe")
-        # T1.1(V1): live probe is a single-point canary only (>2 exprs needs a
-        # real explore/repair token), otherwise the whole exploration quota and
-        # skeleton-dedup gate can be bypassed with the default mode.
+
+
+
         if _live and _smode == "probe":
             import json as _json_probe
             try:
@@ -775,15 +775,15 @@ def main(argv: list[str] | None = None) -> int:
                 print("sim FAILED stage=mode: live simulation with >2 expressions "
                       "requires --mode explore or --mode repair", file=sys.stderr)
                 return 1
-        # FIX(ced11a4-audit): live mode must NEVER run without a valid token.
+
         if _live and not _tok:
             print("sim FAILED stage=precheck_token reason=live mode requires --precheck-token",
                   file=sys.stderr)
             return 1
         if _tok:
             from wqb_harness.core.precheck_token import verify_token
-            # FIX(#1/#5): only verify the signature here; consume the token
-            # later in run_sim just before the real adapter submission.
+
+
             _ok, _reason = verify_token(
                 _tok, args.draft, channel=args.channel, mode=getattr(args, "mode", "probe"),
                 consume=False,
@@ -800,7 +800,7 @@ def main(argv: list[str] | None = None) -> int:
             fingerprint_db=args.fingerprint_db,
             live=_live,
             db=getattr(args, "db", None),
-            mode=getattr(args, "mode", "probe"),  # FIX: pass mode through to precheck
+            mode=getattr(args, "mode", "probe"),
             sim_mode=getattr(args, "sim_mode", None),
             max_legs=getattr(args, "max_legs", None),
             precheck_token=_tok if _live else None,
@@ -873,26 +873,26 @@ def main(argv: list[str] | None = None) -> int:
                 _load_cfg = _ls()
             return _load_cfg
 
-        # P0 §2.2: selfcorr/prodcorr accept --alpha-id without --input.
+
         _no_input = cmd in {"selfcorr", "prodcorr"} and bool(getattr(args, "alpha_id", None))
-        # S3: `gate prune --campaigns d1 d2 ...` lets the ORCHESTRATOR de-duplicate
-        # sibling miners that worked the same library before spending any ProdCorr
-        # quota. Clustering happens ACROSS campaigns, so each cluster contributes
-        # one champion and the rest stay unmeasured instead of queueing for the
-        # shared 300s lock.
+
+
+
+
+
         _campaign_list = [str(c) for c in (getattr(args, "campaigns", None) or [])]
         sims: list[SimResult] = []
         if getattr(args, "input", None):
             raw = _json.loads(Path(args.input).read_text(encoding="utf-8-sig"))
-            # Accept the batch envelope written by `wqb sim` as well as a bare
-            # SimResult list/object, so the funnel can consume real sim output.
+
+
             if isinstance(raw, dict) and isinstance(raw.get("results"), list):
                 raw = raw["results"]
             items = raw if isinstance(raw, list) else [raw]
             sims = [SimResult.model_validate(i) for i in items]
-        # FIX(#4): every gate subcommand can load SimResults from a campaign
-        # when --input is omitted. With --alpha-id, select that alpha; otherwise
-        # load the newest batch_*_results.json in full (matches _next_cmd output).
+
+
+
         if not sims and cmd == "prune" and _campaign_list:
             for _cd in _campaign_list:
                 _cb = sorted((Path(_cd) / "batches").glob("batch_*_results.json"))
@@ -904,12 +904,12 @@ def main(argv: list[str] | None = None) -> int:
                     for _cr in (_cp.get("results", []) if isinstance(_cp, dict) else []):
                         try:
                             sims.append(SimResult.model_validate(_cr))
-                        except Exception:  # noqa: BLE001 - skip malformed rows
+                        except Exception:
                             continue
-            # A cross-track cluster has no single home campaign, and an audit written
-            # back to one of them would be a lie. Warn instead of discarding the
-            # caller's explicit --campaign in silence: silent discard looked like the
-            # flag had been honoured, so nobody noticed the audit was never written.
+
+
+
+
             if getattr(args, "campaign", None):
                 print(
                     f"gate {cmd}: --campaign {args.campaign} is ignored for a "
@@ -949,8 +949,8 @@ def main(argv: list[str] | None = None) -> int:
         if cmd == "screen":
             result = qg.screen(sims, channel=args.channel)
         elif cmd == "prune":
-            # S3: a multi-campaign prune clusters siblings; a single campaign keeps
-            # the original in-batch multichannel decay pruning.
+
+
             result = (
                 qg.prune_multi_campaign(sims)
                 if getattr(args, "campaigns", None) else qg.prune(sims)
@@ -966,25 +966,25 @@ def main(argv: list[str] | None = None) -> int:
             source = "local_4y"
             self_corr_val: float | None = None
             if getattr(args, "live", False) and alpha_id:
-                # --live with no local sample: query platform /correlations/self.
+
                 from wqb_harness.core.auth import create_session_cached
                 from wqb_harness.core.wqb_adapter import WQBAdapter
 
-                _cfg = _get_cfg()  # FIX: single config source for the SC ceiling.
+                _cfg = _get_cfg()
                 adapter = WQBAdapter(config=_cfg, session=create_session_cached(_cfg))
                 source = "platform_live"
                 sc_max = self_corr_hard_max(_cfg)
-                # parse_prod_corr_payload RAISES on an empty/pending payload
-                # (NEEDS_EVIDENCE) precisely so a missing measurement is never
-                # fabricated as 0.0. Uncaught, that exception aborted the whole
-                # command: no signed audits/selfcorr_<id>.json was ever written, and
-                # the NEXT step (prodcorr) then failed with "selfcorr sidecar
-                # missing/unsigned (audit_hmac_mismatch)" - reporting a measurement
-                # that had not finished as an integrity violation. Catch it, record
-                # UNKNOWN, and let the sidecar carry that honest fact.
+
+
+
+
+
+
+
+
                 try:
                     self_corr_val = adapter.check_self_correlation(alpha_id)
-                except Exception as exc:  # noqa: BLE001 - any failure means UNMEASURED
+                except Exception as exc:
                     print(f"gate selfcorr WARN: live query yielded no payload ({exc})",
                           file=sys.stderr)
                     self_corr_val = None
@@ -1008,7 +1008,7 @@ def main(argv: list[str] | None = None) -> int:
                     }
             else:
                 if not os_pnls and sims:
-                    # Local OS PnL cache (4-year window) from SQLite.
+
                     from wqb_harness.core.config import load_settings as _ls
                     from wqb_harness.core.storage import StorageManager as _SM
 
@@ -1016,10 +1016,10 @@ def main(argv: list[str] | None = None) -> int:
                     os_pnls = _storage.get_os_pnls(
                         str(sims[0].settings.region), delay=sims[0].settings.delay
                     )
-                # A verified-empty region: either the sync-os water mark says so,
-                # or (legacy) the global OS ledger is synced with 0 rows in this
-                # region. Both prove the platform correlation pool is empty, so
-                # qg.selfcorr signs PASS / 0.0 instead of deadlocking the region.
+
+
+
+
                 from wqb_harness.state_gov import os_book_verified_empty
 
                 _verified_empty = bool(
@@ -1039,9 +1039,9 @@ def main(argv: list[str] | None = None) -> int:
             prod_corr_val = getattr(args, "prod_corr", None)
             ppac_val: float | None = None
             ppac_source: str | None = None
-            # Same verified-empty proof the selfcorr branch uses: a synced OS
-            # book with 0 rows in this region means the platform power-pool has
-            # no members, so an empty JSON answer is a real 0.0 correlation.
+
+
+
             from wqb_harness.state_gov import os_book_verified_empty
 
             _verified_empty = bool(
@@ -1051,19 +1051,19 @@ def main(argv: list[str] | None = None) -> int:
                 from wqb_harness.core.auth import create_session_cached
                 from wqb_harness.core.wqb_adapter import ProdCorrBusy, WQBAdapter
 
-                # S3: never park a miner on the shared 300s lock. Default 60s from
-                # settings; a busy lock is exit 75, not a verdict about the alpha.
+
+
                 _lock_timeout = float(
                     getattr(args, "lock_timeout", None)
                     or (_get_cfg().get("prodcorr_daemon") or {}).get("lock_timeout_s", 60)
                 )
-                # P0 §2.2: preflight = SC sidecar check + pc_preflight.
-                _cfg = _get_cfg()  # FIX: single config source for every ceiling.
+
+                _cfg = _get_cfg()
                 _sc_max = self_corr_hard_max(_cfg)
                 camp_arg = getattr(args, "campaign", None)
                 if camp_arg:
-                    # P1-2: an UNSIGNED selfcorr sidecar is not evidence. A hand-edited
-                    # number used to be able to unlock PC quota measurement.
+
+
                     from wqb_harness.core.task_exchange import verify_signed_audit as _vsa
                     from wqb_harness.confirmation_desk import _signed_json as _signed_doc
 
@@ -1076,24 +1076,24 @@ def main(argv: list[str] | None = None) -> int:
                             file=sys.stderr,
                         )
                         return 1
-                    # P1-2 / AGENTS §4.4: PC quota is only spent behind a signed,
-                    # non-rejecting end gate. Otherwise a dead alpha burns the quota.
+
+
                     _eg = _signed_doc(Path(camp_arg) / "audits" / f"end-gate_{alpha_id}.json")
                     _eg_v = str((_eg or {}).get("verdict", "")).upper()
                     _eg_ppa = str(((_eg or {}).get("ppa_eligibility_verdict") or "")).upper()
                     _eg_unknown_src = (_eg or {}).get("unknown_sources") or []
-                    # BOUNDARY 2: an UNCONFIRMED PPA membership is a legitimate
-                    # middle state - screen() lets it flow, and the ONLY way to
-                    # upgrade it is to ASK THE PLATFORM via the correlation
-                    # endpoints. If every OTHER end-gate dimension passed (time
-                    # robustness / valid years / IC), let prodcorr --live proceed:
-                    # the refresh at the end of this command closes the loop.
+
+
+
+
+
+
                     _ppa_only_unknown = (
                         str(getattr(args, "channel", "RA") or "RA").upper() == "PPA"
                         and _eg_v == "UNKNOWN"
                         and _eg_ppa == "UNKNOWN"
-                        # EXACT match: any other UNKNOWN source (e.g.
-                        # missing_yearly_stats) must still refuse PC quota.
+
+
                         and list(_eg_unknown_src) == ["ppa_unconfirmed"]
                     )
                     if _eg_v not in {"PASS", "OPEN"} and not _ppa_only_unknown:
@@ -1103,9 +1103,9 @@ def main(argv: list[str] | None = None) -> int:
                             file=sys.stderr,
                         )
                         return 1
-                    # An UNMEASURED selfcorr is a retryable transient state, not a
-                    # high-correlation REJECT. Never fabricate 1.0 (that lied about
-                    # the measurement) and never let None crash float().
+
+
+
                     _sc_verdict = str(_sc.get("verdict") or "").upper()
                     _sc_val = _sc.get("max_corr", _sc.get("self_corr"))
                     if _sc_verdict == "UNKNOWN" or _sc_val is None:
@@ -1126,26 +1126,26 @@ def main(argv: list[str] | None = None) -> int:
                         alpha_id, lock_timeout_s=_lock_timeout,
                     )
                 except ProdCorrBusy as _busy:
-                    # S3: the slot is busy. This is NOT a verdict on the alpha -
-                    # exit 75 so the orchestrator retries later instead of either
-                    # parking a miner for 300s or marking a good alpha REJECT.
+
+
+
                     print(
                         f"gate prodcorr BUSY {_busy} pool_concurrency=1",
                         file=sys.stderr,
                     )
                     return EXIT_PRODCORR_BUSY
-                except Exception as exc:  # noqa: BLE001 - empty payload = UNMEASURED
-                    # Same contract as selfcorr: a payload that is still computing
-                    # raises rather than returning 0.0, and that must land as
-                    # UNKNOWN below, not as an aborted command with no audit.
+                except Exception as exc:
+
+
+
                     print(f"gate prodcorr WARN: live query yielded no payload ({exc})",
                           file=sys.stderr)
                     prod_corr_val = None
                 if str(getattr(args, "channel", "RA")).upper() == "PPA":
                     try:
-                        # Verified-empty OS region => an empty platform pool is a
-                        # real 0.0 answer, not NEEDS_EVIDENCE. All other cases
-                        # stay fail-closed (allow_empty_pool=False).
+
+
+
                         ppac_val = adapter.check_power_pool_correlation(
                             alpha_id, allow_empty_pool=_verified_empty,
                         )
@@ -1154,7 +1154,7 @@ def main(argv: list[str] | None = None) -> int:
                             if _verified_empty and ppac_val == 0.0
                             else "platform_live"
                         )
-                    except Exception as exc:  # noqa: BLE001
+                    except Exception as exc:
                         print(
                             f"gate prodcorr WARN: no power-pool payload ({exc})",
                             file=sys.stderr,
@@ -1168,10 +1168,10 @@ def main(argv: list[str] | None = None) -> int:
             if ppac_source is not None:
                 result["ppac_source"] = ppac_source
 
-            # BOUNDARY 2: after the platform correlation endpoints settle, ask
-            # /alphas/{id} ONCE more to upgrade an UNCONFIRMED PPA membership.
-            # refresh_ppa_eligibility writes a SIGNED sidecar so the confirm desk
-            # reads the same truth; a fetch failure stays UNKNOWN (writes nothing).
+
+
+
+
             if (getattr(args, "live", False) and alpha_id and camp_arg
                     and str(getattr(args, "channel", "RA")).upper() == "PPA"):
                 try:
@@ -1186,7 +1186,7 @@ def main(argv: list[str] | None = None) -> int:
                     }
                     result["ppa_status"] = _elig.get("status")
                     result["ppa_confirmed"] = bool(_elig.get("confirmed"))
-                except Exception as _exc:  # noqa: BLE001 - refresh is best-effort
+                except Exception as _exc:
                     print(
                         f"gate prodcorr WARN: ppa eligibility refresh failed ({_exc})",
                         file=sys.stderr,
@@ -1194,8 +1194,8 @@ def main(argv: list[str] | None = None) -> int:
                     result["ppa_eligibility_refreshed"] = {"status": "UNKNOWN", "confirmed": False}
             result["channel"] = str(getattr(args, "channel", "RA") or "RA").upper()
             result["source"] = "platform_live" if getattr(args, "live", False) else "explicit"
-            # P0-1: stamp the measurement into alphas_record so the submit preflight
-            # sees a FRESH prod_corr instead of a stale/missing one.
+
+
             if prod_corr_val is not None and alpha_id:
                 try:
                     from wqb_harness.core.config import load_settings as _ls2
@@ -1206,23 +1206,23 @@ def main(argv: list[str] | None = None) -> int:
                         power_pool_corr=ppac_val,
                         channel=str(getattr(args, "channel", "RA") or "RA").upper(),
                     )
-                except Exception as _exc:  # noqa: BLE001 - ledger write is best-effort
+                except Exception as _exc:
                     print(f"gate prodcorr WARN: alphas_record stamp failed: {_exc}",
                           file=sys.stderr)
-            # FIX(68ee2fa): PPA channel must ENFORCE the power-pool correlation,
-            # not merely record it. >= 0.50 -> REJECT; missing -> UNKNOWN.
+
+
             if (getattr(args, "live", False)
                     and str(getattr(args, "channel", "RA")).upper() == "PPA"):
-                _ppac_max = ppac_hard_max(_get_cfg())  # single source of truth
+                _ppac_max = ppac_hard_max(_get_cfg())
                 result["ppac_limit"] = _ppac_max
                 if ppac_val is None:
-                    # Missing evidence is UNKNOWN, never a fabricated PASS (§1.1.3).
+
                     result["verdict"] = "UNKNOWN"
                     result["missing_count"] = int(result.get("missing_count") or 0) + 1
                 elif float(ppac_val) >= _ppac_max:
                     result["verdict"] = "REJECT"
         elif cmd == "pc-preflight":
-            # FIX(ced11a4-audit): wired cluster + triangle wheels, zero platform quota.
+
             os_pnls = _json.loads(Path(args.os_pnls).read_text(encoding="utf-8-sig")) if args.os_pnls else {}
             curves = _json.loads(Path(args.prod_corr_reference).read_text(encoding="utf-8-sig")) if getattr(args, "prod_corr_reference", None) else {}
             result = qg.pc_preflight(sims[0], os_pnls=os_pnls, pc_curves=curves)
@@ -1231,9 +1231,9 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print("gate: unknown subcommand", file=sys.stderr)
             return 2
-        # H1: persist the verdict atomically so Web confirmation is not a deadlock.
-        # P1-3: per-alpha isolation - never broadcast one verdict onto unmeasured
-        # alphas, and never let a batch-level REJECT infect a kept alpha.
+
+
+
         camp_arg = getattr(args, "campaign", None)
         if camp_arg:
             from wqb_harness.core.task_exchange import write_signed_audit
@@ -1252,10 +1252,10 @@ def main(argv: list[str] | None = None) -> int:
                 for sim in sims:
                     aid = str(sim.alpha_id)
                     row = rows_by_aid.get(aid, {})
-                    # P1: a missing checks/PnL series is never a PASS, even though
-                    # quality_gate keeps it in `kept` for batch bookkeeping.
-                    # A check the mode never measured (e.g. GLB region split on a
-                    # QUICK report) is the same class of "no evidence".
+
+
+
+
                     if sim.checks is None or sim.pnl_series is None or row.get("unverified_required_checks"):
                         per = "UNKNOWN"
                     elif aid in kept:
@@ -1264,10 +1264,10 @@ def main(argv: list[str] | None = None) -> int:
                         per = "REJECT"
                     else:
                         per = "UNKNOWN"
-                    # P0-2/P2-1: keep the per-alpha rejection reasons AND the raw
-                    # platform checks. The skeptic pack needs the ORIGINAL check list
-                    # (PENDING included) and the fee cushion; without them the pack
-                    # could only guess, and failure_reason stayed permanently empty.
+
+
+
+
                     matched_rejected = [
                         dict(r) for r in (result.get("rejected") or [])
                         if isinstance(r, dict) and str(r.get("alpha_id")) == aid
@@ -1288,19 +1288,19 @@ def main(argv: list[str] | None = None) -> int:
                         "failure_reason": failure_reason,
                     }))
             else:
-                # Single-candidate gates: prefer sims[0] id, else --alpha-id.
+
                 aid = str(
                     sims[0].alpha_id if sims else (getattr(args, "alpha_id", None) or "unknown")
                 )
                 payloads.append((aid, {**dict(result), "alpha_id": aid, "gate_cmd": cmd}))
             for aid, payload in payloads:
-                # T2.3: every gate verdict is HMAC-signed; hand-edited JSON is
-                # rejected by the confirmation desk.
+
+
                 write_signed_audit(audits / f"{cmd}_{aid}.json", payload)
-            # BOUNDARY 2: the PPA membership fact needs its own signed sidecar so the
-            # confirm desk can hold the button shut on an UNCONFIRMED alpha without
-            # re-deriving eligibility from a theme row or an unsigned TSV cell. Only
-            # screen() produces it - that is where the platform payload is in hand.
+
+
+
+
             if cmd == "screen":
                 for _aid, _row in rows_by_aid.items():
                     _ppa = _row.get("ppa_eligibility")
@@ -1331,10 +1331,10 @@ def main(argv: list[str] | None = None) -> int:
 
         from wqb_harness.robustness_audit import audit
 
-        # P0-3: resolve the expression and the original Sharpe from the campaign
-        # ledger when the caller (typically the confirmation desk's next_cmd) omits
-        # them. Never guess: an alpha with no ledger row exits 2 instead of running
-        # a torture test against an empty expression.
+
+
+
+
         _expr = getattr(args, "expr", None)
         _orig = getattr(args, "original_sharpe", None)
         if not _expr or _orig is None:
@@ -1351,8 +1351,8 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 2
         vs = _json.loads(Path(args.variant_sharpes).read_text(encoding="utf-8-sig")) if args.variant_sharpes else None
-        # L5: the decay cliff is measured around the decay this alpha actually
-        # uses, so a slow event factor is not "collapsed" against decay=0.
+
+
         _decay = _decay_for_alpha(Path(args.campaign), args.alpha_id)
         result = audit(
             args.alpha_id, _expr, campaign_dir=args.campaign,
@@ -1431,13 +1431,13 @@ def main(argv: list[str] | None = None) -> int:
         if args.kb_cmd == "search":
             st = kb.kb_status()
             if not st["ready_for_search"]:
-                # Fail closed: an empty Layer 2 is NOT "no relevant posts".
+
                 print("kb search UNAVAILABLE: layer2 index is empty "
                       f"(db={st['layer2_db']}). Run: "
                       "uv run wqb kb sync --source-dir <corpus_dir>", file=sys.stderr)
                 return 3
             rows = kb.search_summary(args.query, top=args.top, explore=args.explore)
-            # Gap 2: 4-column UTF-8 TSV; no body text in stdout.
+
             for row in rows:
                 cells = [str(row.get(k, "")).replace(chr(9), " ").replace(chr(10), " ")
                          for k in ("item_id", "title", "tags", "snippet_80c")]
@@ -1450,10 +1450,10 @@ def main(argv: list[str] | None = None) -> int:
                 start, end = int(a), int(b)
                 if end - start + 1 > 120:
                     raise ValueError("slice exceeds 120-line cap")
-                # Accept BOTH a knowledge-relative path and a FTS5 item_id.
-                # A leading "knowledge/" is stripped: read_doc_slice is rooted AT
-                # repo knowledge/, so the prefix would otherwise "fail over" to the
-                # community lookup and report a confusing "no community item".
+
+
+
+
                 _id = str(args.item_id)
                 if _id.replace("\\", "/").startswith("knowledge/"):
                     _id = _id.split("/", 1)[1]
@@ -1502,7 +1502,7 @@ def main(argv: list[str] | None = None) -> int:
             args.alpha_id, expression=args.expr, source_settings=settings,
             targets=targets, available_fields=available,
         )
-        # Compact one-line-per-target summary; full matrix stays in the returned object.
+
         for row in matrix["rows"]:
             s = row["settings"]
             gaps = len(row["expression"]["semantic_gaps"]) + len(s["gaps"])
@@ -1518,9 +1518,9 @@ def main(argv: list[str] | None = None) -> int:
 
         from wqb_harness.core.storage import StorageManager
 
-        # P1-7: without --db the daemon ran with storage=None, so the slot planner
-        # always reported inventory=UNKNOWN and the plan was meaningless. The
-        # StorageManager constructor already defaults to the standard state DB.
+
+
+
         from wqb_harness.core.config import load_settings as _ls_d
 
         if getattr(args, "db", None):
@@ -1654,8 +1654,8 @@ def main(argv: list[str] | None = None) -> int:
         _rmode = str(getattr(args, "reviewer_mode", "auto") or "auto")
 
         if getattr(args, "pack_only", False):
-            # Reviewer-transport step 1: hand the subagent a stable Zero-IS pack.
-            # No verdict, no signature - just the pack on disk and its hash.
+
+
             try:
                 from wqb_harness.skeptic_gate import pack_from_disk
 
@@ -1667,7 +1667,7 @@ def main(argv: list[str] | None = None) -> int:
                     _json.dumps(_pack, ensure_ascii=False, indent=2),
                     encoding="utf-8",
                 )
-            except Exception as _exc:  # noqa: BLE001
+            except Exception as _exc:
                 print(f"skeptic pack-only FAILED: {_exc}", file=sys.stderr)
                 return skeptic_runner.EXIT_PACK_FAILED
             if getattr(args, "json", False):
@@ -1684,10 +1684,10 @@ def main(argv: list[str] | None = None) -> int:
         _client = None
         _result: dict[str, Any]
         if _vf:
-            # auto mode: TEST ONLY canned verdict, gated by the offline switch.
-            # subagent mode: the reviewer's own pack_sha256 echo is verified by
-            # validate_verdict, so no test switch is needed and the runner must
-            # NOT stamp the hash on the subagent's behalf.
+
+
+
+
             try:
                 from wqb_harness.core.llm_client import MockLLMClient
 
@@ -1697,7 +1697,7 @@ def main(argv: list[str] | None = None) -> int:
                     _section = skeptic_runner._skeptic_cfg(None)
                     _canned = skeptic_runner._load_verdict_injection(_vf, _section)
                 _client = MockLLMClient(responses=[_canned])
-            except Exception as _exc:  # noqa: BLE001
+            except Exception as _exc:
                 print(f"skeptic FAILED: {_exc}", file=sys.stderr)
                 return skeptic_runner.EXIT_BACKEND_UNAVAILABLE
         _result = skeptic_runner.run_skeptic(
@@ -1724,9 +1724,9 @@ def main(argv: list[str] | None = None) -> int:
         from wqb_harness.confirmation_desk import build_health_card, summarize_card
 
         if getattr(args, "refresh_ppa", False):
-            # BOUNDARY 1/2: re-fetch is the ONLY path from UNCONFIRMED to CONFIRMED.
-            # It is gated on --live because it costs a network round trip against the
-            # account's own alphas; an offline run must not pretend to have asked.
+
+
+
             if not getattr(args, "live", False):
                 print(
                     "review --refresh-ppa requires --live (it re-reads "
@@ -1748,9 +1748,9 @@ def main(argv: list[str] | None = None) -> int:
 
         card = build_health_card(args.alpha_id, args.campaign)
         print(summarize_card(card))
-        # P0-1: a green card projects the candidate into alphas_record as
-        # PENDING_REVIEW, which is what makes it visible on the Web desk. Without
-        # this the desk stayed empty forever and the submit path had no ledger row.
+
+
+
         if card.get("next_cmd") == "READY_FOR_HUMAN_CONFIRM_DESK":
             _row = _index_row_for_review(Path(args.campaign), args.alpha_id)
             try:
@@ -1779,13 +1779,13 @@ def main(argv: list[str] | None = None) -> int:
                     channel=str(_row.get("channel") or "RA").upper(),
                 )
                 print(f"review queued alpha={args.alpha_id} status=PENDING_REVIEW")
-            except Exception as _exc:  # noqa: BLE001
+            except Exception as _exc:
                 print(f"review WARN: alphas_record projection failed: {_exc}", file=sys.stderr)
-        # Fail closed: a non-enabled submit button is a normal read-only result.
+
         return 0
 
-    # Skeleton subcommands are registered but not yet implemented.
-    # Fail closed: an unimplemented or illegal invocation must never look like success.
+
+
     print(f"wqb {args.command}: skeleton only (implemented in a later step)", file=sys.stderr)
     return 2
 

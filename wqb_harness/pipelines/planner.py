@@ -44,30 +44,30 @@ class Planner:
     def tick(self) -> None:
         if self.scheduler.stop_file.exists():
             return
-        # T10: when the daily quota is exhausted, only misc jobs are processed.
+
         quota_cfg = self.cfg.get("quota", {})
         if int(quota_cfg.get("daily_sim_limit", 0)) > 0:
             from wqb_harness.core.quota import QuotaGuard
             guard = QuotaGuard(self.scheduler.storage, self.cfg)
             if guard.exhausted_today():
                 return
-        # daily/periodic misc jobs
+
         if self._recent("last_sync_os", "os_sync_interval_h", 24):
             if self.scheduler.enqueue("sync_os", {"region": "ALL"}, pool="misc", priority=100, dedup_key="sync_os") is not None:
                 self._set_daemon_state("last_sync_os", datetime.now(timezone.utc).isoformat())
-        # Weekly community KB sync (default: Monday 02:00 Asia/Shanghai).
-        # Automatic daily backup has been removed; manual backup remains available.
+
+
         daemon_cfg = self.cfg.get("daemon", {})
         if bool(daemon_cfg.get("kb_sync_weekly_enabled", True)):
-            weekday = int(daemon_cfg.get("kb_sync_weekday", 0))  # Python weekday: 0=Mon
+            weekday = int(daemon_cfg.get("kb_sync_weekday", 0))
             hour = int(daemon_cfg.get("kb_sync_hour", 2))
             now_utc = datetime.now(timezone.utc)
             now_bj = now_utc.astimezone(timezone(timedelta(hours=8)))
             target_bj = (now_bj - timedelta(days=(now_bj.weekday() - weekday) % 7)).replace(
                 hour=hour, minute=0, second=0, microsecond=0
             )
-            # If today is the target weekday but the hour has not arrived yet,
-            # the most recent scheduled slot is last week's.
+
+
             if target_bj > now_bj:
                 target_bj -= timedelta(days=7)
             target_utc = target_bj.astimezone(timezone.utc)
@@ -99,7 +99,7 @@ class Planner:
             if self.scheduler.enqueue("radar", {}, pool="misc", priority=40, dedup_key="radar") is not None:
                 self._set_daemon_state("last_radar", datetime.now(timezone.utc).isoformat())
 
-        # LLM pool replenishment (Allocator-driven target selection)
+
         pending_seeds = self._pending_seed_count()
         daemon_cfg = self.cfg.get("daemon", {})
         min_pending = int(daemon_cfg.get("min_pending_seeds", 40))
@@ -123,7 +123,7 @@ class Planner:
                 dedup_key=f"seed:{reg}:{ds}",
             )
 
-        # Single-trunk progression: PROMISING -> final_audit; stuck high-Sharpe -> symptom_optimize
+
         with self.scheduler.storage._connect() as conn:
             promising_row = conn.execute(
                 """

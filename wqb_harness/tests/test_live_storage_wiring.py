@@ -7,7 +7,7 @@ import pytest
 
 from wqb_harness.sim_runner import run_sim
 
-# RA slot: must NOT be force-routable to PPA (Lesson 61 -> needs >3 non-group fields).
+
 _EXPRS = [
     "add(add(rank(ts_backfill(fnd23_aor, 60)), rank(ts_backfill(fnd23_net_income, 60))),"
     " add(rank(ts_backfill(fnd23_tot_assets, 60)), rank(ts_backfill(fnd23_tot_revenue, 60))))",
@@ -79,13 +79,13 @@ def test_live_without_db_still_builds_storage(tmp_path, monkeypatch):
     draft.write_text(json.dumps({"settings": {"region": "EUR", "universe": "TOP800"},
                                  "expressions": _EXPRS}), encoding="utf-8")
 
-    # Isolate the fingerprint store: these expressions may already be on record from
-    # a real run, and a global-store hit would fail this test at precheck for reasons
-    # that have nothing to do with storage wiring.
-    # P0-1: a live run now projects into alphas_record, so this test must own its
-    # ledger -- otherwise it writes EUR test alphas into the real state DB and the
-    # NEXT run fails at precheck on its own duplicates. Copy the real DB (its field
-    # catalogue must still resolve), then clear the alpha history.
+
+
+
+
+
+
+
     state_db = _isolated_state_db(
         tmp_path,
         fields=("fnd23_aor", "fnd23_net_income", "fnd23_tot_assets",

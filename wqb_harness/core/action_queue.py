@@ -124,7 +124,7 @@ def build_action_queue(
     audits_by_id = _existing_audits(camp)
     all_norm_exprs = {_norm_expr(r.get("expression", "")) for r in rows if r.get("expression")}
 
-    # Keep best/latest row per alpha_id (ignore synthetic DRY* rows)
+
     by_id: dict[str, dict[str, str]] = {}
     for r in rows:
         aid = str(r.get("alpha_id") or "").strip()
@@ -179,7 +179,7 @@ def build_action_queue(
     promote.sort(key=lambda x: x["sharpe"], reverse=True)
     certify.sort(key=lambda x: x["sharpe"], reverse=True)
     repair.sort(key=lambda x: x["sharpe"], reverse=True)
-    flip.sort(key=lambda x: x["sharpe"])  # most negative first
+    flip.sort(key=lambda x: x["sharpe"])
 
     return {
         "campaign": camp.name,

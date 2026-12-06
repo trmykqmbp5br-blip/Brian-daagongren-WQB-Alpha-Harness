@@ -13,13 +13,13 @@ from pathlib import Path
 from typing import Any
 
 from wqb_harness.core.config import load_settings
-from wqb_harness.core.corr_policy import evaluate_corr_gate  # noqa: F401 (re-exported for tests)
+from wqb_harness.core.corr_policy import evaluate_corr_gate
 
 DIMENSIONS = ("base_gate", "end_gate", "pc_sc", "robust", "skeptic", "ppa")
-# NOT_APPLICABLE is accepted for the PPA dimension ONLY: it is a PPA-channel fact
-# and on RA/ATOM there is nothing to confirm. Every other dimension must be an
-# affirmative PASS/PROCEED - a blanket exception would let any future dimension
-# unlock the button merely by declining to be measured.
+
+
+
+
 _NEUTRAL_DEFAULT = {"PASS", "PROCEED"}
 _NEUTRAL_OPTIONAL = {"PASS", "PROCEED", "NOT_APPLICABLE"}
 _DIM_NEUTRAL = {"ppa": _NEUTRAL_OPTIONAL}
@@ -95,8 +95,8 @@ def _pc_sc_dimension(
         or "RA"
     ).upper()
 
-    # BUG-3: only a HMAC-signed audit can supply numeric evidence. An unsigned
-    # alpha-index.tsv cell is NEVER allowed to make a PASS.
+
+
     pc_raw = (side_pc or {}).get("prod_corr")
     pc = _as_number(pc_raw)
     ppac_raw = (side_pc or {}).get("power_pool_corr")
@@ -109,15 +109,15 @@ def _pc_sc_dimension(
         channel=channel, prod_corr=pc, power_pool_corr=ppac,
         self_corr=sc, cfg=cfg,
     )
-    # NOTE: absent/unparseable PC or SC reports REJECT here, matching the existing
-    # `test_pc_sc_rejects_over_limit_and_bad_format` contract ("fail-closed"). This
-    # is stricter than the UNKNOWN used by end_gate/skeptic in the same card.
+
+
+
     return {
         "status": verdict["status"],
         "evidence": {
-            # needs_measurement == a required number was never measured (PC, SC, or
-            # the PPA lane's Power-Pool corr). The status stays REJECT so the submit
-            # button stays dark, but the desk may still name the measurement to run.
+
+
+
             "needs_measurement": (
                 pc is None or sc is None
                 or (channel == "PPA" and ppac is None)
@@ -165,7 +165,7 @@ def _base_gate_dimension(
 def _end_gate_dimension(    row: dict[str, str], alpha_id: str, campaign_dir: Path,
 ) -> dict[str, Any]:
     """Read the REAL end-gate verdict from a signed audit only (BUG-3)."""
-    # BUG-3: never trust alpha-index.tsv or an unsigned pnl_verdict fallback.
+
     gate = _signed_json(campaign_dir / "audits" / f"end-gate_{alpha_id}.json")
     verdict = str((gate or {}).get("verdict", "")).strip().upper()
     source = f"audits/end-gate_{alpha_id}.json" if gate is not None else "missing signed audit"
@@ -176,10 +176,10 @@ def _end_gate_dimension(    row: dict[str, str], alpha_id: str, campaign_dir: Pa
         status = "REJECT"
     else:
         status = "UNKNOWN"
-        # BOUNDARY 2: a stale end-gate UNKNOWN caused ONLY by an unconfirmed PPA
-        # must not deadlock the card forever. prodcorr --live refreshes the signed
-        # eligibility sidecar; if it now says CONFIRMED the end gate can be graded
-        # PASS (the OTHER dimensions were already green). NOT_ELIGIBLE -> REJECT.
+
+
+
+
         unknown_sources = (gate or {}).get("unknown_sources") or []
         if verdict == "UNKNOWN" and list(unknown_sources) == ["ppa_unconfirmed"]:
             evidence["only_ppa_unconfirmed"] = True
@@ -241,8 +241,8 @@ def _ppa_dimension(
     elif status == "NOT_ELIGIBLE":
         state = "REJECT"
     else:
-        # UNCONFIRMED / UNKNOWN: the membership claim is unproven, so the button
-        # stays dark. This is the fail-closed rule, not a rejection of the alpha.
+
+
         state = "UNKNOWN"
     evidence: dict[str, Any] = {
         "channel": channel,
@@ -253,10 +253,10 @@ def _ppa_dimension(
         "reasons": list(side.get("reasons") or []),
         "source": f"audits/ppa_eligibility_{alpha_id}.json",
     }
-    # PLAN B (strictly controlled): only an ALREADY-REFRESHED UNCONFIRMED alpha
-    # in a VERIFIED-EMPTY OS region whose power-pool correlation is still PENDING
-    # may move to PENDING_REVIEW. This is NOT a PASS - the submit button stays
-    # dark until a human checks the Power Pool Alpha tag on the WQB web desk.
+
+
+
+
     if state == "UNKNOWN" and str(side.get("refreshed")).lower() == "true" \
             and status == "UNCONFIRMED" \
             and str(side.get("power_pool_correlation") or "").upper() == "PENDING":
@@ -269,7 +269,7 @@ def _ppa_dimension(
                 from wqb_harness.state_gov import os_book_verified_empty
 
                 verified_empty = bool(os_book_verified_empty(region))
-            except Exception:  # noqa: BLE001 - missing watermark means NOT verified
+            except Exception:
                 verified_empty = False
         if verified_empty:
             state = "PENDING_REVIEW"
@@ -320,8 +320,8 @@ def _skeptic_dimension(alpha_id: str, campaign_dir: Path) -> dict[str, Any]:
             "status": "REJECT",
             "evidence": {"reasons": [f"verdict not signed by {SIGNED_BY}"]},
         }
-    # R3: the signed deterministic evidence document must exist and agree on the
-    # pack hash. Without it the PENDING/complete half of the review is unverifiable.
+
+
     evidence_doc = _signed_json(audits / f"skeptic_evidence_{alpha_id}.json")
     if not evidence_doc:
         return {
@@ -350,11 +350,11 @@ def _next_cmd(
 ) -> str | None:
     """First non-PASS dimension -> the single deterministic command to run next."""
     d = str(camp)
-    # P0-3: an explicit REJECT / CLOSE closes the loop. The old code folded both into
-    # "not PASS" and kept printing a rerun command, so an agent obeyed it forever.
-    # The one exception is pc_sc with NOTHING measured yet: that is missing evidence
-    # (the fail-closed REJECT keeps the submit button dark), and the only way forward
-    # is to go and measure it. Folding it into STOP would strand the candidate.
+
+
+
+
+
     for dim in DIMENSIONS:
         if dim == "pc_sc":
             _ev = dims[dim].get("evidence") or {}
@@ -368,58 +368,58 @@ def _next_cmd(
         or "RA"
     ).upper()
     if dims["base_gate"]["status"] not in {"PASS", "PROCEED"}:
-        # --alpha-id is mandatory: without it the CLI grabs _batches[-1] and sims[0],
-        # which judges a DIFFERENT alpha than the one under review.
+
+
         return (
             f"uv run wqb gate screen --alpha-id {alpha_id} --campaign {d} --channel {ch}"
         )
     if dims["end_gate"]["status"] not in {"PASS", "PROCEED"}:
         _eg_ev = dims["end_gate"].get("evidence") or {}
-        # BOUNDARY 2: an end-gate UNKNOWN whose ONLY source is an unconfirmed PPA
-        # cannot be fixed by re-running the local gate - that would just rewrite
-        # the same stale JSON forever. Go straight to the platform correlation
-        # measurement, which also triggers the live eligibility refresh.
+
+
+
+
         if _eg_ev.get("only_ppa_unconfirmed") is True \
                 and dims["pc_sc"]["status"] not in {"PASS", "PROCEED"}:
             return (
                 f"uv run wqb gate prodcorr --alpha-id {alpha_id} --campaign {d} "
                 f"--channel PPA --live"
             )
-        # R2: the end gate is CHANNEL-specific (PPA 1.00 / ATOM 1.10 / RA 1.25 /
-        # D0 1.40). Dropping --channel silently graded every PPA and ATOM candidate
-        # against the RA floor, so a legal PPA alpha was killed as a false negative.
+
+
+
         return (
             f"uv run wqb gate end-gate --alpha-id {alpha_id} --campaign {d} --channel {ch}"
-        )  # order kept stable: alpha-id, campaign, then the channel
-    # Deterministic order: local self-corr -> robust -> skeptic (black-box) ->
-    # prodcorr --live -> PPA refresh -> human desk. The skeptic runs BEFORE the
-    # platform correlation spend: R3's readiness validation defers PC/SC/PPAC
-    # PENDING to the desk dimensions, so no quota is burned on an alpha that
-    # already failed the blind review.
+        )
+
+
+
+
+
     _pc_ev = dims["pc_sc"].get("evidence") or {}
     _pc_reasons = " ".join(str(r) for r in (_pc_ev.get("reasons") or []))
     if dims["pc_sc"]["status"] not in {"PASS", "PROCEED"} and "local_sc" in _pc_reasons:
         return f"uv run wqb gate selfcorr --alpha-id {alpha_id} --campaign {d} --live"
     if dims["robust"]["status"] not in {"PASS", "PROCEED"}:
-        # --expr / --original-sharpe are resolved by the CLI from this campaign.
+
         return f"uv run wqb robust --alpha-id {alpha_id} --campaign {d}"
     if dims["skeptic"]["status"] not in {"PASS", "PROCEED"}:
-        # R3: one command performs the WHOLE black-box review (pack -> LLM ->
-        # validate -> signed verdict). Telling the operator to run pack-skeptic and
-        # then hand-author a verdict file was the hole this closes.
+
+
+
         return f"uv run wqb skeptic --alpha-id {alpha_id} --campaign {d}"
     if dims["pc_sc"]["status"] not in {"PASS", "PROCEED"}:
-        # --channel decides PPA vs RA: dropping it silently measured the PPA lane
-        # against the RA (0.70) ProdCorr ceiling instead of the 0.50 Power-Pool one.
+
+
         return (
             f"uv run wqb gate prodcorr --alpha-id {alpha_id} --campaign {d} "
             f"--channel {ch} --live"
         )
-    # BOUNDARY 2: an unconfirmed Power Pool membership is the one hop that cannot be
-    # fixed by rerunning a gate - the platform has to be ASKED again.
+
+
     if dims["ppa"]["status"] not in _NEUTRAL_OPTIONAL:
-        # --live is part of the command: the refresh is a network read of
-        # /alphas/{id}, and an offline attempt exits 2 rather than pretending.
+
+
         return (
             f"uv run wqb review --refresh-ppa --live --alpha-id {alpha_id} "
             f"--campaign {d}"
@@ -455,7 +455,7 @@ def refresh_ppa_eligibility(
             from wqb_harness.core.wqb_adapter import WQBAdapter
 
             adapter = WQBAdapter(config=cfg, session=create_session_cached(cfg))
-        except Exception as exc:  # noqa: BLE001 - auth is the caller's problem
+        except Exception as exc:
             out.update({"status": "UNKNOWN", "confirmed": False,
                         "error": f"no adapter: {exc}"})
             return out
@@ -470,10 +470,10 @@ def refresh_ppa_eligibility(
             out.update({"status": "UNKNOWN", "confirmed": False,
                         "error": "empty /alphas/{id} payload"})
             return out
-        # PPA terminal-state fix: the platform computes POWER_POOL_CORRELATION
-        # lazily. A bare re-read can stay PENDING forever; hitting /check once
-        # actually asks the platform to settle it, then we re-read the alpha so
-        # the signed sidecar reflects the NEW state (never a fabricated PASS).
+
+
+
+
         def _ppc_pending(doc: dict[str, Any]) -> bool:
             for chk in (doc.get("is") or {}).get("checks") or []:
                 if not isinstance(chk, dict):
@@ -488,7 +488,7 @@ def refresh_ppa_eligibility(
                 get_alpha_check(adapter.http, alpha_id)
                 detail = get_simulation_result_json(adapter.http, alpha_id) or detail
                 out["check_triggered"] = True
-            except Exception as _exc:  # noqa: BLE001 - settlement failure is UNKNOWN
+            except Exception as _exc:
                 out["check_trigger_error"] = f"{type(_exc).__name__}: {_exc}"
         sim = _parse_alpha_detail_to_sim_result(
             detail, str((detail.get("regular") or {}).get("code") or ""),
@@ -497,7 +497,7 @@ def refresh_ppa_eligibility(
         from wqb_harness.quality_gate import ppa_eligibility
 
         elig = ppa_eligibility(sim)
-    except Exception as exc:  # noqa: BLE001 - network/auth/parse all mean UNKNOWN
+    except Exception as exc:
         out.update({"status": "UNKNOWN", "confirmed": False,
                     "error": f"{type(exc).__name__}: {exc}"})
         return out
@@ -539,13 +539,13 @@ def build_health_card(alpha_id: str, campaign_dir: str | Path) -> dict[str, Any]
         "ppa": _ppa_dimension(row, alpha_id, camp),
     }
 
-    # P1 §3.1: single deterministic next hop from the first non-PASS dimension.
+
     next_cmd = _next_cmd(alpha_id, camp, dims, row)
-    # BOUNDARY 2: every dimension must be affirmative; NOT_APPLICABLE is honoured
-    # only where the dimension declares it may be (the PPA lane on a non-PPA alpha).
-    # A PENDING_REVIEW PPA dimension (verified-empty region, platform still
-    # PENDING) may be SHOWN at the desk as a human-verification state, but it is
-    # NOT a green PASS: submit_enabled stays False until a human confirms the tag.
+
+
+
+
+
     submit_enabled = all(
         str(dims[d].get("status", "")).upper()
         in _DIM_NEUTRAL.get(d, _NEUTRAL_DEFAULT)
@@ -563,7 +563,7 @@ def build_health_card(alpha_id: str, campaign_dir: str | Path) -> dict[str, Any]
         "alpha_id": alpha_id,
         "dimensions": dims,
         "submit_enabled": submit_enabled,
-        # Human-verification state: display at the desk, button stays dark.
+
         "human_review_pending": bool(review_pending),
         "next_cmd": next_cmd,
         "note": "read-only; human click is the only submission outlet",

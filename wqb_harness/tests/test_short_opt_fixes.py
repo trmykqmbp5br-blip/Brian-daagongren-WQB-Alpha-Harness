@@ -57,7 +57,7 @@ def test_90d_field_ban_scoping_by_delay_and_megafusion(tmp_path: Path) -> None:
     )
     now_iso = datetime.now(timezone.utc).isoformat()
 
-    # 1. Focused 2-field submission on D1 bans on D1 (and when delay=None), but allows D0 as seen_field
+
     st.record_submitted_field_usage(
         region="DEU", field_ids=["f_focus", "f_other"], alpha_id="FOCUSED_D1", submitted_at=now_iso, delay=1
     )
@@ -67,7 +67,7 @@ def test_90d_field_ban_scoping_by_delay_and_megafusion(tmp_path: Path) -> None:
     assert d0_check["allowed"]
     assert d0_check["uses_seen_field"]
 
-    # 2. 9-field mega-fusion on D1 dilutes ban weight -> seen_fields (not banned_90d) on D1 & D0
+
     st.record_submitted_field_usage(
         region="DEU",
         field_ids=[f"mega_{i}" for i in range(9)],
@@ -84,20 +84,20 @@ def test_90d_field_ban_scoping_by_delay_and_megafusion(tmp_path: Path) -> None:
     assert mega_d0["allowed"]
     assert mega_d0["uses_seen_field"]
 
-    # 3. promote_quick_candidates: unsubmitted D1 FULL does NOT block D0 Quick;
-    #    same-delay D0 FULL (>0.80) and APPROVED OS (>0.60 or >0.40 on same-delay focused seen field) DO block.
+
+
     f_set_d1 = SimSettings(region="DEU", universe="TOP500", delay=1, neutralization="INDUSTRY", decay=0, truncation=0.03, simulation_mode="FULL")
     f_set_d0 = SimSettings(region="DEU", universe="TOP500", delay=0, neutralization="INDUSTRY", decay=0, truncation=0.03, simulation_mode="FULL")
     q_set_d0 = SimSettings(region="DEU", universe="TOP500", delay=0, neutralization="INDUSTRY", decay=0, truncation=0.03, simulation_mode="QUICK")
 
-    # Unsubmitted D1 FULL with seed=88 must NOT block D0 candidate with seed=88
+
     pc.record_results(
         st,
         [SimResult(alpha_id="TRIAL_D1", expression="rank(mega_2)", settings=f_set_d1, sharpe=2.1, fitness=1.5, margin_bps=25.0, checks=[{"name": "LOW_SHARPE", "result": "PASS"}], pnl_series=_pnl(seed=88))],
         dataset_id="ds1",
         cfg=CFG,
     )
-    # Same-delay D0 FULL with seed=77 (>0.80) blocks Q_D0_DUP
+
     pc.record_results(
         st,
         [SimResult(alpha_id="TRIAL_D0", expression="rank(mega_1)", settings=f_set_d0, sharpe=2.1, fitness=1.5, margin_bps=25.0, checks=[{"name": "LOW_SHARPE", "result": "PASS"}], pnl_series=_pnl(seed=77))],
@@ -129,7 +129,7 @@ def test_promote_quick_translate_coalesce_carry_and_source_transition(tmp_path: 
         fields=[{"id": f"f{i}", "type": "MATRIX", "description": f"f{i}"} for i in range(1, 10)],
     )
 
-    # D0 candidate with Quick LOW_SHARPE limit=2.69, Sharpe=2.0, Fitness=2.1, 2Y=0.90 -> translates & passes!
+
     s_d0_a = SimSettings(region="DEU", universe="TOP500", delay=0, neutralization="INDUSTRY", decay=0, truncation=0.03, simulation_mode="QUICK")
     s_d0_b = SimSettings(region="DEU", universe="TOP500", delay=0, neutralization="INDUSTRY", decay=6, truncation=0.08, simulation_mode="QUICK")
     s_d0_c = SimSettings(region="DEU", universe="TOP500", delay=0, neutralization="INDUSTRY", decay=12, truncation=0.03, simulation_mode="QUICK")
@@ -162,7 +162,7 @@ def test_promote_quick_translate_coalesce_carry_and_source_transition(tmp_path: 
         cfg=CFG,
     )
 
-    # Orchestrator called with delay=1 discovers promotable delay=0 QUICK_CANDIDATEs
+
     ex = TaskExchange(tasks_dir=tmp_path / "tasks", config=CFG)
     act = orch.compute_next_action(st, ex, region="DEU", delay=1, universe="TOP500", dataset_id="ds1", cfg=CFG)
     assert act["stage"] == "PROMOTE_QUICK"
@@ -170,9 +170,9 @@ def test_promote_quick_translate_coalesce_carry_and_source_transition(tmp_path: 
 
     carry_p = tmp_path / "carry.json"
     prom = qp.promote_quick_candidates(st, region="DEU", delay=-1, carry_path=carry_p, cfg=CFG)
-    # Elastic batching: D0_4 + D0_5 share identical settings and now form a legal
-    # 2-expression batch of their own; the three remaining singletons are coalesced
-    # into one soft-aligned batch. Nothing is left to carry forward.
+
+
+
     assert prom["summary"]["batches"] == 2
     assert prom["summary"]["coalesced_batches"] == 1
     assert prom["summary"]["carry_saved"] == 0
@@ -180,7 +180,7 @@ def test_promote_quick_translate_coalesce_carry_and_source_transition(tmp_path: 
     assert prom["summary"]["filtered_out"]["hard_structural_fail"] == 1
     assert prom["summary"]["filtered_out"]["ra_or_margin"] == 1
 
-    # Running FULL wave transitions consumed coalesced source rows to QUICK_PROMOTED
+
     class _FullMockAdapter:
         def submit_multi_simulation(self, exprs, settings, **kwargs):
             return [
@@ -208,10 +208,10 @@ def test_promote_quick_translate_coalesce_carry_and_source_transition(tmp_path: 
             ).fetchall()
         )
         promoted_cnt = conn.execute("SELECT COUNT(*) FROM alphas_record WHERE status = 'QUICK_PROMOTED'").fetchone()[0]
-    assert promoted_cnt >= 2  # coalesced source rows transition to QUICK_PROMOTED
+    assert promoted_cnt >= 2
     assert not any(v in {"QUICK_CANDIDATE", "QUICK_SIMULATED"} for v in statuses.values())
 
-    # When remaining QUICK_CANDIDATEs >= 4 but 0 are promotable, orchestrator must NOT deadlock on PROMOTE_QUICK
+
     st_dead = _mkdb(tmp_path, "no_deadlock.db")
     _seed_fields(st_dead, [(f"f{i}", "MATRIX", "ds1") for i in range(1, 6)])
     st_dead.upsert_datafields_cache(
@@ -239,7 +239,7 @@ def test_station2_dead_alpha_filter_round_cap_and_stage_a_guard(tmp_path: Path) 
     _seed_fields(st, [("f1", "MATRIX", "ds1"), ("f2", "MATRIX", "ds1")])
     s = SimSettings(region="DEU", universe="TOP500", delay=1, neutralization="INDUSTRY", decay=6, truncation=0.03)
 
-    # Degenerate 88GjnAlv-like alpha (long_count=0, short_count=0, sharpe=7.62)
+
     st.record_sim_result(
         SimResult(
             alpha_id="88GjnAlv", expression="sign(ts_mean(rank(f1), 5))", settings=s,
@@ -248,7 +248,7 @@ def test_station2_dead_alpha_filter_round_cap_and_stage_a_guard(tmp_path: Path) 
         ),
         dataset_id="ds1", fail_ra_count=3, status="SIMULATED", tier=1,
     )
-    # Valid Stage-A mother (sharpe=1.45, fitness=0.80 -> Stage-A finetune forbidden)
+
     st.record_sim_result(
         SimResult(
             alpha_id="M_VALID", expression="ts_rank(f1, 20)", settings=s,
@@ -270,7 +270,7 @@ def test_station2_dead_alpha_filter_round_cap_and_stage_a_guard(tmp_path: Path) 
     assert "88GjnAlv" not in bench_ids
     assert "failure_attribution" in env.payload["mothers"][0]
 
-    # Pure numeric parameter tweak on Stage-A mother must be rejected by ingest_evolve_task
+
     bad_res = {
         "envelope_sha256": env.envelope_sha256,
         "pair_decisions": [],
@@ -291,7 +291,7 @@ def test_station2_dead_alpha_filter_round_cap_and_stage_a_guard(tmp_path: Path) 
     with pytest.raises(TaskResultValidationError, match="optimization_guard"):
         aep.ingest_evolve_task(st, kb, ex, result_path=res_p, out_wave_path=tmp_path / "out.json", task_path=tp, cfg=CFG)
 
-    # Record 1 failed optimization round for M_VALID -> per-parent 1-round cap skips M_VALID on next prepare_evolve_task
+
     st.record_optimization_run(
         task_id="prev_task", region="DEU", category="ds1", dataset_id="ds1",
         parent_alpha_id="M_VALID", symptom_code="LOW_FITNESS", slot_index=1, slot_type="convergent",
@@ -334,10 +334,10 @@ def test_get_prod_corr_retries_transient_empty_payload() -> None:
         def get(self, url: str, **kw: Any) -> _Resp:
             return responses.pop(0)
 
-    # Revision 3: the retry budget is TIME-based (max_retries/retry_delay_s are gone).
-    # 202 -> empty -> valid must still converge, and it must back off between tries.
+
+
     out = get_prod_corr(_FakeHttp(), "A123", max_wait_s=120.0)
     assert out == {"max": 0.42}
     assert len(sleeps) == 3
-    # Single-layer backoff: 2s -> 3s -> 5s (then 8/10/15), no 1.0s nested poll.
+
     assert sleeps == [2.0, 3.0, 5.0], sleeps

@@ -57,7 +57,7 @@ def test_poll_returns_early_when_abort_already_set():
 
 def test_abort_interrupts_a_parked_poller():
     """A sibling aborting mid-wait must free this poller immediately."""
-    # No sleep_fn: exercise the real interruptible path the adapter uses.
+
     http = BrainHttp(lambda: _Session(), policy=RetryPolicy(), cfg={})
     result = {}
 
@@ -69,8 +69,8 @@ def test_abort_interrupts_a_parked_poller():
 
     t = threading.Thread(target=_poll, daemon=True)
     t.start()
-    time.sleep(0.3)          # let it enter the wait
-    http._poll_abort.set()   # what the adapter now does before re-raising
+    time.sleep(0.3)
+    http._poll_abort.set()
     t.join(timeout=10)
     assert not t.is_alive(), "poller did not observe the abort - it would hang shutdown"
     assert result.get("aborted") is True

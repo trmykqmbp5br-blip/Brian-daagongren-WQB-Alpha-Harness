@@ -48,9 +48,9 @@ __all__ = [
     "_validate_max_sims",
 ]
 
-# ---------------------------------------------------------------------------
-# Crash-safe slot release
-# ---------------------------------------------------------------------------
+
+
+
 class _GlobalSlotTimeout(Exception):
     """Raised when the cross-process SimSlotSemaphore could not be acquired."""
 
@@ -74,10 +74,10 @@ def _register_token_release(sem: SimSlotSemaphore, token: Path) -> None:
     """
     with _HELD_LOCK:
         _HELD_TOKENS[Path(token)] = sem
-    # NOTE: signal.signal() is only legal in the MAIN thread. Worker threads used
-    # to call it here and silently swallow ValueError, leaving tokens to leak on
-    # Ctrl+C / SIGTERM. run_waves_parallel now installs the handlers once on the
-    # main thread via _install_signal_handlers() before any worker starts.
+
+
+
+
 
 
 def _unregister_token_release(token: Path) -> None:
@@ -92,7 +92,7 @@ def _release_all_held() -> None:
     for token, sem in held:
         try:
             sem.release(token)
-        except Exception:  # pragma: no cover - never mask the exit path
+        except Exception:
             pass
 
 
@@ -122,13 +122,13 @@ def _install_signal_handlers() -> None:
             continue
         try:
             signal.signal(sig, _on_terminate_signal)
-        except (ValueError, OSError):  # pragma: no cover - unsupported platform
+        except (ValueError, OSError):
             pass
     _SIGNAL_HANDLERS_INSTALLED = True
 
 
-# Registered exactly once: registering inside the loop would queue one callback per
-# batch, so a long run would hold thousands of headless atexit entries.
+
+
 atexit.register(_release_all_held)
 
 
@@ -148,27 +148,27 @@ class WorkQueue:
         self.path = Path(path)
         self.total = max(0, int(total))
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        # P1-2: several workers start at the same instant. "if not exists: write" is a
-        # check-then-act race - worker B's truncating write can land AFTER worker A has
-        # already claimed index 0, which hands out batch 0 twice. Create atomically and
-        # treat FileExistsError as "someone else already initialised the queue".
+
+
+
+
         try:
             with open(self.path, "x", encoding="utf-8") as fh:
                 fh.write("0\n")
         except FileExistsError:
-            # Reset only when the parent provably pre-seeded it with a single "0".
-            # A queue that has already advanced is left untouched so claims are safe.
+
+
             try:
                 raw = self.path.read_text(encoding="utf-8").strip()
-            except OSError:  # pragma: no cover - transient
+            except OSError:
                 raw = ""
             if raw == "":
                 self.path.write_text("0\n", encoding="utf-8")
 
     def claim(self) -> int | None:
         """Atomically reserve the next index, or None when the queue is drained."""
-        # fcntl.flock gives an atomic read-modify-write across processes on POSIX;
-        # msvcrt.locking provides the same guarantee on Windows.
+
+
         fh = self.path.open("r+", encoding="utf-8")
         try:
             _lock_exclusive(fh)
@@ -200,7 +200,7 @@ def _lock_exclusive(fh: Any) -> None:
                 return
             except OSError:
                 time.sleep(0.05)
-    else:  # pragma: no cover - POSIX path
+    else:
         import fcntl
 
         fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
@@ -213,11 +213,11 @@ def _unlock(fh: Any) -> None:
 
             fh.seek(0)
             msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
-        else:  # pragma: no cover - POSIX path
+        else:
             import fcntl
 
             fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
-    except OSError:  # pragma: no cover - defensive
+    except OSError:
         pass
 
 
@@ -399,7 +399,7 @@ def run_wave_batches(
         dataset_id = str(batch.get("dataset_id") or "deu_model_wave")
         slot_type = str(batch.get("slot_type") or "RA").upper()
 
-        # Unified expression_gate last line of defense before submission (returns AST-repaired expressions)
+
         gate_ok = True
         repaired_exprs: list[str] = []
         for expr in exprs:
@@ -411,8 +411,8 @@ def run_wave_batches(
                 universe=settings.universe,
                 slot_type=batch.get("slot_type"),
                 cfg=cfg,
-                # QUICK is exploration: the platform decides routing at submit time, so
-                # blocking the seed here only empties the funnel. FULL is the gate.
+
+
                 enforce_lesson61="warn" if is_quick else "hard",
             )
             if not gr.ok:
@@ -433,7 +433,7 @@ def run_wave_batches(
                     md5s,
                 ).fetchone()[0]
             else:
-                # FULL mode allows re-running QUICK_* records so they upgrade in-place
+
                 existing = conn.execute(
                     f"SELECT COUNT(*) FROM alphas_record WHERE md5_hash IN ({placeholders}) "
                     "AND status NOT IN ('QUICK_SIMULATED', 'QUICK_CANDIDATE')",
@@ -449,24 +449,24 @@ def run_wave_batches(
             logger.warning("[%s] Daily quota exhausted; stopping wave execution", slot_name)
             break
 
-        # LOCK ORDER: acquire the in-process sim_pool FIRST (threads may block
-        # there for many seconds while the controller ramps 3 -> 8), and only
-        # THEN take the cross-process SimSlotSemaphore token. The old order took
-        # the global file slot first, so idle threads waiting on sim_pool held
-        # the shared budget and starved other run-wave processes / daemons.
-        #
-        # We enter the ordered context HERE in run_wave_batches (not inside the
-        # adapter) so mocks and alternate adapters that ignore slot_context still
-        # get correct behaviour. A no-op slot_context is passed to the real
-        # adapter so its own `with self.sim_pool` does not re-acquire the pool.
+
+
+
+
+
+
+
+
+
+
         @contextmanager
         def _no_op_slot():
             yield
 
         @contextmanager
         def _ordered_slot():
-            # 1) in-process gate first when the adapter exposes a sim_pool.
-            # Mock/legacy adapters without one keep their original semantics.
+
+
             in_proc = getattr(adapter, "sim_pool", None)
             if in_proc is None:
                 with _acquire_and_yield():
@@ -478,7 +478,7 @@ def run_wave_batches(
 
         @contextmanager
         def _acquire_and_yield():
-            tok = sem.acquire(timeout_s=float(slot_timeout_s))  # 2) global slot
+            tok = sem.acquire(timeout_s=float(slot_timeout_s))
             if tok is None:
                 raise _GlobalSlotTimeout(
                     len(sem._live_tokens()), sem.max_slots, slot_timeout_s,
@@ -490,7 +490,7 @@ def run_wave_batches(
                 sem.release(tok)
                 _unregister_token_release(tok)
 
-        # When there is no semaphore the adapter owns its sim_pool as before.
+
         ordered = _ordered_slot() if sem is not None else _no_op_slot()
         try:
             with ordered:
@@ -502,8 +502,8 @@ def run_wave_batches(
                     slot_context=_no_op_slot() if sem is not None else None,
                 )
         except _GlobalSlotTimeout as exc:
-            # FAIL CLOSED. The quota was ALREADY reserved (try_reserve), so a
-            # slot timeout must return it or the daily budget silently shrinks.
+
+
             if use_quota:
                 quota.release(batch_n)
             slot_timeouts += 1
@@ -572,8 +572,8 @@ def run_wave_batches(
         "zero_fail": zero_fail,
         "skipped_dups": skipped_dups,
         "gate_rejected": gate_rejected,
-        # Non-zero means workers stalled on the global slot semaphore. It used to be
-        # invisible: the batch silently ran anyway after burning the timeout.
+
+
         "slot_timeouts": slot_timeouts,
         "step1_circuit_broken": step1_broken_cnt,
         "errors": errors,
@@ -595,17 +595,17 @@ def run_waves_parallel(
     require_seal: bool = False,
 ) -> dict[str, Any]:
     """Load wave JSON file(s) and execute across 1..N worker slots."""
-    # Install token-release signal handlers on the main thread BEFORE workers
-    # start holding global slots (worker threads cannot register signals).
+
+
     _install_signal_handlers()
     _validate_max_sims(max_sims)
     cfg = config if isinstance(config, dict) else load_settings(config)
     batches = load_wave_batches(wave_paths, require_seal=require_seal, cfg=cfg)
     batches = _merge_carry_batches(batches, carry_path, cfg=cfg)
     if max_sims is not None:
-        # Trim by SIMULATION count, not by "max_sims / 4": batches are no longer a
-        # fixed size, so an integer batch cap would either overrun the budget or
-        # silently drop a legal 2-expression batch.
+
+
+
         kept: list[dict[str, Any]] = []
         acc = 0
         for batch in batches:
@@ -618,9 +618,9 @@ def run_waves_parallel(
 
     effective_slots = max(1, min(int(slots), len(batches) if batches else 1))
 
-    # A worker that cannot get a global slot idles for the whole acquire timeout. If the
-    # global cap is below the worker count the extra workers are pure dead weight, so the
-    # mismatch is surfaced instead of being discovered from a slow wall clock.
+
+
+
     _gs = global_slots
     if _gs is None:
         _gs = int((cfg.get("expression_gate") or {}).get("max_global_sim_slots", 4))
@@ -630,12 +630,12 @@ def run_waves_parallel(
             "Raise expression_gate.max_global_sim_slots or lower --slots.",
             int(_gs), effective_slots, effective_slots - int(_gs),
         )
-    # One WQBAdapter + DynamicConcurrencyController shared by all worker threads.
-    # run-wave is network-I/O bound (HTTP POST + long poll), so threads are not GIL
-    # bound and, crucially, share the 3->8 ramp / 429 collapse state. The previous
-    # subprocess model gave each worker its own controller, so the run started at
-    # 8-way fire instead of ramping from 3, and a 429 in one worker never quieted
-    # the others. SimSlotSemaphore stays for CROSS-COMMAND / cross-process capping.
+
+
+
+
+
+
     batch_regions = {
         str((b.get("settings") or {}).get("region") or "").strip().upper()
         for b in batches
@@ -654,8 +654,8 @@ def run_waves_parallel(
     t_start = time.time()
 
     if dry_run or effective_slots == 1:
-        # Single-thread path keeps the old static-shard behaviour (no shared adapter
-        # needed) and preserves dry-run semantics exactly.
+
+
         shards: list[list[dict[str, Any]]] = [[] for _ in range(effective_slots)]
         for i, batch in enumerate(batches):
             shards[i % effective_slots].append(batch)
@@ -674,14 +674,14 @@ def run_waves_parallel(
             per_slot[slot_id] = res
             all_errors.extend(res["errors"])
     else:
-        # Shared storage + adapter across all threads keeps the controller and its
-        # SimSlotPool authoritative. Threads that arrive while the pool is at its
-        # initial limit (3) block in adapter.sim_pool until success streaks raise it.
+
+
+
         storage, adapter = make_storage_and_adapter(
             cfg, dry_run=False, db_path=db_path,
         )
-        # Make the GLB ceiling effective on the shared adapter even before the first
-        # GLB submission (controller_from_cfg already caps when region is known).
+
+
         if is_glb_wave and adapter is not None:
             glb_cap = int(
                 (cfg.get("simulation") or {}).get("dynamic_concurrency", {}).get(
@@ -694,11 +694,11 @@ def run_waves_parallel(
                     adapter.concurrency.current_concurrent = glb_cap
             adapter._sync_pool_limit()
 
-        # Thread-safe in-memory claim queue. run_wave_batches already supports the
-        # `claim_queue` protocol (claim() -> index or None), so each worker pulls ONE
-        # batch at a time and a fast worker keeps taking work while a slow sibling is
-        # still busy (KB 29411257264023). This preserves the old dynamic sharding
-        # that draining the cursor upfront would have broken.
+
+
+
+
+
         class _ThreadClaimQueue:
             def __init__(self, total: int) -> None:
                 self.total = max(0, int(total))

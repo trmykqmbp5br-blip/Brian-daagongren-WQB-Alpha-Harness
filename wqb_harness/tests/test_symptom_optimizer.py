@@ -26,7 +26,7 @@ def test_diagnose_alpha_symptoms_detects_subuniverse_and_low_margin() -> None:
 
     row = {
         "sharpe": 1.35,
-        "margin": 6.5,  # < 10.0 bps -> LOW_MARGIN
+        "margin": 6.5,
         "checks_json": json.dumps(
             [
                 {"name": "LOW_SUB_UNIVERSE_SHARPE", "result": "WARNING"},
@@ -37,8 +37,8 @@ def test_diagnose_alpha_symptoms_detects_subuniverse_and_low_margin() -> None:
     syms = diagnose_alpha_symptoms(row, usa_cfg, cfg)
     assert syms == ["LOW_SUB_UNIVERSE_SHARPE", "LOW_MARGIN"]
 
-    # min_parent_sharpe is now 1.20 (single authoritative value with prepare_evolve);
-    # keep the weak-but-promising band [1.20, 1.25) inside the diagnostic window.
+
+
     row_weak = {"sharpe": 1.22, "margin": 14.0, "checks_json": "[]"}
     assert diagnose_alpha_symptoms(row_weak, usa_cfg, cfg) == ["WEAK_SHARPE_WITH_POTENTIAL"]
 
@@ -50,7 +50,7 @@ def _setup_optimizer_env(tmp_path: Path) -> tuple[SymptomOptimizerPipeline, Stor
     exchange = TaskExchange(tasks_dir=tmp_path / "tasks", config=cfg)
     adapter = DryRunWQBAdapter(data_dir=tmp_path, config=cfg)
 
-    # Seed Layer 1 prescription & blocker
+
     kb.append_playbook_entry(
         PlaybookEntry(
             prescription_id="P-USA-001",
@@ -76,7 +76,7 @@ def _setup_optimizer_env(tmp_path: Path) -> tuple[SymptomOptimizerPipeline, Stor
         )
     )
 
-    # Seed parent alpha with LOW_SUB_UNIVERSE_SHARPE failure
+
     settings = SimSettings(region="USA", universe="TOP3000", delay=1, neutralization="SUBINDUSTRY")
     storage.record_sim_result(
         SimResult(
@@ -150,7 +150,7 @@ def test_ingest_optimize_rejects_bad_structure_fake_pid_and_blocker_hit(tmp_path
     res_path = Path(env.expected_result_path)
     budget = SimBudgetTracker(8)
 
-    # 1. Non 3+1 structure (slot 4 marked convergent) -> rejected with 0 quota spent
+
     bad_struct = _valid_opt_payload()
     bad_struct["slots"][3]["slot_type"] = "convergent"
     bad_struct["slots"][3]["prescription_id"] = "P-USA-001"
@@ -159,7 +159,7 @@ def test_ingest_optimize_rejects_bad_structure_fake_pid_and_blocker_hit(tmp_path
         pipeline.ingest_optimize(result_path=res_path, budget=budget, dry_run=True)
     assert budget.spent == 0
 
-    # 2. Fabricated prescription_id not in task menu -> rejected with 0 quota spent
+
     bad_pid = _valid_opt_payload(pid="P-FAKE-999")
     res_path.write_text(json.dumps(bad_pid), encoding="utf-8")
     with pytest.raises(TaskResultValidationError) as exc_pid:
@@ -167,7 +167,7 @@ def test_ingest_optimize_rejects_bad_structure_fake_pid_and_blocker_hit(tmp_path
     assert "P-FAKE-999" in str(exc_pid.value)
     assert budget.spent == 0
 
-    # 3. Blocker tactic_signature hit -> rejected with 0 quota spent
+
     bad_blocker = _valid_opt_payload(tactic="banned_tactic_delta")
     res_path.write_text(json.dumps(bad_blocker), encoding="utf-8")
     with pytest.raises(TaskResultValidationError) as exc_blk:
@@ -180,7 +180,7 @@ def test_parent_alpha_capped_at_max_rounds_per_parent_2(tmp_path: Path) -> None:
     pipeline, storage, _kb, exchange, task_path1 = _setup_optimizer_env(tmp_path)
     budget = SimBudgetTracker(12)
 
-    # Round 1
+
     env1 = exchange.load_envelope(task_path1)
     res1 = Path(env1.expected_result_path)
     res1.write_text(json.dumps(_valid_opt_payload()), encoding="utf-8")
@@ -188,7 +188,7 @@ def test_parent_alpha_capped_at_max_rounds_per_parent_2(tmp_path: Path) -> None:
     assert sum1.sims_spent == 4
     assert storage.count_optimization_rounds("PAR00001") == 1
 
-    # Round 2 (with distinct expressions so MD5 differs)
+
     task_path2 = pipeline.prepare_optimize(
         region="USA", dataset_id="fundamental6", category="fundamental", alpha_id="PAR00001", dry_run=True
     )
@@ -200,7 +200,7 @@ def test_parent_alpha_capped_at_max_rounds_per_parent_2(tmp_path: Path) -> None:
     assert sum2.sims_spent == 4
     assert storage.count_optimization_rounds("PAR00001") == 2
 
-    # Round 3 MUST be blocked (max_rounds_per_parent=2)
+
     with pytest.raises(ValueError) as exc_max:
         pipeline.prepare_optimize(
             region="USA", dataset_id="fundamental6", category="fundamental", alpha_id="PAR00001", dry_run=True

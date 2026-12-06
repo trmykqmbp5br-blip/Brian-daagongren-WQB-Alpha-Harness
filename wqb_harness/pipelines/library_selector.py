@@ -129,11 +129,11 @@ def score_datasets(
         avg_users = sum(entry["user_counts"]) / len(entry["user_counts"]) if entry["user_counts"] else 0.0
         avg_alphas = sum(entry["alpha_counts"]) / len(entry["alpha_counts"]) if entry["alpha_counts"] else 0.0
 
-        # AEGIS health circuit breaker: flag datasets with >=8 sims and >50% zero-Sharpe
+
         is_dead = hist["sims"] >= 8 and hist["zero_sharpe_ratio"] > max_zero_ratio
         health_status = "DEAD_OR_LOW_SIGNAL" if is_dead else ("TESTED" if hist["sims"] > 0 else "UNTAPPED")
 
-        # Score favors rich usable fields & multi-domain structure; penalizes dead libs & extreme crowding
+
         richness = min(usable, 80) / 80.0
         diversity = min(n_domains, 6) / 6.0
         crowding_penalty = min(avg_alphas / 500.0, 0.35) + min(avg_users / 2000.0, 0.20)

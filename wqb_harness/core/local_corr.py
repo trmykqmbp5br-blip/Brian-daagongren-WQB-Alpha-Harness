@@ -75,7 +75,7 @@ def compute_local_self_corr_stats(
     os_df = pd.DataFrame(os_series_map).sort_index()
     os_window = os_df.loc[(os_df.index >= start_date) & (os_df.index <= end_date)]
 
-    # Align on overlapping dates and compute vectorized Pearson correlation
+
     aligned_os, aligned_cand = os_window.align(cand_window, join="inner", axis=0)
     if aligned_os.empty or len(aligned_cand) < 2:
         return empty
@@ -367,7 +367,7 @@ def multichannel_decay_prune(
                 existing_cols = [sid for sid in selected_ids if sid in corr_matrix.index]
                 if existing_cols:
                     corrs = corr_matrix.loc[existing_cols, aid].dropna()
-                    # Use abs(corr) to prevent mirrored (+/-) twins from entering the pool together
+
                     max_corr = float(corrs.abs().max()) if not corrs.empty else 0.0
                 else:
                     max_corr = 0.0
@@ -379,7 +379,7 @@ def multichannel_decay_prune(
 
         union_selected_ids.update(selected_ids)
 
-    # Preserve input ordering for deterministic output
+
     seen: set[str] = set()
     pruned: list[SimResult] = []
     for cand in candidates:
@@ -438,7 +438,7 @@ def evaluate_local_corr_dual_mode(
     }
 
 
-# --- Gap 4: same-batch |corr| cluster -> one representative per component ------
+
 def cluster_same_batch(pnls: dict[str, dict[str, float]], *, threshold: float = 0.90) -> list[str]:
     """Return representative alpha ids: union-find over |corr| >= threshold.
 

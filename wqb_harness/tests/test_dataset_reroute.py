@@ -50,7 +50,7 @@ def test_daily_budget_caps_reroutes(tmp_path: Path) -> None:
     for i in range(cap):
         record_reroute(st, region="DEU", delay=1, from_dataset=f"a{i}",
                        to_dataset=f"b{i}", reason="test", cfg=CFG)
-        # reset the streak so only the daily budget is under test
+
         reset_consecutive(st, region="DEU", delay=1)
     b = breaker_status(st, region="DEU", delay=1, cfg=CFG)
     assert b["used_today"] == cap
@@ -64,7 +64,7 @@ def test_scopes_are_independent(tmp_path: Path) -> None:
         record_reroute(st, region="DEU", delay=1, from_dataset="a", to_dataset="b",
                        reason="test", cfg=CFG)
     assert breaker_status(st, region="DEU", delay=1, cfg=CFG)["tripped"] is True
-    # a different delay keeps its own budget
+
     assert breaker_status(st, region="DEU", delay=0, cfg=CFG)["tripped"] is False
     assert breaker_status(st, region="USA", delay=1, cfg=CFG)["tripped"] is False
 
@@ -76,13 +76,13 @@ def test_reset_clears_consecutive_only(tmp_path: Path) -> None:
     reset_consecutive(st, region="DEU", delay=1)
     b = breaker_status(st, region="DEU", delay=1, cfg=CFG)
     assert b["consecutive"] == 0
-    assert b["used_today"] == 1      # daily spend is NOT refunded by a reset
+    assert b["used_today"] == 1
 
 
 def test_candidate_pool_includes_cached_datasets(tmp_path: Path) -> None:
     st = _mk(tmp_path)
     _seed_fields(st, "bigds", 40)
-    _seed_fields(st, "tinyds", 3)      # below min_fields -> excluded
+    _seed_fields(st, "tinyds", 3)
     pool = candidate_pool(st, region="DEU", delay=1, cfg=CFG)
     assert "bigds" in pool
     assert "tinyds" not in pool
@@ -122,9 +122,9 @@ def test_disabled_reroute_is_honoured(tmp_path: Path) -> None:
     cfg = dict(CFG)
     cfg["dataset_reroute"] = {**CFG["dataset_reroute"], "enabled": False}
     st = StorageManager(db_path=tmp_path / "o.db", config=cfg)
-    # The conductor resolves its target from radar.candidate_targets first, so the
-    # abandoned dataset must be one it would actually pick.
-    target = str(CFG["radar"]["candidate_targets"][2]).split("/")[3]  # DEU/1/.../model109
+
+
+    target = str(CFG["radar"]["candidate_targets"][2]).split("/")[3]
     _seed_fields(st, target, 40)
     ex = TaskExchange(tasks_dir=tmp_path / "tasks", config=cfg)
     st.record_dataset_verdict(
@@ -132,6 +132,6 @@ def test_disabled_reroute_is_honoured(tmp_path: Path) -> None:
     )
     res = compute_next_action(st, ex, region="DEU", delay=1, cfg=cfg)
     assert res.get("dataset_reroute") is None
-    # Either the conductor picked the abandoned one (warning fires) or it picked another
-    # candidate on merit; the contract under test is only "no reroute happened".
+
+
     assert str(res.get("dataset_id")) == target or res.get("warning") is None

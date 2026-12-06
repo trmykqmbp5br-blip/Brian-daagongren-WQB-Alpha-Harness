@@ -20,27 +20,27 @@ INDEX_COLUMNS = (
     "alpha_id", "expression", "region", "universe", "delay",
     "sharpe", "fitness", "turnover", "margin_bps", "rank_score",
     "gate_status", "prod_corr", "end_gate", "failure_reason",
-    # P0 §1.1 + 补充施工 §1a: appended at the END so older TSV readers keep
-    # their positional columns; readers match by header name so old files stay
-    # readable. No new top-level module: everything lives in this digest wheel.
+
+
+
     "returns", "drawdown", "2y_sharpe", "local_sc", "failed_checks",
-    # P1-4: repair-mode lineage. Without these the repair-round cap and the per-parent
-    # polish budget had nothing to count, so both limits were silently inert.
+
+
     "parent_alpha_id", "mode", "channel",
-    # V2: the 5-tier routing verdict. It lived only inside gate output, so the
-    # ledger showed a raw Sharpe with no statement about what the next round is
-    # allowed to do with it - and every reader re-derived a different answer.
+
+
+
     "next_action",
-    # V2 §2.2: the batch this row came from. Two counters need BATCH boundaries and
-    # neither can be derived from legs: the repair ROUND cap (<=2 rounds, i.e. two
-    # repair batches) and the "3 batches without progress" stall counter. Counting
-    # legs instead made one 8-expression repair batch look like 8 rounds, so the
-    # cap fired after the FIRST surgery - the opposite of its purpose.
+
+
+
+
+
     "batch",
-    # L2/L3: the projection axis of the row. The coverage gate needs it to ask
-    # "how many neutralisations were actually tried?", and without the column that
-    # answer was always the default - so the gate could never see a second axis.
-    # Populated by the nested-settings fallback in _cell (settings.neutralization).
+
+
+
+
     "neutralization",
 )
 
@@ -67,14 +67,14 @@ def _next_action_cell(record: dict[str, Any]) -> str:
 
     try:
         sim = SimResult.model_validate(record)
-    except Exception:  # noqa: BLE001 - a half-written record is simply unlabelled
+    except Exception:
         return ""
     try:
         verdict = classify_next_round_action(
             sim,
             channel=str(record.get("channel") or "RA"),
         )
-    except Exception:  # noqa: BLE001
+    except Exception:
         return ""
     return str(verdict.get("next_action") or "")
 
@@ -98,7 +98,7 @@ def _rank_score(record: dict[str, Any]) -> str:
         fit = float(fitness)
     except (TypeError, ValueError):
         return ""
-    if sh != sh or fit != fit:  # NaN
+    if sh != sh or fit != fit:
         return ""
     sign = 1.0 if sh > 0 else (-1.0 if sh < 0 else 0.0)
     return f"{sign * abs(sh * fit):.4f}"
@@ -134,15 +134,15 @@ def _audit_backfill(camp: Path) -> dict[str, dict[str, str]]:
     from wqb_harness.core.task_exchange import verify_signed_audit
 
     for path in sorted(audits.glob("*.json")):
-        # P2-1: an audit that is not HMAC-signed (or was hand-edited) must never
-        # backfill the index. A tampered JSON used to be able to inject a failure
-        # reason or a fake prod_corr straight into alpha-index.tsv.
+
+
+
         _ok, data, _why = verify_signed_audit(path)
         if not _ok or data is None:
             continue
         stem = path.stem
-        # Audit sidecars carry alpha_id in the body; older/hand-written ones may
-        # only encode it in the filename (selfcorr_<ID>.json etc).
+
+
         aid = str(data.get("alpha_id") or "")
         if not aid:
             for prefix in ("screen_", "end-gate_", "selfcorr_", "prodcorr_"):
@@ -188,8 +188,8 @@ def refresh_index(campaign_dir: str | Path) -> dict[str, Any]:
     batches_dir = camp / "batches"
     rows: list[dict[str, Any]] = []
     batch_files = sorted(batches_dir.glob("batch_*_results.json")) if batches_dir.is_dir() else []
-    # Single pass: the batch_log below reuses batch_counts instead of re-reading
-    # every file, so one half-written batch JSON can no longer crash `wqb digest`.
+
+
     batch_counts: list[tuple[str, int | None]] = []
     for bf in batch_files:
         try:
@@ -199,9 +199,9 @@ def refresh_index(campaign_dir: str | Path) -> dict[str, Any]:
             continue
         records = payload.get("results", []) if isinstance(payload, dict) else []
         batch_counts.append((bf.stem, len(records)))
-        # V2 §2.2: stamp the batch number on every row. The envelope carries it
-        # explicitly; the filename is the fallback for older batch files written
-        # before that key existed (batch_007_results.json -> 7).
+
+
+
         _bno = None
         if isinstance(payload, dict):
             try:
@@ -234,16 +234,16 @@ def refresh_index(campaign_dir: str | Path) -> dict[str, Any]:
                 base.append(val)
                 continue
             val = _cell(rec, c)
-            # Never overwrite a real batch value with an empty audit cell.
+
             if not val and fill.get(c):
                 val = fill[c]
             base.append(val)
-        # insert rank_score between margin_bps and gate_status
+
         base.insert(9, _rank_score(rec))
         lines.append("\t".join(base))
     atomic_write_text(index_path, "\n".join(lines) + "\n")
 
-    # batch_log.md: <=3 lines per batch.
+
     log_lines = [
         f"- {stem}: {count} alphas" if count is not None else f"- {stem}: unreadable"
         for stem, count in batch_counts
@@ -257,11 +257,11 @@ def refresh_index(campaign_dir: str | Path) -> dict[str, Any]:
     }
 
 
-# Tier ordering for "did this batch make progress?". A batch is PRODUCTIVE only if
-# at least one of its rows sits at NEXT_ROUND_REPAIR or above - i.e. the batch
-# produced something the next round is allowed to spend legs on. DROP_* and
-# NEXT_ROUND_DIAGNOSE mean "still looking", which is normal for explore batches but
-# is exactly what a run of 3-5 batches with no progress looks like.
+
+
+
+
+
 PRODUCTIVE_ACTIONS = frozenset({"NEXT_ROUND_REPAIR", "PROMOTE_FULL"})
 ACTION_ORDER = {
     "DROP_HARD": 0, "DROP_WEAK": 1, "NEXT_ROUND_DIAGNOSE": 2,
@@ -359,9 +359,9 @@ def save_current(campaign_dir: str | Path, *, extra: dict[str, Any] | None = Non
     """Write CURRENT.json (<=20KB) with a SHA256 of its canonical body."""
     camp = Path(campaign_dir)
     summary = refresh_index(campaign_dir)
-    # FIX: never wipe escape counters written earlier in the same close-out
-    # (wqb state update-counters writes atom_2y_stuck_batches / cooldown_rotation
-    # into CURRENT.json["extra"]; a later `digest --save-current` used to zero it).
+
+
+
     prev_extra: dict[str, Any] = {}
     prev_path = camp / "CURRENT.json"
     if prev_path.is_file():
@@ -398,7 +398,7 @@ def verify_current(campaign_dir: str | Path) -> bool:
 
     try:
         return bool(state_gov.verify_current(campaign_dir)["ok"])
-    except Exception:  # noqa: BLE001 - verify never raises, but fail closed anyway
+    except Exception:
         return False
 
 
@@ -431,9 +431,9 @@ def aggregate_dataset_priors(
             row = dict(zip(header, line.split("\t")))
             region = str(row.get("region") or "").strip().upper()
             universe = str(row.get("universe") or "").strip().upper()
-            # A row with no region/universe is not a prior - it is a half-written
-            # record. Bucketing it under "UNKNOWN/UNKNOWN" manufactured a fake group
-            # whose medians were quoted back as if they described a real scope.
+
+
+
             if not region or not universe or region == "UNKNOWN" or universe == "UNKNOWN":
                 skipped += 1
                 continue

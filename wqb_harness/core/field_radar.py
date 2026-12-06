@@ -75,7 +75,7 @@ def build_radar_draft(
             "hypothesis": f"Stage-0 bare-field radar on {dataset_id}.{fid}: {desc[:72]}",
         })
 
-    # GLB and PPA lack critical checks in QUICK mode -> default directly to FULL
+
     sim_mode = "FULL" if (region == "GLB" or ch == "PPA") else "QUICK"
     neut = "COUNTRY" if region == "GLB" and neutralization == "SUBINDUSTRY" else neutralization
 

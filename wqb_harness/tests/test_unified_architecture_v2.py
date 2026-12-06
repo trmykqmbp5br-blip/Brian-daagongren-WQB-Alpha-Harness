@@ -77,14 +77,14 @@ def test_lesson61_slot_routing_and_ast_repair(tmp_path: Path) -> None:
         ("f1", "MATRIX", "ds1"), ("f2", "MATRIX", "ds1"),
         ("f3", "MATRIX", "ds1"), ("f4", "MATRIX", "ds1"),
     ])
-    # Short D1 PURE_ATOM (<=8 ops and <=3 fields) violates Lesson 61
+
     res_short = check_expression(
         "ts_rank(f1, 20)", storage=st, region="DEU", delay=1, universe="TOP500", slot_type="PURE_ATOM",
     )
     assert not res_short.ok
     assert any("Lesson 61" in r for r in res_short.errors)
 
-    # Rich D1 PURE_ATOM (>8 ops) passes Lesson 61
+
     rich_expr = (
         "add(ts_zscore(ts_rank(group_neutralize(ts_delta(f1, 5), sector), 20), 60), "
         "winsorize(ts_rank(ts_decay_linear(ts_mean(abs(f2), 10), 5), 20), std=3))"
@@ -94,19 +94,19 @@ def test_lesson61_slot_routing_and_ast_repair(tmp_path: Path) -> None:
     )
     assert res_rich.ok, res_rich.errors
 
-    # PPA rejects delay != 1
+
     res_ppa_d0 = check_expression(
         "ts_rank(f1, 20)", storage=st, region="DEU", delay=0, universe="TOP500", slot_type="PPA",
     )
     assert not res_ppa_d0.ok
 
-    # PPA accepts delay=1 with <=8 ops and <=3 fields
+
     res_ppa_d1 = check_expression(
         "ts_rank(f1, 20)", storage=st, region="DEU", delay=1, universe="TOP500", slot_type="PPA",
     )
     assert res_ppa_d1.ok, res_ppa_d1.errors
 
-    # AST repair forwarding via enforce_expression_gate
+
     accepted, results = enforce_expression_gate(
         ["rank(f1) + rank(f2)"], storage=st, region="DEU", delay=1,
     )
@@ -228,7 +228,7 @@ class _TrunkFakeAdapter:
         start = date(2024, 1, 1)
         for idx, expr in enumerate(exprs):
             self.submitted_exprs.append(expr)
-            # Distinct orthogonal PnL per slot so GM 3-channel SelfCorr dedup keeps all 4
+
             cum = 0.0
             slot_pnl: dict[str, float] = {}
             import math
@@ -321,10 +321,10 @@ def test_full_single_trunk_end_to_end(tmp_path: Path, monkeypatch: pytest.Monkey
     base_cfg = _cfg()
     cfg = {
         **base_cfg,
-        # This test exercises the full trunk (promote/audit/score), not the
-        # self-corr gate. Keep the historical 0.60 OS-dedup ceiling here so the
-        # 4 distinct fixture candidates all reach PROMISING; the production
-        # single-source limit is 0.50 and is covered in test_gates.py.
+
+
+
+
         "correlation": {**base_cfg.get("correlation", {}), "self_corr_max": 0.60},
         "portfolio_objective": {
             **base_cfg.get("portfolio_objective", {}),
@@ -344,7 +344,7 @@ def test_full_single_trunk_end_to_end(tmp_path: Path, monkeypatch: pytest.Monkey
                 (expr, json.dumps([f"f{i}"])),
             )
 
-    # 1. compile-seeds -> QUICK
+
     wave_q = compile_pending_seeds_to_wave(
         st, region="DEU", delay=1, universe="TOP500", dataset_id="ds1", sim_mode="QUICK", cfg=cfg,
     )
@@ -355,7 +355,7 @@ def test_full_single_trunk_end_to_end(tmp_path: Path, monkeypatch: pytest.Monkey
     assert res_q["sims"] == 4
     assert len(adapter.submitted_exprs) == 4
 
-    # 2. promote-quick -> FULL -> PROMISING (with dsr + score + fam)
+
     wave_f = promote_quick_candidates(st, region="DEU", delay=1, cfg=cfg)
     assert len(wave_f["batches"]) == 1
     res_f = we_mod.run_wave_batches(
@@ -370,7 +370,7 @@ def test_full_single_trunk_end_to_end(tmp_path: Path, monkeypatch: pytest.Monkey
     assert len(rows) == 4
     assert all(r[2] is not None and r[3] is not None and str(r[4]).startswith("fam:ds1:") for r in rows)
 
-    # 3. FinalAuditor -> PENDING_REVIEW
+
     auditor = FinalAuditorPipeline(adapter, st, _DummyLLM(), config=cfg, reports_dir=tmp_path / "reports")
     audit_rep = auditor.run("DEU", "ds1", SimBudgetTracker(max_sims=12), dry_run=False)
     assert audit_rep.reviewed_by_ai >= 1
@@ -382,8 +382,8 @@ def test_full_single_trunk_end_to_end(tmp_path: Path, monkeypatch: pytest.Monkey
     assert rev_row is not None
     aid = rev_row[0]
 
-    # A2: a ProdCorr is only evidence inside its TTL, so stamp the measurement time
-    # exactly as prodcorr-daemon does before the submit preflight re-checks freshness.
+
+
     from wqb_harness.core.corr_policy import pc_hard_max
     from datetime import datetime, timezone
 
@@ -393,7 +393,7 @@ def test_full_single_trunk_end_to_end(tmp_path: Path, monkeypatch: pytest.Monkey
             (min(0.35, pc_hard_max(cfg) - 0.05), datetime.now(timezone.utc).isoformat(), aid),
         )
 
-    # 4. submit_authorized_alphas -> APPROVED + regular.description PATCH
+
     monkeypatch.setattr(
         sub_mod,
         "get_simulation_result_json",

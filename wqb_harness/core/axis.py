@@ -18,8 +18,8 @@ from wqb_harness.core.optimization_guard import (
     extract_identifiers,
 )
 
-# Fields that are grouping/plumbing rather than signal carriers: two expressions
-# that differ only in one of these are still the same field family.
+
+
 _GROUPING_FIELDS = frozenset({
     "sector", "industry", "subindustry", "market", "country", "exchange",
     "currency", "densify", "bucket", "group",
@@ -36,7 +36,7 @@ def field_family(expression: str, fields: Any = None) -> str:
     if got is None:
         try:
             _ops, got = extract_identifiers(expression)
-        except Exception:  # noqa: BLE001 - an unparsable expression has no family
+        except Exception:
             return "unparsed"
     names = sorted({str(f).strip().lower() for f in (got or []) if str(f).strip()})
     names = [n for n in names if n not in _GROUPING_FIELDS]
@@ -49,7 +49,7 @@ def expression_themes(expression: str, ops: Any = None) -> set[str]:
     if used is None:
         try:
             used, _fields = extract_identifiers(expression)
-        except Exception:  # noqa: BLE001
+        except Exception:
             return set()
     used = {str(o) for o in (used or [])}
     return {name for name, members in THEME_OPERATORS.items() if used & members}
@@ -72,7 +72,7 @@ def axis_signature(
     settings = settings or {}
     try:
         topo = expression_topology_skeleton(expression)
-    except Exception:  # noqa: BLE001
+    except Exception:
         topo = "unparsed"
     neut = str(settings.get("neutralization") or "SUBINDUSTRY").strip().upper()
     return {
@@ -100,10 +100,10 @@ def _readable_topo(topo: str, *, limit: int = 60) -> str:
     truncating it hands the operator a fragment that explains nothing. The call
     names ARE the topology, so surface those in order of first appearance.
     """
-    # ast.dump() emits func=Name(id='rank', ...) for every call. The id payload is
-    # extracted with find(), not a regex: the parentheses and quotes in the dump
-    # are regex syntax, and escaping them correctly through an edit landed as
-    # literal backslashes twice. A scan cannot be mis-escaped.
+
+
+
+
     names: list[str] = []
     marker = "func=Name(id='"
     pos = 0

@@ -70,7 +70,7 @@ def test_planner_enqueues_daily_and_seed(tmp_path: Path) -> None:
     p.tick()
     stats = s.queue_stats()
     assert stats.get("PENDING", 0) >= 2
-    # second tick respects dedup
+
     p.tick()
     assert s.queue_stats().get("PENDING", 0) <= stats.get("PENDING", 0) + 2
 
@@ -89,7 +89,7 @@ def test_planner_no_daily_backup(tmp_path: Path) -> None:
 def test_planner_weekly_kb_sync_due(tmp_path: Path) -> None:
     cfg = load_settings()
     cfg["daemon"]["kb_sync_weekly_enabled"] = True
-    cfg["daemon"]["kb_sync_weekday"] = 0  # Monday, Beijing time
+    cfg["daemon"]["kb_sync_weekday"] = 0
     cfg["daemon"]["kb_sync_hour"] = 2
     s = Scheduler(StorageManager(db_path=tmp_path / "state.db", config=cfg), cfg,
                   adapter_factory=lambda: None, llm_factory=lambda: None,
@@ -98,7 +98,7 @@ def test_planner_weekly_kb_sync_due(tmp_path: Path) -> None:
     from wqb_harness.pipelines import planner as planner_mod
 
     bj = timezone(timedelta(hours=8))
-    fixed = datetime(2026, 12, 1, 3, 0, tzinfo=bj)  # Tuesday 03:00 Beijing
+    fixed = datetime(2026, 12, 1, 3, 0, tzinfo=bj)
 
     class _FixedDT:
         @staticmethod

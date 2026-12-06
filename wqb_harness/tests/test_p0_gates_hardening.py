@@ -7,7 +7,7 @@ import pytest
 
 from wqb_harness.cli import main
 from wqb_harness.confirmation_desk import build_health_card
-from wqb_harness.core.gates import evaluate_income_quality  # noqa: F401 (import smoke)
+from wqb_harness.core.gates import evaluate_income_quality
 from wqb_harness.sim_runner import _enforce_track_budget, run_sim
 
 def _fake_signed_skeptic(camp, alpha: str = "A1", *, pack_sha: str = "xyz") -> None:
@@ -48,7 +48,7 @@ def _draft(tmp_path, n):
 
 
 def test_sim_live_probe_gt2_rejected(tmp_path, capsys):
-    # V1: live probe is a single-point canary only.
+
     draft = _draft(tmp_path, 3)
     rc = main(["sim", "--campaign", str(tmp_path / "c"), "--draft", str(draft),
                "--live", "--mode", "probe", "--precheck-token", "fake"])
@@ -57,7 +57,7 @@ def test_sim_live_probe_gt2_rejected(tmp_path, capsys):
 
 
 def test_precheck_probe_gt2_warns(tmp_path, capsys):
-    # V1: precheck makes the unusable probe token visible.
+
     draft = _draft(tmp_path, 3)
     main(["precheck", "--draft", str(draft), "--mode", "probe"])
     out = capsys.readouterr().out
@@ -65,26 +65,26 @@ def test_precheck_probe_gt2_warns(tmp_path, capsys):
 
 
 def test_budget_no_escalation_and_default_cap(tmp_path):
-    # V5: --max-legs cannot raise an already-initialized budget.
+
     camp = tmp_path / "c"
     camp.mkdir()
     _enforce_track_budget(camp, 1, max_legs=20, cfg={})
     res = _enforce_track_budget(camp, 1, max_legs=999, cfg={})
     assert res["ok"] is False
     assert res["code"] == "BUDGET_ESCALATION_FORBIDDEN"
-    # Uninitialized budget gets a non-zero default cap.
+
     camp2 = tmp_path / "c2"
     camp2.mkdir()
     res2 = _enforce_track_budget(camp2, 1, max_legs=None, cfg={})
     assert res2["ok"] is True
-    # L7: the discovery pool default is 100 (was 120 with a 40 fallback), and the
-    # audit reserve is a SEPARATE account.
+
+
     assert res2["max_legs"] == 100
     assert res2["pool"] == "discovery"
 
 
 def test_signed_audit_tamper_disables_submit(tmp_path):
-    # V7: hand-editing an audit invalidates its HMAC -> submit disabled.
+
     from wqb_harness.core.task_exchange import write_signed_audit
 
     camp = tmp_path / "c"
@@ -101,21 +101,21 @@ def test_signed_audit_tamper_disables_submit(tmp_path):
         "alpha_id\tgate_status\tprod_corr\tlocal_sc\tend_gate\n"
         "A1\tPASS\t0.30\t0.31\tPASS\n", encoding="utf-8",
     )
-    # Skeptic pack/verdict, signed by the Python runner, must also be present.
+
     _fake_signed_skeptic(camp, pack_sha="abc")
     card = build_health_card("A1", camp)
     assert card["submit_enabled"] is True
-    # Tamper one byte of the signed screen audit.
+
     p = audits / "screen_A1.json"
     obj = json.loads(p.read_text(encoding="utf-8"))
-    obj["verdict"] = "PASS"  # same verdict but extra field changes canonical body
+    obj["verdict"] = "PASS"
     obj["injected"] = True
     p.write_text(json.dumps(obj), encoding="utf-8")
     assert build_health_card("A1", camp)["submit_enabled"] is False
 
 
 def test_ppa_channel_pc_threshold(tmp_path):
-    # V8: PPA channel uses the 0.50 PPAC ceiling, not the 0.70 PC ceiling.
+
     from wqb_harness.core.task_exchange import write_signed_audit
 
     camp = tmp_path / "c"

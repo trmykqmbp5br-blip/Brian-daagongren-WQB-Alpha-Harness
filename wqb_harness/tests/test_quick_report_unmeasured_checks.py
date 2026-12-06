@@ -33,8 +33,8 @@ def _sim(cid, region, checks, mode="QUICK", classifications=None):
     settings = SimSettings(region=region, universe="TOPDIV3000", delay=1,
                            simulation_mode=mode)
     return SimResult(alpha_id=cid, expression="rank(x)", settings=settings, checks=checks,
-                     # §2.1: a FULL PPA slot is graded on the platform's own
-                     # eligibility verdict, so the fixture must carry it.
+
+
                      classifications=classifications or [],
                      pnl_series={"0": 0.0, "1": 1.0, "2": 2.0},
                      sharpe=1.4, fitness=0.9, turnover=0.2, margin_bps=20.0)

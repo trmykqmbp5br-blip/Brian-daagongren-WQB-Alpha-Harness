@@ -47,7 +47,7 @@ def test_instant_disables_thinking_and_reasoning_enables_thinking() -> None:
 
 
 def test_json_validation_retries_and_raises_clear_error_on_exhaustion() -> None:
-    # 1 bad JSON -> 1 valid JSON -> succeeds on retry
+
     good_payload = {
         "signals": [
             {
@@ -64,7 +64,7 @@ def test_json_validation_retries_and_raises_clear_error_on_exhaustion() -> None:
     assert len(mock_ok.call_history) == 2
     assert "VALIDATION RETRY" in mock_ok.call_history[1]["user_prompt"]
 
-    # Always malformed (max_retries=2 -> 3 total attempts) -> raises LLMOutputValidationError
+
     mock_bad = MockLLMClient(responses=["broken 1", "broken 2", '{"counter_arguments_and_risks": ["only one"]}'])
     with pytest.raises(LLMOutputValidationError) as exc_info:
         mock_bad.generate_structured("review_reasoning", "sys", "usr", FinalReviewResponse)

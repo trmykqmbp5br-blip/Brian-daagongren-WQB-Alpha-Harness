@@ -191,7 +191,7 @@ def diagnose_alpha_symptoms(
         detected.add("WEAK_SHARPE_WITH_POTENTIAL")
 
     ordered = [sym for sym in _SYMPTOM_PRIORITY if sym in detected]
-    # Also include any additional supported symptoms not in static priority list
+
     for sym in sorted(detected):
         if sym not in ordered:
             ordered.append(sym)
@@ -353,7 +353,7 @@ class SymptomOptimizerPipeline:
                 reverse=True,
             )
 
-        # Prefer candidates with concrete diagnosed symptoms & remaining rounds
+
         fallback_row: dict[str, Any] | None = None
         for row in candidates:
             aid = row.get("alpha_id")
@@ -455,7 +455,7 @@ class SymptomOptimizerPipeline:
             symptom=primary_symptom,
             query_hint=str(parent_row.get("canonical_expression") or parent_row.get("expression") or ""),
         )
-        # If no prescriptions matched WEAK_SHARPE_WITH_POTENTIAL, pull baseline prescriptions for fallback
+
         prescriptions = list(kb_res.prescriptions)
         if not prescriptions:
             fallback_kb = self.kb_store.retrieve_for_symptom(
@@ -669,11 +669,11 @@ class SymptomOptimizerPipeline:
         allowed_pids = set(ctx.get("allowed_prescription_ids") or [])
         blocked_sigs = {str(s).strip().lower() for s in (ctx.get("blocked_tactic_signatures") or [])}
 
-        # Validate the envelope-declared convergent/exploration split. Historical
-        # envelopes without the keys fall back to resolve_slot_split() using config
-        # and the allowed prescription count (never a hard-coded 3+1).
-        # Only enforce when the envelope explicitly declares the split. Historical
-        # envelopes (3+1 / 6+2) have no keys and stay ingestible unchanged.
+
+
+
+
+
         if "expected_convergent_slots" in ctx and "expected_exploration_slots" in ctx:
             exp_conv = int(ctx["expected_convergent_slots"])
             exp_exp = int(ctx["expected_exploration_slots"])
@@ -685,14 +685,14 @@ class SymptomOptimizerPipeline:
                     f"slots, got {got_conv} + {got_exp}"
                 )
 
-        # Enforce max_rounds_per_parent before spending quota
+
         max_rounds = int(self.cfg.get("symptom_optimizer", {}).get("max_rounds_per_parent", 2))
         if self.storage.count_optimization_rounds(parent_aid) >= max_rounds:
             raise TaskResultValidationError(
                 f"Parent alpha '{parent_aid}' already reached max_rounds_per_parent={max_rounds}; cannot optimize further."
             )
 
-        # Build shared SimSettings (all 4 slots MUST share one SimSettings)
+
         base_settings_dict = dict(ctx["parent_settings"])
         for k, v in (parsed.shared_settings_override or {}).items():
             if k in {"neutralization", "decay", "truncation", "max_trade"} and v is not None:
@@ -708,7 +708,7 @@ class SymptomOptimizerPipeline:
         parent_metrics_ctx = ctx.get("parent_metrics") or {}
         atom_lock_ctx = bool(ctx.get("atom_single_dataset_lock", True))
         ds_field_ids = list(ctx.get("dataset_field_ids") or [])
-        # Include parent core fields in allowed dataset set so synthetic test fields always pass ATOM lock
+
         if ds_field_ids and parent_expr_ctx:
             try:
                 from wqb_harness.core.ast_corrector import extract_identifiers as _ext_ids
@@ -789,10 +789,10 @@ class SymptomOptimizerPipeline:
 
         budget.spend(needed_sims)
         sim_results = []
-        # A 3+1 (4-slot) or 6+2 (8-slot) prescription is a BUSINESS unit; the transport
-        # unit is the region batch window. Split through chunk_expressions so a window
-        # like GLB's 5 turns 8 slots into 5+3 instead of 5+... or, worse, a stray
-        # single-expression batch that the adapter refuses outright.
+
+
+
+
         batch_size = min(
             resolve_batch_size(self.cfg, region_upper),
             max(MIN_BATCH_SIZE, needed_sims),
@@ -816,7 +816,7 @@ class SymptomOptimizerPipeline:
         parent_metrics = ctx.get("parent_metrics") or {}
         child_tier = min(parent_tier + 1, 3)
 
-        # Optional Delta Gate evaluator (Task 5)
+
         try:
             from wqb_harness.pipelines.delta_distiller import DeltaDistillerPipeline
 

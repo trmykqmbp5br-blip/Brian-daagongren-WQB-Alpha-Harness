@@ -1,7 +1,7 @@
-# State governance CLI: constitution guard + skeptic verdict signing + current snapshot.
-#
-# Reuses atomic_write_text for snapshot writes. All stdout is compact;
-# diagnostics go to stderr. UTF-8 is forced by the entry point.
+
+
+
+
 from __future__ import annotations
 
 import hashlib
@@ -25,8 +25,8 @@ EXPECTED_SKILLS = (
 )
 
 
-# Gap 1: only runtime/tool dirs are skipped. Every AGENTS.md / SKILL.md outside
-# the explicit whitelist is a wild governance file and fails check-constitution.
+
+
 _SCAN_SKIP_DIRS = frozenset({".venv", "__pycache__", ".pytest_cache"})
 
 
@@ -131,11 +131,11 @@ def verify_skeptic(
     result = validate_verdict(verdict, pack=pack, mode=mode, campaign_dir=camp)
     if str(result.get("verdict", "")).upper() != "PASS":
         return {**result, "saved": None, "reason": "validate_verdict rejected"}
-    # Carry the pack hash onto the final signed verdict file.
+
     signed = dict(result)
     signed["pack_sha256"] = pack.get("pack_sha256")
-    # R3: pass the pack so the verdict and its deterministic evidence are signed
-    # together; a verdict without that document is rejected by the confirmation desk.
+
+
     path = save_verdict(alpha_id, signed, campaign_dir=camp, pack=pack)
     return {**result, "saved": str(path)}
 
@@ -151,8 +151,8 @@ def save_current_from_input(
     for key in REQUIRED_CURRENT_FIELDS:
         if key == "sha256":
             continue
-        # Empty lists/dicts are legitimate values for fields like do_not_reload;
-        # only a missing key or an explicit None is a hard error.
+
+
         if key not in doc or doc[key] is None:
             raise ValueError(f"CURRENT.json missing required field: {key}")
     body_doc = {k: v for k, v in doc.items() if k != "sha256"}
@@ -183,10 +183,10 @@ def verify_current(campaign_dir: str | Path) -> dict[str, Any]:
         return {"ok": False, "reason": f"CURRENT.json invalid JSON: {exc}"}
     if not isinstance(doc, dict):
         return {"ok": False, "reason": "CURRENT.json not an object"}
-    # P1-3: mirror save_current_from_input exactly. An EMPTY alpha_index /
-    # do_not_reload is a legitimate first-round state; rejecting {} made a freshly
-    # initialised campaign fail its own constitution check. Only a MISSING key or an
-    # explicit None (or a wrong type) is a hard error.
+
+
+
+
     for key in REQUIRED_CURRENT_FIELDS:
         if key not in doc or doc[key] is None:
             return {"ok": False, "reason": f"CURRENT.json missing required field: {key}"}
@@ -202,8 +202,8 @@ def verify_current(campaign_dir: str | Path) -> dict[str, Any]:
     if hashlib.sha256(body.encode("utf-8")).hexdigest() != expected:
         return {"ok": False, "reason": "CURRENT.json sha256 mismatch"}
 
-    # Evidence-file SHA256 consistency: any listed evidence file must exist and
-    # match its recorded digest. Missing/mismatch -> UNKNOWN (fail closed).
+
+
     evidence = doc.get("evidence_sha256") or {}
     if not isinstance(evidence, dict):
         return {"ok": False, "reason": "evidence_sha256 must be an object"}
@@ -286,7 +286,7 @@ def verify_capsule(campaign_dir: str | Path) -> dict[str, Any]:
     return {"ok": True, "sha256": doc["sha256"], "bytes": len(raw)}
 
 
-# --- Gap 5: ladder escape counters (deterministic state machine) -----------
+
 def rollover_round(
     campaign_dir: str | Path,
     *,
@@ -348,9 +348,9 @@ def rollover_round(
         "max_legs": int(budget.get("max_legs", 0) or 0),
         "audit_max_legs": int(budget.get("audit_max_legs", 0) or 0),
         "polish_legs_by_parent": dict(budget.get("polish_legs_by_parent") or {}),
-        # §2.1: diagnose is a separate per-seed account, so archiving and resetting
-        # only the polish half would let a rollover silently erase (or keep) the
-        # wrong one. Both travel together.
+
+
+
         "diagnose_legs_by_parent": dict(budget.get("diagnose_legs_by_parent") or {}),
     })
     budget["prior_rounds_used_legs"] = prior
@@ -402,12 +402,12 @@ def update_campaign_counters(campaign_dir, *, dataset, checks, full_sharpe_ok,
     directives: list[str] = []
 
     if tech_fail:
-        pass  # TECH_FAIL is never evidence for an escape or a death.
+        pass
     else:
         names = {str(c.get("name", "")).upper() for c in checks if isinstance(c, dict)}
         low_2y = "LOW_2Y_SHARPE" in names
         ladder = "IS_LADDER_SHARPE" in names
-        # Never use ``ladder_val or 0 < limit``: None must stay UNKNOWN.
+
         has_2y = two_year_sharpe is not None
         if low_2y and not ladder and full_sharpe_ok and has_2y:
             stuck[dataset] = int(stuck.get(dataset, 0)) + 1
@@ -418,13 +418,13 @@ def update_campaign_counters(campaign_dir, *, dataset, checks, full_sharpe_ok,
         zkey = dataset + ":zero_batches"
         lkey = dataset + ":legs"
         if full_gate_passed:
-            # FIX(ced11a4-audit): reset the SAME keys the failure branch increments.
+
             cool[dataset] = 0
             cool[zkey] = 0
             cool[lkey] = 0
         else:
             cool[zkey] = int(cool.get(zkey, 0)) + 1
-            # FIX(ced11a4-audit): count actual legs, not a fixed +1.
+
             cool[lkey] = int(cool.get(lkey, 0)) + max(0, int(leg_count or 0))
             if int(cool[zkey]) >= zero_limit or int(cool[lkey]) >= leg_limit:
                 directives.append("ROTATE_TO_COOLDOWN")
@@ -433,8 +433,8 @@ def update_campaign_counters(campaign_dir, *, dataset, checks, full_sharpe_ok,
     if directives:
         extra["escape_directives"] = directives
     doc["extra"] = extra
-    # FIX(ced11a4-audit): use the SAME canonical serialization as verify_current
-    # (indent=2, sort_keys=True) so the written hash actually verifies.
+
+
     body = json.dumps({k: v for k, v in doc.items() if k != "sha256"},
                       ensure_ascii=False, sort_keys=True, indent=2)
     doc["sha256"] = hashlib.sha256(body.encode("utf-8")).hexdigest()
@@ -455,11 +455,11 @@ def verify_resume_readiness(campaign_dir):
     return {"ok": ok, "current_ok": cur.get("ok"), "capsule_ok": cap.get("ok"),
             "hash_linked": linked, "stop": stop}
 
-# --- Gap 2: knowledge flywheel hard locks ---
+
 CANONICAL_DIR = REPO_ROOT / "knowledge" / "canonical"
 CANONICAL_MAX_BYTES = 4096
 SKELETONS_FILE = REPO_ROOT / "knowledge" / "templates" / "verified_skeletons.md"
-SKELETONS_MAX_BYTES = 24 * 1024  # T2.4: hard byte cap on the verified-skeleton playbook
+SKELETONS_MAX_BYTES = 24 * 1024
 DEAD_PATHS_FILE = REPO_ROOT / ".agents" / "skills" / "wqb-repair" / "references" / "dead-paths.md"
 DEAD_PATHS_REQUIRED = ("batch_id", "fail_label", "fail_basis", "sample_n")
 
@@ -557,11 +557,11 @@ def _exhaustion_from_index(campaign_dir: str | Path) -> dict[str, Any]:
                         if ds:
                             datasets.add(str(ds))
                         else:
-                            # Without a catalogue, WQB price/volume primitives
-                            # (close/open/high/low/volume/vwap/returns/...) all
-                            # belong to pv1 on the platform. Collapse them to one
-                            # canonical family so disk-derived stats stay
-                            # deterministic on a fresh CI box (no local cache).
+
+
+
+
+
                             prefix = key.split("_")[0] if "_" in key else key
                             if prefix in {
                                 "close", "open", "high", "low", "volume", "vwap",
@@ -579,11 +579,11 @@ def _exhaustion_from_index(campaign_dir: str | Path) -> dict[str, Any]:
         dataset_source = "unknown"
     disk_datasets = sorted(datasets) or sorted(dataset_prefixes)
     return {
-        # aligned with EXHAUSTION_DIMENSIONS (skeptic_gate)
+
         "dataset": disk_datasets,
         "operator": sorted(operators),
         "field": sorted(fields),
-        # legacy / supplementary keys kept for existing readers
+
         "dataset_count": len(disk_datasets),
         "dataset_source": dataset_source,
         "operator_set": sorted(operators),
@@ -731,10 +731,10 @@ def kb_append(target: str, record: dict[str, Any], *, human_review: str = "",
         if str(record.get("fail_label", "")).upper() == "TECH_FAIL":
             print("kb-append dead-paths FAILED: TECH_FAIL is not a directional death", file=sys.stderr)
             return 1
-        # L3 (revision 3): three hard gates before a PERMANENT death is written.
-        # dead-paths outlives the campaign that produced it, so an agent must not be
-        # able to blacklist a library from its own summary. Every fact below is
-        # recomputed from the ledger / signed audits, never read off the record.
+
+
+
+
         camp_dir = record.get("campaign_dir")
         if not camp_dir:
             print(
@@ -756,12 +756,12 @@ def kb_append(target: str, record: dict[str, Any], *, human_review: str = "",
                 file=sys.stderr,
             )
             return 2
-        # Gate 3: human split of authority. The agent may only record a CANDIDATE;
-        # `wqb state confirm-dead` flips it to a permanent DEAD. This is the one
-        # place in the harness where a machine cannot act alone.
-        # L3 authority split: the agent can only record a CANDIDATE. Never
-        # honour a `confirmed` field from the input JSON here; only the human
-        # `wqb state confirm-dead` path may flip a dead-path to true.
+
+
+
+
+
+
         confirmed = False
         cov = claim["coverage"]
         verdict = claim["verdict"] or {}
@@ -793,9 +793,9 @@ def kb_append(target: str, record: dict[str, Any], *, human_review: str = "",
     if target in ("verified-skeletons", "canonical"):
         ban_hit_count = any(k in record for k in ("hit_count", "rule_usage", "win_rate"))
         if target == "verified-skeletons":
-            # T2.4(V6): no hand-filled fail_count/pc, no arbitrary --human-review.
-            # Only a HMAC-signed five-dimension health card with submit_enabled
-            # True authorises a skeleton promotion.
+
+
+
             aid = str(record.get("alpha_id") or "")
             camp = record.get("campaign_dir")
             if not aid or not camp:
@@ -823,8 +823,8 @@ def kb_append(target: str, record: dict[str, Any], *, human_review: str = "",
                       file=sys.stderr)
                 return 1
             line = "\n" + "- " + str(record.get("note", ""))
-            # Store the full skeleton as a stable token so the substring dedup
-            # check is reliable (truncation can cut inside quotes/escapes).
+
+
             line += f" | alpha_id={aid} | bucket={bucket} | skeleton={skel}\n"
         else:
             hard_ok = (int(record.get("fail_count", 1)) == 0
@@ -856,7 +856,7 @@ def kb_append(target: str, record: dict[str, Any], *, human_review: str = "",
 
 def register(subparsers: object) -> None:
     """Attach state subcommands to the wqb CLI parser."""
-    state = subparsers.add_parser("state", help="State governance / constitution guard")  # type: ignore[attr-defined]
+    state = subparsers.add_parser("state", help="State governance / constitution guard")
     ss = state.add_subparsers(dest="state_cmd")
     ss.add_parser("check-constitution", help="Check root constitution + 9 skills + no wild governance files")
     ss.add_parser("check-kb", help="Gap 2: canonical <=4KB + KB assets present")
@@ -949,7 +949,7 @@ def os_book_verified_empty(region: str) -> bool:
         doc = json.loads(path.read_text(encoding="utf-8-sig"))
         entry = (doc.get("regions") or {}).get(str(region).upper()) or {}
         return bool(entry.get("verified_empty", False))
-    except Exception:  # noqa: BLE001 - missing watermark means NOT verified
+    except Exception:
         return False
 
 
@@ -986,12 +986,12 @@ def _cli_sync_os(args: object) -> int:
             counts[reg] = int(adapter.sync_os_alphas(
                 reg, storage, stale_days=stale_days, force_refresh=force,
             ) or 0)
-        except Exception as exc:  # noqa: BLE001 - one bad region must not abort the rest
+        except Exception as exc:
             errors.append(f"{reg}: {exc}")
             print(f"sync-os WARN {reg}: {exc}", file=sys.stderr)
 
-    # Water mark persists even for verified-empty regions (os_count == 0): that
-    # is exactly the proof gate selfcorr needs for region_book_verified_empty.
+
+
     watermark = REPO_ROOT / ".state" / "os_sync_state.json"
     now_iso = datetime.now(timezone.utc).isoformat()
     try:
@@ -1009,7 +1009,7 @@ def _cli_sync_os(args: object) -> int:
             {"updated_at": now_iso, "regions": entries},
             ensure_ascii=False, indent=2, sort_keys=True,
         ))
-    except Exception as exc:  # noqa: BLE001 - never fail the sync over its ledger
+    except Exception as exc:
         errors.append(f"watermark: {exc}")
         print(f"sync-os WARN could not write {watermark}: {exc}", file=sys.stderr)
 
@@ -1035,7 +1035,7 @@ def _cli_sync_operators(args: object) -> int:
         pass
     try:
         operators = adapter.get_operators(force_refresh=True)
-    except Exception as exc:  # noqa: BLE001 - auth/network is a hard stop
+    except Exception as exc:
         print(f"sync-operators FAILED: {exc}", file=sys.stderr)
         return 2
     after = {str(op.get("name") or "") for op in operators if isinstance(op, dict)}
@@ -1124,17 +1124,17 @@ def dispatch(args: object) -> int:
             if not getattr(args, "campaign", None):
                 raise ValueError("--campaign is required for pack-skeptic")
             if _mode == "readiness":
-                # BUG: readiness must NEVER read a hand-filled --input bundle; it
-                # bypasses pack_from_disk and forges the evidence chain.
+
+
                 pack = pack_from_disk(args.alpha_id, args.campaign)
             elif getattr(args, "input", None):
-                # Exhaustion may attach supplementary prose, but the core
-                # statistics are always overwritten from alpha-index.tsv.
+
+
                 bundle = _read_json(Path(args.input))
                 if not isinstance(bundle, dict):
                     raise ValueError("evidence bundle must be a JSON object")
-                # FIX: disk stats are written LAST so the AI hand-filled
-                # --input can never override the authoritative alpha-index facts.
+
+
                 evidence = dict(bundle.get("exhaustion_evidence") or {})
                 evidence.update(_exhaustion_from_index(args.campaign))
                 evidence["source"] = "alpha-index.tsv (disk-derived, not AI self-filled)"
@@ -1159,11 +1159,11 @@ def dispatch(args: object) -> int:
         )
         return 0
     if cmd == "verify-skeptic":
-        # R3 CLOSURE: this entry point signs a verdict file that the CALLER wrote.
-        # `wqb skeptic` runs the review inside Python; going through state_gov here
-        # re-opens the exact hole R3 closed, because the main agent can hand-write
-        # a "PASS" and have save_verdict stamp it with a genuine _hmac. The path is
-        # therefore gated behind the explicit offline switch (tests only).
+
+
+
+
+
         _mock_env = "WQB_ALLOW_OFFLINE_SKEPTIC_MOCK"
         if os.environ.get(_mock_env, "").strip() != "1":
             print(
@@ -1273,7 +1273,7 @@ def dispatch(args: object) -> int:
         stale_days = getattr(args, "stale_days", None)
         dry_run = bool(getattr(args, "dry_run", False))
         if dry_run:
-            # 0 network / 0 quota: no adapter or session is even constructed.
+
             result = sync_all_targets(
                 adapter=object(), storage=None, targets=targets,
                 skip_fresh=True, stale_days=stale_days or 14, dry_run=True, cfg=cfg,

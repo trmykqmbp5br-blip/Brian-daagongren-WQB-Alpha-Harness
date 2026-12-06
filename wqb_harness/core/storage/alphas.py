@@ -61,8 +61,8 @@ class AlphasMixin:
         )
         eff_family_id = family_id or self._family_for(tier, dataset_id, seed_id, eff_parent_id, canonical)
         eff_slot_type = str(slot_type or "RA").upper()
-        # A2: stamp only the correlation values that actually arrive in THIS write, so an
-        # observation time can never be refreshed without a new measurement.
+
+
         self_corr_at_val = _now_iso() if self_corr is not None else None
         prod_corr_at_val = _now_iso() if prod_corr is not None else None
 

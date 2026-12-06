@@ -15,7 +15,7 @@ CFG = load_settings()
 
 def _audit(expr: str) -> list[str]:
     gc = gate_config_from_cfg(CFG)
-    gc.validate_ast = False      # isolate the three new AST gates
+    gc.validate_ast = False
     gc.validate_fields = False
     gc.use_fastplus = False
     return check_expression(expr, cfg=CFG, gate_cfg=gc).errors
@@ -72,7 +72,7 @@ def test_noop_wrapper_warn_and_repair_reject():
         assert warn.ok
         rejected = check_expression(expr, cfg=CFG, gate_cfg=gc, mode="repair")
         assert not rejected.ok and any("NOOP_WRAPPER_WARN" in e for e in rejected.errors)
-    # A real (non-ranked) core is NOT a no-op and must stay legal.
+
     ok = check_expression(
         "winsorize(group_neutralize(x, industry), std=2)",
         cfg=CFG, gate_cfg=gc, mode="repair",

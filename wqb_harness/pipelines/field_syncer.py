@@ -109,9 +109,9 @@ def sync_target_fields(
             "errors": [],
         }
 
-    # P1-7: a perfectly fresh local cache must cost ZERO API calls. The session was
-    # created and get_datasets() was ALWAYS hit first, so the daemon pounded the
-    # live API every round even when nothing could possibly be stale.
+
+
+
     if skip_fresh and dataset_ids and hasattr(storage, "has_fresh_target_cache"):
         _targets = [str(ds).strip() for ds in dataset_ids if str(ds).strip()]
         try:
@@ -122,7 +122,7 @@ def sync_target_fields(
                 )
                 for ds in _targets
             )
-        except Exception:  # noqa: BLE001 - cache probe is an optimisation only
+        except Exception:
             _all_fresh = False
         if _all_fresh:
             return {
@@ -166,9 +166,9 @@ def sync_target_fields(
                 continue
 
         try:
-            # FIX(#3): retry transient SSL/auth blips; each dataset upsert
-            # commits via its own connection, so a later interruption resumes
-            # without refetching completed datasets.
+
+
+
             fields = _fetch_datafields_with_retry(
                 adapter, region=reg, delay=dly, universe=univ,
                 dataset_id=ds_id,
@@ -214,8 +214,8 @@ def sync_all_targets(
 ) -> dict[str, Any]:
     """Sync multiple REGION/DELAY/UNIVERSE targets sequentially into datafields_cache."""
     full_cfg = cfg if cfg is not None else load_settings()
-    # P1-7: an explicit CLI/py argument must WIN over settings.yaml. Reading the
-    # config unconditionally meant --stale-days 1 silently became 14.
+
+
     if stale_days is None:
         eff_stale = int((full_cfg.get("datafields_cache") or {}).get("stale_days", 14))
     else:

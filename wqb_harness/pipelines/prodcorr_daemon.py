@@ -112,7 +112,7 @@ class FailureCooldown:
             except (TypeError, ValueError):
                 return 0.0, 1, None
         if isinstance(raw, (int, float)):
-            # Legacy flat-timestamp entries written before A3.
+
             return float(raw), 1, None
         return 0.0, 0, None
 
@@ -336,9 +336,9 @@ def run_daemon(
             crowded_fields = dict(json.loads(crowded_fields_path.read_text(encoding="utf-8")))
         except (OSError, ValueError):
             crowded_fields = {}
-    # A2: a ProdCorr snapshot is only evidence for one TTL window (default 24h). The
-    # old query was ``AND prod_corr IS NULL``, so once a value aged out of Tier A in
-    # payout_ranker it was never re-measured and the alpha was stuck in Tier B forever.
+
+
+
     ttl_hours = pc_ttl_hours(cfg)
     ceiling = pc_hard_max(cfg)
     family_rep_only = bool(pc_cfg.get("family_representative_only", True))
@@ -364,9 +364,9 @@ def run_daemon(
         ppa_os_pnls = storage.get_ppa_pnls(region) if local_corr_mode == "PPA_AND_SELF" else {}
         checked_families = _load_checked_families(resolved_db, region) if family_rep_only else set()
         checked_datasets = _load_checked_datasets(resolved_db, region) if family_rep_only else set()
-        # A2: re-queue candidates whose ProdCorr is missing, unstamped, or older than
-        # the TTL. Untested candidates sort ahead of expired-but-high-quality ones so a
-        # fresh idea never waits behind a re-measurement.
+
+
+
         cutoff = (datetime.now(timezone.utc) - timedelta(hours=float(ttl_hours))).isoformat()
         con = sqlite3.connect(str(resolved_db))
         try:
@@ -403,8 +403,8 @@ def run_daemon(
             if s_aid in skipped_ids or cooldown.is_cooling(s_aid):
                 continue
             if cooldown.should_abandon(s_aid, max_failures=max_pc_failures):
-                # A3: this alpha keeps failing its ProdCorr check; stop spending the
-                # scarce 300s window on it.
+
+
                 skipped_ids.add(s_aid)
                 logger.info(
                     "[PRODCORR] ABANDONED %s after %d consecutive failures",
@@ -451,9 +451,9 @@ def run_daemon(
         if eligible:
             non_crowded = [c for c in eligible if c["family_key"] not in crowded_families]
             pool = non_crowded or eligible
-            # A4: ``crowded_fields`` used to be written and never read. An alpha built
-            # only from 1-2 fields that already blew past the PC threshold is the most
-            # likely next 0.70+ reject (KB 42451774058007: check field occupancy FIRST).
+
+
+
             if crowded_fields:
                 uncrowded_fields = [c for c in pool if not _hits_crowded_fields(c, crowded_fields)]
                 hit = [c for c in pool if _hits_crowded_fields(c, crowded_fields)]
@@ -484,7 +484,7 @@ def run_daemon(
             pc = float(adapter.check_prod_correlation(aid))
             con = sqlite3.connect(str(resolved_db))
             try:
-                # A2: stamp the observation time so a stale PC can be aged out.
+
                 con.execute(
                     "UPDATE alphas_record SET prod_corr = ?, prod_corr_at = ? WHERE alpha_id = ?",
                     (pc, datetime.now(timezone.utc).isoformat(), aid),

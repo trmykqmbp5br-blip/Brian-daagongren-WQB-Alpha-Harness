@@ -79,7 +79,7 @@ def handle_prepare_audit(
     stage4_1: list[tuple[AuditedCandidate, SimResult]] = []
     rejected_items: list[AuditedCandidate] = []
 
-    # Stage 4.1: Local SelfCorr + Strict RA + seen-field 0.40/0.60 gate
+
     for row in rows:
         sim = _row_to_sim_result(row, pnl_cache)
         aid = str(row["alpha_id"])
@@ -176,7 +176,7 @@ def handle_prepare_audit(
             storage.update_alpha_audit_result(alpha_id=aid, self_corr=local_sc)
             stage4_1.append((item, sim))
 
-    # Stage 4.2: Paired & single Rank/Sign (tier=9, never re-running original)
+
     grouped: dict[tuple[Any, ...], list[tuple[AuditedCandidate, SimResult]]] = defaultdict(list)
     for entry in stage4_1:
         grouped[_settings_signature(entry[1].settings)].append(entry)
@@ -241,7 +241,7 @@ def handle_prepare_audit(
                 _save_tier9(v, e_c[0].alpha_id)
             _eval_rs(e_c, res4[0], res4[1])
 
-    # Stage 4.3: ProdCorr (protected by 300s cross-process lock)
+
     stage4_3: list[tuple[AuditedCandidate, SimResult]] = []
     for entry in stage4_2:
         item, _sim = entry
@@ -261,7 +261,7 @@ def handle_prepare_audit(
         logger.info("[prepare-audit] 0 candidates passed Stages 4.1-4.3 (loaded=%d).", len(rows))
         return None
 
-    # Resolve field descriptions once
+
     field_desc_map: dict[str, str] = {}
     sample_sim = stage4_3[0][1]
     try:
@@ -278,8 +278,8 @@ def handle_prepare_audit(
     candidates_payload: list[dict[str, Any]] = []
     for item, _sim in stage4_3:
         used_fields = sorted(_safe_extract_fields(item.expression))
-        # Pre-compute the lossless compression ablation so Station 3 can flag redundant
-        # operators / non-load-bearing fields without spending extra simulations.
+
+
         ablation_hint: dict[str, Any] = {}
         try:
             from wqb_harness.core.op_compressor import compress_expression
@@ -331,8 +331,8 @@ def handle_prepare_audit(
             "passed_stage4_3_prod_corr": len(stage4_3),
             "sims_spent": budget.spent,
             "rejected_items": [it.model_dump() for it in rejected_items],
-            # Station 3 must run the pre-submit redundancy ablation against the rule
-            # layer (expression hygiene, Genius counting, AQP description rules).
+
+
             "kb_pyramid": KBStore(config=cfg).build_pyramid_context(
                 region=region_upper,
                 delay=int(getattr(args, "delay", 1) or 1),
@@ -427,7 +427,7 @@ def handle_ingest_audit(
                     alpha_id=aid, status="REJECTED", review_json=review_json_str
                 )
             else:
-                # T12 / Redline #7: never auto-mark blue; human approves via review page.
+
                 item.status = "PENDING_REVIEW"
                 storage.update_alpha_audit_result(
                     alpha_id=aid, status="PENDING_REVIEW", review_json=review_json_str
@@ -448,7 +448,7 @@ def handle_ingest_audit(
         items=all_items,
     )
 
-    # Reuse FinalAuditorPipeline's report exporter (never calls LLM or submit_alpha)
+
     exporter = FinalAuditorPipeline(
         adapter, storage, MockLLMClient(config=cfg), config=cfg, reports_dir=reports_dir
     )

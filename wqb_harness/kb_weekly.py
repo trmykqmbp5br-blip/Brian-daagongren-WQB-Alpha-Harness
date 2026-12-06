@@ -37,8 +37,8 @@ def last_due_slot(
     target = (now_bj - timedelta(days=(now_bj.weekday() - int(weekday)) % 7)).replace(
         hour=int(hour), minute=0, second=0, microsecond=0
     )
-    # If today is the target weekday but the hour has not arrived, the most
-    # recent slot is last week's.
+
+
     if target > now_bj:
         target -= timedelta(days=7)
     return target.astimezone(timezone.utc)
@@ -136,14 +136,14 @@ def run_weekly_sync(
     manager = KBSyncManager(store, config=cfg)
     try:
         if source_dir:
-            # Local corpus refresh: re-import then clean.
+
             result = manager.sync(source_dir=source_dir, auto_clean=True)
         else:
-            # Network channel: fetch -> clean -> ingest, as one run.
+
             result = manager.sync(auto_clean=True)
-            # A network sync only lands data in kb/external/community.db; the FTS
-            # index that `kb search` reads is a different file. Importing here is
-            # what makes "refresh" actually visible to the workflow.
+
+
+
             db = getattr(manager, "external_sqlite_path", None)
             if db is not None and Path(db).is_file():
                 imported_from_db = manager.import_sqlite_file(Path(db), reset_cleaned=True)

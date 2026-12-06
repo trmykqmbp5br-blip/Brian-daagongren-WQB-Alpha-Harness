@@ -44,8 +44,8 @@ def test_repeated_operator_calls_are_not_a_ppa_violation() -> None:
     expr = "add(add(add(add(rank(close), rank(open)), rank(high)), rank(close)), rank(open))"
     cm = measure_expression_complexity(expr, delay=1)
     assert cm.total_calls == 9, cm
-    assert cm.ppa_calls == 9, cm          # call count really is 9
-    assert cm.genius_distinct_ops == 2    # ...but only two operators are used
+    assert cm.ppa_calls == 9, cm
+    assert cm.genius_distinct_ops == 2
 
     ok, errors, _ = _ppa_ok(expr)
     assert ok is True, errors
@@ -68,7 +68,7 @@ def test_grouping_fields_do_not_count_toward_the_ppa_field_cap() -> None:
     """KB 42973293006231: '唯一数据字段数量 <= 3（不含分组字段）'."""
     expr = "group_neutralize(rank(add(add(close, open), high)), subindustry)"
     cm = measure_expression_complexity(expr, delay=1)
-    assert cm.field_count == 3, cm   # close/open/high only; subindustry exempt
+    assert cm.field_count == 3, cm
     ok, errors, _ = _ppa_ok(expr)
     assert ok is True, errors
 
@@ -90,8 +90,8 @@ def test_operatorcount_semantics_stay_separate() -> None:
     """
     expr = "ts_arg_min(ts_backfill(volume, 120), 66)"
     cm = measure_expression_complexity(expr, delay=1)
-    assert cm.total_calls == 2            # ts_arg_min + ts_backfill  -> platform operatorCount
-    assert cm.genius_distinct_ops == 1    # ts_backfill exempt -> admission figure
+    assert cm.total_calls == 2
+    assert cm.genius_distinct_ops == 1
     assert cm.distinct_ops == 2
 
 
@@ -100,7 +100,7 @@ def test_lesson61_forced_route_uses_unique_ops() -> None:
     forced = measure_expression_complexity("rank(ts_delta(f1, 5))", delay=1)
     assert forced.ppa_forced_route is True
 
-    # 9 unique operators escapes the trap even with only 3 fields ("ops > 8 OR fields > 3").
+
     escaped = measure_expression_complexity(
         "winsorize(clamp(add(multiply(rank(ts_mean(f1, 5)), rank(ts_std_dev(f2, 10))),"
         " sign(ts_delta(f3, 3))), -3, 3), std=3)", delay=1,

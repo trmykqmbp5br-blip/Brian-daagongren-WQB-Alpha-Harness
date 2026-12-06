@@ -79,7 +79,7 @@ def _redacted(pack: dict) -> str:
     return json.dumps(pack, ensure_ascii=False)
 
 
-# --- R3-1: pack size + Zero-IS payload ----------------------------------
+
 
 def test_real_three_field_factor_fits_the_reviewer_pack(tmp_path):
     """R3-1: 18 checks + 10 years must not blow the 8KB reviewer payload."""
@@ -87,12 +87,12 @@ def test_real_three_field_factor_fits_the_reviewer_pack(tmp_path):
     pack = pack_from_disk("A1", camp)
     size = len(json.dumps(pack, ensure_ascii=False).encode("utf-8"))
     assert size < PACK_LIMIT_BYTES, f"pack is {size}B"
-    # The old single-file design put all of this here; it no longer does.
+
     assert "checks" not in pack
     assert "pnl_verdict" not in pack
     assert "yearly_stats" not in pack
     assert len(pack["check_states"]) == 18
-    # ... while the deterministic evidence is complete and signed.
+
     evidence = read_evidence_document("A1", camp)
     assert len(evidence["checks"]) == 18
     assert len(evidence["yearly_stats"]) == 10
@@ -106,7 +106,7 @@ def test_reviewer_payload_contains_no_is_magnitude(tmp_path):
     for leaked in ("2.31", "1.44", "0.177", "14.2", "1.9", "0.12"):
         assert leaked not in blob, f"IS value {leaked} leaked into the reviewer pack"
     assert "prod_corr" not in blob and "self_corr" not in blob
-    # What the reviewer DOES get: mechanism, semantics and boolean gate states.
+
     pack = pack_from_disk("A1", camp)
     assert pack["expression"] == EXPR
     assert flat_settings(pack)["decay"] == 4
@@ -129,7 +129,7 @@ def test_ablation_hint_flags_compression_and_stacked_axes():
     assert set(axes["neutralization_axes_in_formula"]) >= {"industry", "subindustry"}
 
 
-# --- R3-2: the black-box runner -----------------------------------------
+
 
 def _verdict_json(**over) -> dict:
     base = {
@@ -157,7 +157,7 @@ def test_black_box_runner_reviews_and_signs(tmp_path):
     assert ok, "the verdict must carry a valid HMAC"
     assert payload["signed_by"] == "PYTHON_SKEPTIC_RUNNER"
     assert payload["pack_sha256"]
-    # The reviewer only ever saw the blind payload.
+
     seen = json.dumps(client.call_history, ensure_ascii=False)
     assert "2.31" not in seen and "1.44" not in seen
 
@@ -220,7 +220,7 @@ def test_cli_skeptic_honours_the_explicit_test_switch(tmp_path, monkeypatch, cap
     assert (camp / "audits" / "skeptic_verdict_A1.json").is_file()
 
 
-# --- Reviewer transport: --pack-only + --reviewer-mode subagent -----------
+
 
 def test_skeptic_subagent_verdict_with_correct_pack_hash_is_signed(tmp_path, monkeypatch, capsys):
     """A subagent verdict that echoes the real pack hash passes and carries transport."""
@@ -228,7 +228,7 @@ def test_skeptic_subagent_verdict_with_correct_pack_hash_is_signed(tmp_path, mon
 
     monkeypatch.delenv("WQB_ALLOW_OFFLINE_SKEPTIC_MOCK", raising=False)
     camp = _rich_campaign(tmp_path)
-    # Step 1: pack-only writes the pack and prints its hash.
+
     rc = main(["skeptic", "--alpha-id", "A1", "--campaign", str(camp),
                "--pack-only", "--json"])
     out = capsys.readouterr().out
@@ -238,7 +238,7 @@ def test_skeptic_subagent_verdict_with_correct_pack_hash_is_signed(tmp_path, mon
     assert pack_path.is_file()
     pack_hash = payload["pack_sha256"]
 
-    # Step 2: subagent returns a verdict echoing that exact hash, no test switch.
+
     verdict = _verdict_json(pack_sha256=pack_hash)
     vf = tmp_path / "subagent_verdict.json"
     vf.write_text(json.dumps(verdict, ensure_ascii=False), encoding="utf-8")
@@ -254,7 +254,7 @@ def test_skeptic_subagent_verdict_with_correct_pack_hash_is_signed(tmp_path, mon
     assert str(doc.get("verdict", "")).upper() == "PASS"
     assert doc.get("review_transport") == "harness_subagent"
     assert doc.get("pack_sha256") == pack_hash
-    # Confirmation desk surfaces the transport in its evidence.
+
     card = build_health_card("A1", camp)
     assert card["dimensions"]["skeptic"]["status"] == "PASS"
     assert card["dimensions"]["skeptic"]["evidence"]["review_transport"] == "harness_subagent"
@@ -284,7 +284,7 @@ def test_skeptic_subagent_rejects_bad_hash_or_vague_risks(
     assert not (camp / "audits" / "skeptic_verdict_A1.json").exists()
 
 
-# --- R3-3 / R3-4: signature + identifier requirements --------------------
+
 
 def test_hand_written_verdict_is_treated_as_absent(tmp_path):
     """R3-3: an unsigned PASS must never unlock the submit button."""

@@ -74,7 +74,7 @@ def test_deep_zero_yield_is_flagged_for_review_but_not_banned(tmp_path: Path) ->
     assert row["evidence_sufficient"] is True
     assert row["needs_review"] is True
     assert "worth a look" in row["note"]
-    # the report never returns a block/abandon signal
+
     assert "exhausted" not in row
     assert "verdict" not in row
 

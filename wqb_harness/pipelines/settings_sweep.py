@@ -128,7 +128,7 @@ def select_stage1_representatives(
             stats = compute_local_self_corr_stats(
                 pnl, kept_pnls, rolling_years=rolling_years, pnl_is_cumulative=True
             )
-            # Check both positive and mirrored negative overlap
+
             max_abs = max(abs(float(stats["max_corr"])), abs(float(stats["min_corr"])))
             if max_abs > float(max_pair_corr):
                 continue
@@ -235,7 +235,7 @@ def _pack_candidates_to_batches(
     return batches
 
 
-# Backward-compatible alias for external callers using the old Exact-4 name.
+
 _pack_candidates_to_exact4 = _pack_candidates_to_batches
 
 

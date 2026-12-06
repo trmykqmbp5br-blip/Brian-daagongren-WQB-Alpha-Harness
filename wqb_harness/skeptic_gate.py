@@ -17,8 +17,8 @@ from wqb_harness.core.task_exchange import atomic_write_text
 
 PACK_LIMIT_BYTES = 8 * 1024
 PASS_VERDICTS = {"PROCEED"}
-# R3: the ONLY value the confirmation desk accepts on a verdict file, and it is
-# now reachable only from a HMAC-signed write performed by the Python runner.
+
+
 SIGNED_BY = "PYTHON_SKEPTIC_RUNNER"
 VALID_MODES = ("readiness", "exhaustion")
 EXHAUSTION_DIMENSIONS = ("dataset", "forum", "operator", "template", "field")
@@ -65,29 +65,29 @@ def pack_skeptic(
         self_corr=self_corr, prod_corr=prod_corr, margin_bps=margin_bps,
     )
     blind = dict(blind_summary or {})
-    # R3: the reviewer-facing pack is a Zero-IS payload. Raw IS magnitudes, the
-    # platform check table and the yearly performance table NEVER ship here - they
-    # live in skeptic_evidence_<id>.json (see write_evidence_document), which no LLM
-    # ever receives. Keeping them in one file made "Zero-IS" an honour system and
-    # made a real 3-field factor overflow the 8KB ceiling.
+
+
+
+
+
     pending = [
         str((c or {}).get("name") or "?") for c in (checks or [])
         if isinstance(c, dict) and str(c.get("result", "")).upper() == "PENDING"
     ]
     pack = {
         "alpha_id": alpha_id,
-        # L6: the reviewable CONTENT. A skeptic that cannot see the formula cannot
-        # challenge the formula.
+
+
         "expression": str(expression or ""),
         "settings": dict(settings or {}),
         "field_descriptions": dict(field_descriptions or {}),
         "complexity": dict(complexity or {}),
-        # R3: deterministic, number-free compression/redundancy hint. A reviewer
-        # that cannot see it has to GUESS whether an operator does real work.
+
+
         "ablation_hint": dict(ablation_hint or {}),
         "blind_summary": blind,
-        # Boolean gate states only. `check_states` keeps WHICH checks demanded a
-        # look (by NAME) without exposing any magnitude.
+
+
         "check_states": {
             str((c or {}).get("name") or "?"): str((c or {}).get("result") or "")
             for c in (checks or []) if isinstance(c, dict)
@@ -95,12 +95,12 @@ def pack_skeptic(
         "has_pending_checks": bool(pending),
         "pending_checks": sorted(pending),
         "robust_verdict": str((robust_audit or {}).get("verdict") or "") or None,
-        # P0-2: the reviewer must know WHICH correlation ceiling applies, not the
-        # measured value.
+
+
         "channel": str(channel).upper() if channel else None,
-        # Completeness is a BOOLEAN + the NAMES of what is missing. No magnitude
-        # travels with it, but a validator without the evidence document (a unit
-        # test, or a campaign that predates it) can still fail closed correctly.
+
+
+
         "evidence_completeness": {
             "complete": bool(evidence.get("complete", False)),
             "missing": [str(m) for m in (evidence.get("missing") or [])],
@@ -130,8 +130,8 @@ def pack_skeptic(
             audits / f"skeptic_pack_{alpha_id}.json",
             json.dumps(pack, ensure_ascii=False, indent=2),
         )
-        # R3: the deterministic half is written SEPARATELY and sibling to the pack,
-        # so verification can be exhaustive while the reviewer payload stays blind.
+
+
         write_evidence_document(
             alpha_id,
             campaigns_dir=camp,
@@ -240,7 +240,7 @@ def skeptic_documents(
 
     camp = Path(campaign_dir)
     evidence_path = camp / "audits" / f"skeptic_evidence_{alpha_id}.json"
-    verify_signed_audit(evidence_path)  # touch: never trust an unread path
+    verify_signed_audit(evidence_path)
     if evidence_path.exists():
         evidence_path.unlink()
     pack = pack_skeptic(
@@ -368,7 +368,7 @@ def _field_descriptions(expr: str, campaign_dir: str | Path | None) -> dict[str,
 
     try:
         _ops, fields = extract_identifiers(str(expr or ""))
-    except Exception:  # noqa: BLE001
+    except Exception:
         return {}
     if not fields:
         return {}
@@ -392,7 +392,7 @@ def _field_descriptions(expr: str, campaign_dir: str | Path | None) -> dict[str,
                     "type": row["field_type"],
                     "description": (row["description"] or "")[:120],
                 }
-    except Exception:  # noqa: BLE001 - cache is best-effort context, never fatal
+    except Exception:
         return out
     return out
 
@@ -415,7 +415,7 @@ def _complexity_profile(expr: str) -> dict[str, Any]:
             "has_trade_when": "trade_when" in ops,
             "implicit_pv1": any(str(o).lower() in {"convert", "inst_pnl"} for o in ops),
         }
-    except Exception:  # noqa: BLE001
+    except Exception:
         return {}
 
 
@@ -438,9 +438,9 @@ def _grouping_axes_in_formula(expr: str) -> list[str]:
         from wqb_harness.core.ast_corrector import _parse_fastexpr
 
         parsed = _parse_fastexpr(str(expr or ""))
-        # ``_parse_fastexpr`` returns ``(tree, used_c_logic)``.
+
         tree = parsed[0] if isinstance(parsed, tuple) else parsed
-    except Exception:  # noqa: BLE001 - unparseable text has no proven axis
+    except Exception:
         return []
     found: set[str] = set()
     for node in _ast.walk(tree):
@@ -497,12 +497,12 @@ def _multi_leg_structure(expr: str) -> dict[str, Any]:
         out["independent_legs"] = len(tops)
 
         _ops, fields = extract_identifiers(str(expr or ""))
-        # Field-id prefix is a reliable dataset proxy (fnd6_, anl69_, pv87_...).
-        # Do NOT filter by a hardcoded prefix list: most dataset ids have no
-        # relation to the field stem (mean_, tm_, img_, ...). Any two distinct
-        # field stems are a cross-dataset signal for hint purposes.
+
+
+
+
         out["dataset_count"] = len({str(f).split("_")[0] for f in fields})
-    except Exception:  # noqa: BLE001 - advisory context only
+    except Exception:
         pass
     return out
 
@@ -531,7 +531,7 @@ def _ablation_hint(expr: str) -> dict[str, Any]:
         after_ops = int(getattr(res.after, "genius_distinct_ops", 0) or 0)
         out["distinct_ops_before"] = before_ops
         out["distinct_ops_after"] = after_ops
-    except Exception:  # noqa: BLE001 - compression is advisory context
+    except Exception:
         pass
     try:
         from wqb_harness.core.ast_corrector import extract_identifiers
@@ -539,12 +539,12 @@ def _ablation_hint(expr: str) -> dict[str, Any]:
         _ops, fields = extract_identifiers(text)
         out["fields"] = sorted(str(f) for f in fields)
         out["field_count"] = len(fields)
-    except Exception:  # noqa: BLE001
+    except Exception:
         pass
-    # Same-axis redundancy: the formula groups along MORE THAN ONE axis, so one
-    # branch cannot be doing independent work. Matched on AST identifiers, never on
-    # substrings - "subindustry" contains "industry", and a substring test therefore
-    # reported a spurious second axis on every plain subindustry factor.
+
+
+
+
     axes = _grouping_axes_in_formula(text)
     out["neutralization_axes_in_formula"] = axes
     out["same_axis_redundancy_suspected"] = len(axes) > 1
@@ -579,9 +579,9 @@ def pack_from_disk(alpha_id: str, campaign_dir: str | Path) -> dict[str, Any]:
     prodcorr = _signed(f"prodcorr_{alpha_id}.json")
     robust = _signed(f"robust_{alpha_id}.json")
 
-    # P0-2: ``checks`` must be the PLATFORM check list (PENDING included). The old
-    # code passed ``evidence_rows`` (a summary dict) as checks, so a real PENDING
-    # verdict was invisible to the skeptic and the gate could never clear.
+
+
+
     raw: dict[str, Any] = {}
     checks = screen.get("checks")
     if not checks:
@@ -608,9 +608,9 @@ def pack_from_disk(alpha_id: str, campaign_dir: str | Path) -> dict[str, Any]:
     ppac = prodcorr.get("power_pool_corr")
     _pchecks = [dict(c) for c in checks if isinstance(c, dict)] if checks else None
 
-    # L6: the reviewer-facing yearly table keeps the YEARS but drops the Sharpe
-    # magnitudes - completeness was already evaluated above and is stored, so the
-    # deterministic validator never needs the numbers back.
+
+
+
     _redacted_yearly = [
         {"year": (r or {}).get("year"), "pnl": None}
         for r in (yearly or []) if isinstance(r, dict)
@@ -625,9 +625,9 @@ def pack_from_disk(alpha_id: str, campaign_dir: str | Path) -> dict[str, Any]:
     )
     return pack_skeptic(
         alpha_id,
-        # R3: the RAW numbers go to the signed evidence document (pack_skeptic
-        # strips them from the reviewer payload). They are still required HERE,
-        # because evidence completeness must be judged on real measurements.
+
+
+
         checks=_pchecks,
         pnl_verdict={"yearly_stats": yearly, "verdict": end_gate.get("verdict")},
         robust_audit=robust or None,
@@ -636,8 +636,8 @@ def pack_from_disk(alpha_id: str, campaign_dir: str | Path) -> dict[str, Any]:
         margin_bps=margin,
         power_pool_corr=ppac,
         channel=channel,
-        # L6: the reviewer gets the formula, the settings, what the fields MEAN and
-        # what the gates concluded - and none of the raw IS magnitudes.
+
+
         expression=expression,
         settings=settings,
         field_descriptions=_field_descriptions(expression, camp),
@@ -679,9 +679,9 @@ def validate_exhaustion_claim(
     evidence = pack.get("exhaustion_evidence") or {}
     if not isinstance(evidence, dict):
         evidence = {}
-    # P0-2: when no hand-filled bundle was supplied the CLI derives everything from
-    # disk, which can never satisfy forum/template/term-overlap. Say so explicitly
-    # instead of pretending the keys are simply missing.
+
+
+
     disk_derived = str(evidence.get("source", "")).startswith("alpha-index.tsv")
     if disk_derived:
         for dim in ("forum", "template"):
@@ -702,9 +702,9 @@ def validate_exhaustion_claim(
     if not negative:
         reasons.append("negative_terms is empty")
     overlap = _overlap_ratio(positive, negative)
-    # P0-2: disk-derived coverage is the authoritative half of the claim. An agent
-    # that ran zero legs cannot "exhaust" a library, and the five nARRATIVE
-    # dimensions above are only believable once real work sits under them.
+
+
+
     from wqb_harness.core.config import load_settings
 
     esc = (load_settings() or {}).get("escape_ladder") or {}
@@ -714,8 +714,8 @@ def validate_exhaustion_claim(
     disk_ops = evidence.get("operator") or evidence.get("operator_set") or []
     bucket_count = int(evidence.get("shape_bucket_count", 0) or 0)
     if not has_disk:
-        # No disk-derived stats at all: the claim has no measured basis, which is
-        # exactly the "empty campaign declares exhaustion" hole this closes.
+
+
         reasons.append(
             "no disk-derived coverage stats (total_legs missing); run the campaign "
             "through alpha-index.tsv before claiming the library is exhausted"
@@ -775,14 +775,14 @@ def validate_verdict(
     if verdict.get("pack_sha256") != expected_hash:
         reasons.append("pack_sha256 mismatch (verdict cannot be trusted)")
 
-    # Single-alpha evidence completeness and PENDING checks apply to readiness
-    # verdicts only: an exhaustion claim is about search breadth, not one alpha.
+
+
     if mode == "readiness":
-        # R3: the deterministic half of the evidence now lives in its OWN signed
-        # document. The reviewer pack never carried the numbers (and no longer
-        # carries the full check table either), so completeness and PENDING must be
-        # judged against the evidence document - and an ABSENT document is an
-        # incomplete chain, never a silent pass.
+
+
+
+
+
         evidence_doc: dict[str, Any] = {}
         if campaign_dir:
             evidence_doc = read_evidence_document(
@@ -793,11 +793,11 @@ def validate_verdict(
             or pack.get("evidence_completeness")
             or {}
         )
-        # R3 reorder: the skeptic runs BEFORE prodcorr --live, so platform
-        # correlations (prod / power-pool) and self-corr are not yet measured.
-        # Those are deferrable to the confirmation desk's pc_sc / ppa dimensions,
-        # which fail CLOSED independently. Local prerequisites (yearly_stats,
-        # margin, non-correlation hard checks) still REJECT if missing.
+
+
+
+
+
         _DEFERRED = {"prod_corr", "power_pool_corr"}
         missing = [
             str(m) for m in (evidence.get("missing") or [])
@@ -813,8 +813,8 @@ def validate_verdict(
             ]
         if not pending:
             pending = list(pack.get("pending_checks") or [])
-        # Correlation PENDING rows are measured LATER by prodcorr --live / the
-        # confirmation desk; they do not veto a pre-PC blind review.
+
+
         _DEFERRED_CHECKS = {
             "PROD_CORRELATION", "POWER_POOL_CORRELATION", "SELF_CORRELATION",
         }
@@ -824,8 +824,8 @@ def validate_verdict(
         ]
         if pending:
             reasons.append(f"PENDING checks: {', '.join(str(p) for p in pending)}")
-        # A reviewer pack that claims a pack hash the evidence document does not know
-        # is a replayed pack: the deterministic facts must describe THIS review.
+
+
         _doc_hash = str(evidence_doc.get("pack_sha256") or "")
         if _doc_hash and _doc_hash != str(expected_hash):
             reasons.append(
@@ -835,14 +835,14 @@ def validate_verdict(
     risks = verdict.get("risks") or []
     if not isinstance(risks, list) or len(risks) < 2:
         reasons.append("fewer than 2 adversarial risks")
-    # L6: a risk that names nothing in the formula is macro filler, not a review.
+
     expression = str(pack.get("expression") or "")
     if mode == "readiness" and expression and isinstance(risks, list) and risks:
         from wqb_harness.core.ast_corrector import extract_identifiers as _extract
 
         try:
             _ops, _fields = _extract(expression)
-        except Exception:  # noqa: BLE001
+        except Exception:
             _ops, _fields = set(), set()
         identifiers = {str(x).lower() for x in (_ops | _fields)}
         identifiers |= {"neutralization", "decay", "truncation", "turnover",
@@ -857,10 +857,10 @@ def validate_verdict(
                 "(cite a field / operator / neutralization axis / unit mismatch)"
             )
 
-    # R3: two DETERMINISTIC facts can veto a PROCEED outright. A verdict that
-    # ignores a detected dimensional inconsistency or an admitted redundant branch
-    # is a rubber stamp, not a review: it becomes TEST_ABLATION_FIRST (a REJECT at
-    # this gate) together with the ablation that must be run first.
+
+
+
+
     decided_now = str(verdict.get("verdict", "")).upper()
     if mode == "readiness":
         _dim = verdict.get("dimensional_consistency")
@@ -942,14 +942,14 @@ def save_verdict(
     audits = Path(campaign_dir) / "audits"
     audits.mkdir(parents=True, exist_ok=True)
     path = audits / f"skeptic_verdict_{alpha_id}.json"
-    # R3: HMAC-sign the verdict. A plain atomic write let the MAIN agent author its
-    # own "PASS" file and walk straight past the adversarial gate; only a Python
-    # runner that actually performed validate_verdict can produce a valid signature.
+
+
+
     write_signed_audit(path, signed)
-    # R3: the verdict and the deterministic evidence travel as ONE unit. If the
-    # evidence document for this alpha is absent (a verdict produced from a pack
-    # built without a campaign_dir), write the boolean half now so the chain is
-    # never half-signed: the confirmation desk rejects a verdict without it.
+
+
+
+
     evidence_path = audits / f"skeptic_evidence_{alpha_id}.json"
     if not evidence_path.is_file() and isinstance(pack, dict):
         from wqb_harness.core.task_exchange import write_signed_audit as _wsa

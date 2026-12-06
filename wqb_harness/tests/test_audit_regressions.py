@@ -34,16 +34,16 @@ from wqb_harness.pipelines.payout_common import load_wave_batches, pack_sim_batc
 CFG = load_settings()
 
 
-# ---------------------------------------------------------------------------
-# P0-1: submission ledger
-# ---------------------------------------------------------------------------
+
+
+
 
 def test_ledger_counts_are_account_wide_and_region_optional(tmp_path: Path) -> None:
     st = StorageManager(db_path=tmp_path / "ledger.db")
     day = "2026-12-03"
     st.record_submission(alpha_id="A", region="DEU", quota_date=day)
     st.record_submission(alpha_id="B", region="USA", quota_date=day)
-    # The platform allowance is one account-wide pool, not 4 per region.
+
     assert st.submission_slots_used(quota_date=day) == 2
     assert st.submission_slots_used(quota_date=day, region="DEU") == 1
     assert st.submission_slots_used(quota_date=day, region="") == 2
@@ -79,14 +79,14 @@ def test_submit_cli_reports_account_wide_usage(tmp_path: Path, capsys: Any) -> N
     st.record_submission(alpha_id="B", region="IND", quota_date=day)
     assert harness_cli.main(["submit-ledger", "--db-path", str(db)]) == 0
     out = capsys.readouterr().out
-    # Two regions, ONE account-wide pool: the bug reported 0/4 here.
+
     assert "regular: 2/4" in out
     assert "account-wide" in out
 
 
-# ---------------------------------------------------------------------------
-# P0-2: ProdCorr TTL
-# ---------------------------------------------------------------------------
+
+
+
 
 def test_stale_prod_corr_is_not_fresh() -> None:
     old = (datetime.now(timezone.utc) - timedelta(hours=30)).isoformat()
@@ -125,18 +125,18 @@ def test_prodcorr_daemon_requeues_expired_measurements(tmp_path: Path) -> None:
     finally:
         con.close()
     assert rows == [("OLD1",)]
-    # The reference loader uses the configured ceiling, not a literal 0.70.
+
     failed, _passed = _load_checked_reference_pnls(db, "DEU", pc_ceiling=pc_hard_max(CFG))
     assert "OLD1" not in failed
 
 
-# ---------------------------------------------------------------------------
-# P0-3: timezone
-# ---------------------------------------------------------------------------
+
+
+
 
 def test_quota_guard_exposes_resolved_zone(tmp_path: Path) -> None:
     g = QuotaGuard(StorageManager(db_path=tmp_path / "q.db"), CFG)
-    # Falls back to UTC only with a loud ERROR log, never silently.
+
     assert g.today() == datetime.now(g._tz).strftime("%Y-%m-%d")
 
 
@@ -148,9 +148,9 @@ def test_reset_header_accepts_epoch_seconds() -> None:
     assert rel == pytest.approx(120.0)
 
 
-# ---------------------------------------------------------------------------
-# P1-1: elastic batching
-# ---------------------------------------------------------------------------
+
+
+
 
 def test_batch_policy_reads_yaml_window() -> None:
     min_s, default_s, max_s = bp.batch_bounds(CFG, "DEU")
@@ -185,9 +185,9 @@ def test_wave_loader_enforces_region_window(tmp_path: Path) -> None:
         load_wave_batches([p], cfg=CFG)
 
 
-# ---------------------------------------------------------------------------
-# P1-2: work queue start race
-# ---------------------------------------------------------------------------
+
+
+
 
 def test_work_queue_is_idempotent_across_workers(tmp_path: Path) -> None:
     from wqb_harness.pipelines.wave_executor import WorkQueue
@@ -195,7 +195,7 @@ def test_work_queue_is_idempotent_across_workers(tmp_path: Path) -> None:
     path = tmp_path / "claim.txt"
     q1 = WorkQueue(path, 4)
     assert q1.claim() == 0
-    # A second worker booting must NOT reset the queue back to 0.
+
     q2 = WorkQueue(path, 4)
     assert q2.claim() == 1
     assert q1.claim() == 2
@@ -203,9 +203,9 @@ def test_work_queue_is_idempotent_across_workers(tmp_path: Path) -> None:
     assert q1.claim() is None
 
 
-# ---------------------------------------------------------------------------
-# P1-3: family_strategy wiring
-# ---------------------------------------------------------------------------
+
+
+
 
 def test_genius_veto_uses_configured_thresholds() -> None:
     default = evaluate_genius_net_impact(
@@ -219,9 +219,9 @@ def test_genius_veto_uses_configured_thresholds() -> None:
     assert any("PROD_CORR_VETO" in v for v in tight["vetoes"])
 
 
-# ---------------------------------------------------------------------------
-# P1-4: osmosis scoring
-# ---------------------------------------------------------------------------
+
+
+
 
 def test_osmosis_discounts_missing_pc_and_normalizes_turnover(tmp_path: Path) -> None:
     from wqb_harness.pipelines.osmosis_allocator import score_osmosis_targets
@@ -240,7 +240,7 @@ def test_osmosis_discounts_missing_pc_and_normalizes_turnover(tmp_path: Path) ->
             f"INSERT INTO alphas_record ({cols}) VALUES "
             "('o2','HAS_PC','rank(f2)','rank(f2)','USA','TOP3000',1,'INDUSTRY',6,0.03,'APPROVED',2.0,1.5,25.0,0.15,0.10)"
         )
-        # Percent-denominated turnover must score the same as its fraction form.
+
         conn.execute(
             f"INSERT INTO alphas_record ({cols}) VALUES "
             "('o3','PCT_TVR','rank(f3)','rank(f3)','USA','TOP3000',1,'INDUSTRY',6,0.03,'APPROVED',2.0,1.5,25.0,15.0,0.10)"
@@ -250,9 +250,9 @@ def test_osmosis_discounts_missing_pc_and_normalizes_turnover(tmp_path: Path) ->
     assert scores["PCT_TVR"] == pytest.approx(scores["HAS_PC"], rel=1e-6)
 
 
-# ---------------------------------------------------------------------------
-# P1-5: replacement radar VF trigger
-# ---------------------------------------------------------------------------
+
+
+
 
 def test_replacement_radar_flags_vf_decline(tmp_path: Path) -> None:
     from wqb_harness.pipelines.replacement_radar import scan_pc_drift

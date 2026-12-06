@@ -43,7 +43,7 @@ def test_partial_catalogue_does_not_flag_real_fields():
     ).fetchone()
     if int(complete["n"] or 0) > 0 and int(complete["ok"] or 0) == int(complete["n"]):
         pytest.skip("EUR/TOP800 catalogue is fully synced; partial case not reproducible")
-    # Only assert when the scope is genuinely unsynced at runtime.
+
     assert _gate("EUR", "TOP800").errors == []
 
 

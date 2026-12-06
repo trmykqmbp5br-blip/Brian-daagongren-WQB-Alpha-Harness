@@ -340,9 +340,9 @@ _TABLE_NAMES: tuple[str, ...] = (
 _COLUMN_MIGRATIONS: dict[str, tuple[tuple[str, str], ...]] = {
     "alphas_record": (
         ("tier", "ALTER TABLE alphas_record ADD COLUMN tier INTEGER NOT NULL DEFAULT 0"),
-        # A2: ProdCorr/SelfCorr are SNAPSHOTS, not permanent facts. Without a timestamp
-        # an alpha optimised yesterday keeps scoring on a stale PC (KB 44790178030487:
-        # "相关性测一次就记账，不要复测；隔天的值一律作废").
+
+
+
         ("prod_corr_at", "ALTER TABLE alphas_record ADD COLUMN prod_corr_at TIMESTAMP"),
         ("self_corr_at", "ALTER TABLE alphas_record ADD COLUMN self_corr_at TIMESTAMP"),
         ("review_json", "ALTER TABLE alphas_record ADD COLUMN review_json TEXT"),
@@ -358,15 +358,15 @@ _COLUMN_MIGRATIONS: dict[str, tuple[tuple[str, str], ...]] = {
         ("family_id", "ALTER TABLE alphas_record ADD COLUMN family_id TEXT"),
         ("dsr", "ALTER TABLE alphas_record ADD COLUMN dsr REAL"),
         ("slot_type", "ALTER TABLE alphas_record ADD COLUMN slot_type TEXT DEFAULT 'RA'"),
-        # P0-1: the campaign bridge needs the owning directory on the record, and the
-        # PPA lane needs its OWN correlation number stored apart from ProdCorr.
+
+
         ("campaign_dir", "ALTER TABLE alphas_record ADD COLUMN campaign_dir TEXT"),
         ("channel", "ALTER TABLE alphas_record ADD COLUMN channel TEXT"),
         ("power_pool_corr", "ALTER TABLE alphas_record ADD COLUMN power_pool_corr REAL"),
-        # R1: the downstream PROJECTION of a simulation must carry the mode it was
-        # run in. Without it a QUICK row looked identical to a FULL row, so the
-        # mode-aware dedup in ast_sandbox could not tell "already promoted" from
-        # "only pre-screened" and every FULL promotion died on a false duplicate.
+
+
+
+
         (
             "simulation_mode",
             "ALTER TABLE alphas_record ADD COLUMN simulation_mode TEXT NOT NULL DEFAULT 'FULL'",

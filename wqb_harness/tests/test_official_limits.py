@@ -33,7 +33,7 @@ def test_official_limits_upsert_and_fallback(tmp_path: Path) -> None:
         dataset_id="d",
     )
     assert st.get_official_limit("USA", 1, "TOP3000", "HIGH_TURNOVER", 0.40) == 0.7
-    # idempotent upsert (latest limit wins)
+
     st.record_sim_result(
         SimResult(
             alpha_id="A2", expression="rank(y)", settings=_settings(), sharpe=1.5,

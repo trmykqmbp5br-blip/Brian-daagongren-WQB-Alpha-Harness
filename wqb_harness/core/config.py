@@ -23,7 +23,7 @@ def _load_yaml_cached(path_str: str, mtime_ns: int, size: int) -> dict[str, Any]
     time dominated a precheck that must stay well under a second. The cache key
     includes mtime and size, so an edited file is always re-read.
     """
-    del mtime_ns, size  # key-only inputs
+    del mtime_ns, size
     path = Path(path_str)
     with path.open("r", encoding="utf-8") as fh:
         data = yaml.safe_load(fh) or {}

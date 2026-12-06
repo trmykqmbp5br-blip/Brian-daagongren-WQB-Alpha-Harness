@@ -29,14 +29,14 @@ class ReviewMixin:
             return [dict(r) for r in conn.execute(sql, params).fetchall()]
 
 
-    # --- P0-1: campaign <-> alphas_record bridge -----------------------------
-    # SimRunner/gates/review write campaign facts on disk; the Web desk and the
-    # submit preflight read alphas_record. Without a single writer bridging the
-    # two, the desk was permanently empty and every live submit died on
-    # "prod_corr is stale or missing". These methods are that bridge.
 
-    # Never let a bridge write resurrect or downgrade a record that already left
-    # the review stage.
+
+
+
+
+
+
+
     _FROZEN_STATUSES = ("SUBMITTED", "ACTIVE", "OS", "APPROVED", "BLUE")
 
     def upsert_campaign_candidate(
@@ -106,8 +106,8 @@ class ReviewMixin:
             "  status = CASE WHEN alphas_record.status = 'PENDING_REVIEW'"
             " AND excluded.status = 'SIMULATED' THEN alphas_record.status"
             " ELSE excluded.status END,"
-            # R1: FULL always supersedes QUICK, and a QUICK projection never
-            # downgrades a row that already has a FULL measurement.
+
+
             "  simulation_mode = CASE WHEN excluded.simulation_mode = 'FULL'"
             " THEN 'FULL' ELSE COALESCE(alphas_record.simulation_mode, 'FULL') END"
             f" WHERE alphas_record.status NOT IN ({frozen})"

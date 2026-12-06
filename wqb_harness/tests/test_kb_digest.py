@@ -30,7 +30,7 @@ def test_core_rules_get_dedicated_volume(tmp_path: Path) -> None:
 def test_forum_packs_at_document_boundaries(tmp_path: Path) -> None:
     kb = _mk_kb(tmp_path)
     out = tmp_path / "export"
-    # max_chars=50: each forum doc 30 chars -> one doc per volume
+
     vols = build_volumes(kb_dir=kb, export_dir=out, max_chars=50)
     forum_vols = [v for v in vols if v["file"].startswith("forum_insights_")]
     assert len(forum_vols) == 2
@@ -54,11 +54,11 @@ def test_incremental_writes_only_changed_volume(tmp_path: Path) -> None:
     build_volumes(kb_dir=kb, export_dir=out, max_chars=50)
     before = {p.name: p.stat().st_mtime_ns for p in out.glob("*.md")}
     time.sleep(0.05)
-    # unchanged rebuild must not touch any file
+
     build_volumes(kb_dir=kb, export_dir=out, max_chars=50)
     after = {p.name: p.stat().st_mtime_ns for p in out.glob("*.md")}
     assert before == after
-    # add one new forum doc; only ONE volume should change
+
     (kb / "memory/forum_insights" / "f3.md").write_text("C" * 30, encoding="utf-8")
     build_volumes(kb_dir=kb, export_dir=out, max_chars=50)
     final = {p.name: p.stat().st_mtime_ns for p in out.glob("*.md")}

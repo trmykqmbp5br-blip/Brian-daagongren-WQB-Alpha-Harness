@@ -80,7 +80,7 @@ def test_l2_buckets_by_shape_not_template_id(tmp_path: Path) -> None:
     assert stats["1f/deep-ts/raw"]["trials"] == 6
     assert "4-5f/flat/xsec" in stats
     assert stats["4-5f/flat/xsec"]["trials"] == 4
-    # the productive shape must rank above the smeared one
+
     assert fb["template_stats"][0]["shape"] == "4-5f/flat/xsec"
 
 

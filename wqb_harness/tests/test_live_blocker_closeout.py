@@ -21,7 +21,7 @@ class _Resp:
         return self._payload
 
 
-# --- #1: poll progress-stall circuit breaker ----------------------------
+
 
 def test_poll_stalled_progress_raises_early_timeout() -> None:
     from wqb_harness.core.http_client import BrainHttp, RetryPolicy, WQBPollTimeoutError
@@ -44,9 +44,9 @@ def test_poll_stalled_progress_raises_early_timeout() -> None:
     with pytest.raises(WQBPollTimeoutError, match="progress stalled"):
         http.poll("/simulations/p1", max_wait_s=3600,
                   done=lambda r: "children" in (r.json() or {}))
-    # The ramp is 1+2+5+10 -> four GETs; cumulative wait reaches the 10s budget.
+
     assert sess.calls == 4, sess.calls
-    # Crucially it gave up far short of the 3600s hard budget.
+
     assert sum(sleeps) < 60
 
 
@@ -96,7 +96,7 @@ def test_progress_stall_reaches_adapter_salvage_then_delete(monkeypatch: pytest.
                         lambda _h, _loc: events.append("delete") or True)
 
     with pytest.raises(wa.WQBPollTimeoutError, match="progress stalled"):
-        # Drive the exact handler at wqb_adapter.py:1105-1134.
+
         try:
             children = wa.api_multisimulation_progress(
                 http, "/simulations/p1", max_wait_s=3600,
@@ -112,7 +112,7 @@ def test_progress_stall_reaches_adapter_salvage_then_delete(monkeypatch: pytest.
     assert events == ["salvage", "delete"]
 
 
-# --- #3: single-layer corr polling --------------------------------------
+
 
 def test_corr_single_layer_backoff_no_nested_poll() -> None:
     from wqb_harness.core.brain_api import get_prod_corr
@@ -151,14 +151,14 @@ def test_corr_poll_exhausts_budget_gracefully() -> None:
         def get(self, url: str, **kw: Any) -> _Resp:
             return _Resp({"records": []})
 
-    # attempt_cap lets the test avoid real sleeping while still proving the
-    # graceful {} return instead of a 1.0s timeout exception.
+
+
     from wqb_harness.core import brain_api
     payload, _ = brain_api._poll_until_payload(
         _Http(), "/alphas/A/correlations/self", max_wait_s=30.0, attempt_cap=2,
     )
-    # Graceful {} on exhaustion does not raise; the transient payload is returned
-    # so the caller can still decide UNMEASURED.
+
+
     assert payload == {"records": []}
     assert get_self_corr(_Http(), "A", max_wait_s=30.0) == {"records": []}
 
@@ -180,7 +180,7 @@ def test_corr_poll_stable_empty_with_null_max_returns_immediately() -> None:
         allow_empty_exit=True,
     )
     assert payload == {"schema": {}, "records": [], "max": None}
-    # Exactly one short backoff between the two confirming reads; NOT 300s of spins.
+
     assert sleeps == [brain_api.CORR_BACKOFF_S[0]]
 
 
@@ -217,7 +217,7 @@ def test_adapter_passes_shared_corr_timeout() -> None:
     assert adapter._corr_wait_s() == 77.0
 
 
-# --- #4: --upgrade-full without --draft ---------------------------------
+
 
 def test_sim_upgrade_full_without_draft_generates_draft(tmp_path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
     from wqb_harness import cli
@@ -266,7 +266,7 @@ def test_sim_without_draft_or_upgrade_full_returns_2(capsys) -> None:
     assert "--draft is required" in out.err
 
 
-# --- #5: diagnose cross-scale canonical windows --------------------------
+
 
 def _parent_campaign(tmp_path, expr: str):
     camp = tmp_path / "camp_diag"
@@ -316,12 +316,12 @@ def test_diagnose_double_axis_and_other_modes_still_block(tmp_path) -> None:
 
     cfg = load_settings()
     canonical = cfg["anti_overfit_and_dedup"]["canonical_windows"]
-    # Window + neutralization change at once is a double-axis edit.
+
     assert _is_canonical_window_step("rank(ts_delta(close, 21))",
                                      "rank(ts_delta(close, 126))", canonical)
 
     camp = _parent_campaign(tmp_path, "rank(ts_delta(close, 21))")
-    # explore/repair must not inherit the diagnose window-step exemption.
+
     from wqb_harness import ast_sandbox
     for mode in ("explore", "repair"):
         errors = ast_sandbox._single_axis_change(
@@ -331,7 +331,7 @@ def test_diagnose_double_axis_and_other_modes_still_block(tmp_path) -> None:
         assert errors is False
 
 
-# --- #6: selfcorr UNKNOWN sidecar deferral -------------------------------
+
 
 def test_prodcorr_deferred_on_unknown_selfcorr(tmp_path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
     from wqb_harness import cli

@@ -11,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 DEFAULT_PC_HARD_MAX = 0.70
-DEFAULT_PPAC_HARD_MAX = 0.50  # T1.5: Power Pool correlation ceiling
+DEFAULT_PPAC_HARD_MAX = 0.50
 DEFAULT_PC_IDEAL_MAX = 0.55
 DEFAULT_PC_ACCEPTABLE_MAX = 0.60
 DEFAULT_SELF_CORR_HARD_MAX = 0.50
@@ -104,11 +104,11 @@ def is_prod_corr_fresh(
         return False
     ttl = pc_ttl_hours(cfg)
     if ttl <= 0:
-        return True  # TTL disabled: behave like the old permanent-value semantics
+        return True
     observed = _to_utc(prod_corr_at)
     if observed is None:
-        # No stamp (pre-A2 rows): treat as stale so the gate re-measures instead of
-        # silently trusting an unbounded-age number.
+
+
         return False
     moment = _to_utc(now) or datetime.now(timezone.utc)
     return (moment - observed) <= timedelta(hours=ttl)
@@ -134,7 +134,7 @@ def _to_utc(value: Any) -> datetime | None:
     return dt.astimezone(timezone.utc)
 
 
-# --- Gap 4: triangle-inequality ProdCorr lower-bound pruning ---------------
+
 def lower_bound_prod_corr(corr_to_ref: float, known_pc: float) -> float | None:
     """Lower bound on PC(candidate, OS) given corr to a reference with known PC.
 

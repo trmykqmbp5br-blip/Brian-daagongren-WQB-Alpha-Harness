@@ -45,13 +45,13 @@ def test_h03_no_hardcoded_year_stale():
     dates = [f"2023-01-{d+1:02d}" for d in range(30)]
     sim = SimResult(alpha_id="A1", expression="rank(close)",
                     settings=SimResult.model_fields["settings"].annotation(),
-                    # V5: 5 real years, because a shorter history is now its OWN
-                    # rejection (SHORT_HISTORY_REJECT). The rule under test here is
-                    # that the tail is judged by FLAT DAYS, not by "2026 - last_year".
+
+
+
                     yearly_stats=[{"year": y, "sharpe": 2.0} for y in range(2019, 2024)],
                     pnl_series={d: float(i) for i, d in enumerate(dates)})
     out = end_gate(sim)
-    assert out["verdict"] != "CLOSE"  # the 2023 IS table must not be killed
+    assert out["verdict"] != "CLOSE"
 
 
 def test_h04_token_replay_and_live(monkeypatch, tmp_path):
@@ -62,7 +62,7 @@ def test_h04_token_replay_and_live(monkeypatch, tmp_path):
     d.write_text('{"expressions": ["rank(close)"]}', encoding="utf-8")
     tok = issue_token(d, channel="RA", verdict={"ok": True})
     assert verify_token(tok, d, channel="RA")[0] is True
-    assert verify_token(tok, d, channel="RA")[0] is False  # replay rejected
+    assert verify_token(tok, d, channel="RA")[0] is False
 
 
 def test_h05_precheck_draft_settings():
@@ -91,7 +91,7 @@ def test_settings_from_draft_keeps_simulation_mode():
     assert quick.to_wqb_payload()["simulationMode"] == "QUICK"
     assert quick.to_wqb_payload()["visualization"] is False
 
-    # cfg fallback: no per-draft override still honours simulation.default_mode.
+
     assert _settings_from_draft({"settings": {"region": "EUR"}}, cfg).simulation_mode == "QUICK"
 
     full = _settings_from_draft(
@@ -109,7 +109,7 @@ def test_m01_sp_not_constant():
 def test_m02_pure_ppa_region_and_regular():
     classes = {"A": {"POWER_POOL:POWER_POOL_ELIGIBLE", "REGULAR:REGULAR"}}
     assert pure_ppa_cap_blocked(classes) is False
-    # P2-3: the cap is 10, so exactly 10 is legal (9 submitted + 1 in this batch).
+
     exactly_cap = {f"P{i}": {"POWER_POOL:POWER_POOL_ELIGIBLE"} for i in range(10)}
     assert pure_ppa_cap_blocked(exactly_cap) is False
     over_cap = {f"P{i}": {"POWER_POOL:POWER_POOL_ELIGIBLE"} for i in range(11)}

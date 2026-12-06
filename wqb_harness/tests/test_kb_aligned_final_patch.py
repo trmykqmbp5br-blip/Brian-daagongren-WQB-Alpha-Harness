@@ -58,9 +58,9 @@ def _sim(**kw) -> SimResult:
     return SimResult(**base)
 
 
-# ---------------------------------------------------------------------------
-# V1: comparison operators are real registry operators
-# ---------------------------------------------------------------------------
+
+
+
 @pytest.mark.parametrize(
     ("symbol", "expected"),
     [("<", "less"), ("<=", "less_equal"), (">", "greater"),
@@ -70,7 +70,7 @@ def test_v1_comparison_maps_to_real_operator(symbol, expected):
     expr = f"trade_when(rank(close) {symbol} 0.5, rank(returns), -1)"
     ops, _fields = extract_identifiers(expr)
     assert expected in ops
-    # The synthetic token that made every gate look hallucinated must be gone.
+
     assert "compare" not in ops
     whitelist = load_operator_whitelist(REGISTRY)
     assert not (ops - whitelist), f"unknown operators: {sorted(ops - whitelist)}"
@@ -93,11 +93,11 @@ def test_v1_ternary_expression_operator_set():
     assert ok.used_operators == {"rank", "ts_mean", "greater", "and"}
 
 
-# ---------------------------------------------------------------------------
-# V2: QUICK + PPA is a ROUTING question, not a death sentence
-# ---------------------------------------------------------------------------
+
+
+
 QUICK_RA_FAIL_CHECKS = [
-    # The platform grades a QUICK report against RA standards even on a PPA slot.
+
     {"name": "LOW_SHARPE", "result": "FAIL", "limit": 1.25, "value": 1.43},
     {"name": "CONCENTRATED_WEIGHT", "result": "WARNING", "limit": 0.1, "value": 0.2917},
     {"name": "LOW_2Y_SHARPE", "result": "PASS", "limit": 0.5, "value": 1.0},
@@ -109,8 +109,8 @@ def test_v2_quick_ppa_low_sharpe_is_routed_not_rejected():
                margin_bps=20.0,
                settings=SimSettings(region="USA", delay=1, simulation_mode="QUICK"),
                checks=QUICK_RA_FAIL_CHECKS)
-    # QUICK cannot prove the theme rows, so the batch verdict is UNKNOWN - but the
-    # alpha itself must NOT be listed as rejected on the platform's RA opinion.
+
+
     out = screen([sim], channel="PPA")
     assert out["verdict"] != "REJECT"
     rejected_ids = {r["alpha_id"] for r in out["rejected"]}
@@ -148,10 +148,10 @@ def test_v2_structural_fails_still_die_on_quick():
     """A QUICK report is lenient about HEADROOM, never about structural damage."""
     cases = [
         ("UNITS", 1.0, 0.20),
-        # 90% in one position is not a tilt, it is the position.
+
         ("CONCENTRATED_WEIGHT", 90.0, 0.20),
-        # 0.9% turnover: the alpha does not trade (the value is a FRACTION, matching
-        # the platform's is.turnover scale, and the hard floor is 1%).
+
+
         ("LOW_TURNOVER", 0.009, 0.009),
     ]
     for name, value, turnover in cases:
@@ -177,14 +177,14 @@ def test_v2_moderate_concentration_routes_instead_of_dying():
     out = screen([sim], channel="RA")
     assert out["verdict"] != "REJECT"
     assert "TILT" not in {r["alpha_id"] for r in out["rejected"]}
-    # 29% is inside the band, so the alpha is routed (not silently promoted).
+
     assert out["verdict"] == "ROUTE"
     assert [r["next_action"] for r in out["routed"]] == ["PROMOTE_FULL"]
 
 
-# ---------------------------------------------------------------------------
-# V3: repair near-gate + de-duplication
-# ---------------------------------------------------------------------------
+
+
+
 def _camp_with_parent(tmp_path: Path, sharpe: str) -> Path:
     camp = tmp_path / "camp"
     camp.mkdir()
@@ -255,8 +255,8 @@ def test_v3_precheck_batch_reports_batch_errors_on_stdout(tmp_path, capsys):
     from wqb_harness.cli import main
 
     draft = tmp_path / "d.json"
-    # Four structurally identical window-only variants: the explore diversity gate
-    # refuses the BATCH while every single expression is individually valid.
+
+
     draft.write_text(json.dumps({"expressions": [
         f"ts_rank(rank(close), {w})" for w in (5, 6, 7, 8)
     ]}), encoding="utf-8")
@@ -266,19 +266,19 @@ def test_v3_precheck_batch_reports_batch_errors_on_stdout(tmp_path, capsys):
                "--campaign", str(camp)])
     out = capsys.readouterr().out
     assert rc == 1
-    # The reason must be visible WITHOUT --json.
+
     assert "BATCH-REJECT" in out or "REJECT #" in out, out
     assert "ok=False" in out
 
 
-# ---------------------------------------------------------------------------
-# V4: budget ratchet + rollover-round
-# ---------------------------------------------------------------------------
+
+
+
 def test_v4_max_legs_never_ratchets_the_track_cap(tmp_path):
     camp = tmp_path / "c"
     camp.mkdir()
     _enforce_track_budget(camp, 1, max_legs=100, cfg={})
-    # A one-off --max-legs 8 must NOT permanently shrink the track cap.
+
     _enforce_track_budget(camp, 1, max_legs=8, cfg={})
     budget = json.loads((camp / "CURRENT.json").read_text(encoding="utf-8"))
     assert budget["extra"]["budget"]["max_legs"] == 100
@@ -299,8 +299,8 @@ def test_v4_rollover_round_archives_and_reissues(tmp_path):
     camp = tmp_path / "c"
     camp.mkdir()
     _enforce_track_budget(camp, 1, max_legs=100, cfg={})
-    # `_enforce_track_budget` only CHECKS the budget; the runner increments it after
-    # a live chunk. Write the spent count the way a real campaign would.
+
+
     doc = json.loads((camp / "CURRENT.json").read_text(encoding="utf-8"))
     doc["extra"]["budget"]["used_legs"] = 40
     (camp / "CURRENT.json").write_text(json.dumps(doc), encoding="utf-8")
@@ -322,9 +322,9 @@ def test_v4_rollover_refuses_on_a_fresh_round(tmp_path):
     assert out["ok"] is False
 
 
-# ---------------------------------------------------------------------------
-# V5: end_gate history / IC, and the config literals the docs cite
-# ---------------------------------------------------------------------------
+
+
+
 def _yearly(count: int, sharpe: float = 2.0) -> list[dict]:
     return [{"year": 2018 + i, "sharpe": sharpe, "pnl": 0.01} for i in range(count)]
 
@@ -363,7 +363,7 @@ def test_v5_ic_retention_warn_threshold_is_region_banded():
     """ASI/JPN with maxTrade=OFF keep 0.70; USA/EUR/GLB drop to 0.50."""
     from wqb_harness.core.models import SimSettings
 
-    # retention 0.60  -> WARN in ASI (band 0.70) but PASS in USA (band 0.50)
+
     checks = [{"name": "INVESTABILITY_CONSTRAINED", "result": "FAIL", "value": 0.60}]
     asia = _sim(yearly_stats=_yearly(5), sharpe=1.0, checks=checks,
                 settings=SimSettings(region="ASI", max_trade="OFF"))
@@ -374,7 +374,7 @@ def test_v5_ic_retention_warn_threshold_is_region_banded():
     assert ia["verdict"] == "WARN" and ia["retention_warn_threshold"] == 0.70
     assert iu["verdict"] == "PASS" and iu["retention_warn_threshold"] == 0.50
 
-    # ASI with maxTrade=ON falls back to the standard 0.50 band.
+
     asia_on = _sim(yearly_stats=_yearly(5), sharpe=1.0, checks=checks,
                    settings=SimSettings(region="ASI", max_trade="ON"))
     assert end_gate(asia_on, channel="RA")["investability"]["verdict"] == "PASS"
@@ -387,7 +387,7 @@ def test_v5_end_gate_unknown_sources_excludes_ic_not_reported():
     assert out["verdict"] == "PASS"
     assert out["unknown_sources"] == []
 
-    # Missing yearly_stats is the real UNKNOWN driver.
+
     no_stats = _sim(yearly_stats=None, sharpe=2.0, checks=[])
     out2 = end_gate(no_stats, channel="RA")
     assert out2["verdict"] == "UNKNOWN"
@@ -396,7 +396,7 @@ def test_v5_end_gate_unknown_sources_excludes_ic_not_reported():
 
 def test_v5_investability_blocks_only_on_a_real_low_reading():
     """CLOSE only when the platform actually returned a low IC sharpe."""
-    # Real low reading via the explicit platform block (not the checks list).
+
     sim = _sim(
         yearly_stats=_yearly(5), sharpe=4.55, checks=[],
         investability_constrained={"result": "FAIL", "sharpe": 0.40},
@@ -411,7 +411,7 @@ def test_v5_investability_not_reported_is_unknown_not_pass():
     sim = _sim(yearly_stats=_yearly(5), sharpe=2.0, checks=[])
     out = end_gate(sim, channel="RA")
     assert out["investability"]["status"] == "IC_NOT_REPORTED"
-    # Silence is an exemption, not a pass-by-inference or a manufactured warning.
+
     assert out["investability"]["verdict"] == "PASS"
 
 
@@ -436,8 +436,8 @@ def test_v5_usa_margin_floor_and_calmar():
 
 
 def test_v5_ppa_thin_margin_is_a_tag_decision_not_a_veto():
-    # USA hard floor 8 -> PPA tag floor max(5, 4) = 5. A 4 bps alpha is vetoed on RA
-    # but only WARNED on PPA: it can still be submitted, just without the tag.
+
+
     ra = evaluate_genius_net_impact("rank(f1)", delay=1, margin_bps=4.0,
                                     turnover=0.20, region="USA", channel="RA")
     ppa = evaluate_genius_net_impact("rank(f1)", delay=1, margin_bps=4.0,
@@ -456,7 +456,7 @@ def test_v5_ppa_margin_above_tag_floor_is_clean():
 
 
 def test_v5_margin_floor_is_region_specific():
-    # 9 bps clears the USA floor (8) but not the DEU floor (15).
+
     usa = evaluate_genius_net_impact("rank(f1)", delay=1, margin_bps=9.0,
                                      turnover=0.20, region="USA")
     deu = evaluate_genius_net_impact("rank(f1)", delay=1, margin_bps=9.0,
@@ -465,9 +465,9 @@ def test_v5_margin_floor_is_region_specific():
     assert any("LOW_FEE_CUSHION" in v for v in deu["vetoes"])
 
 
-# ---------------------------------------------------------------------------
-# V6: the concurrency pool field is the account NAME
-# ---------------------------------------------------------------------------
+
+
+
 def test_v6_pool_field_is_the_account_name(tmp_path):
     """The `pool` field must be the ACCOUNT name, not a ThreadPoolExecutor repr.
 
@@ -497,9 +497,9 @@ def test_v6_pool_field_is_the_account_name(tmp_path):
     assert "ThreadPoolExecutor" not in str(out["pool"])
 
 
-# ---------------------------------------------------------------------------
-# Guard rail: the constitution still fits
-# ---------------------------------------------------------------------------
+
+
+
 def test_constitution_headroom():
     root = Path(__file__).resolve().parent.parent.parent
     size = (root / "AGENTS.md").stat().st_size
@@ -507,9 +507,9 @@ def test_constitution_headroom():
     assert 18_432 - size >= 1_024, "AGENTS.md headroom < 1KB"
 
 
-# ---------------------------------------------------------------------------
-# §2.1 (this revision): PPA eligibility is classifications, never MATCHES_THEMES
-# ---------------------------------------------------------------------------
+
+
+
 def test_ppa_eligibility_reads_classifications_not_the_theme_row():
     from wqb_harness.quality_gate import ppa_eligibility
 
@@ -564,9 +564,9 @@ def test_full_ppa_explicitly_not_eligible_is_rejected():
     assert any("PPA_NOT_ELIGIBLE" in " ".join(r["reasons"]) for r in out["rejected"])
 
 
-# ---------------------------------------------------------------------------
-# §2.2 (this revision): big-dome decay + RN weak warning
-# ---------------------------------------------------------------------------
+
+
+
 def test_dome_decay_closes_but_a_single_bad_year_does_not():
     dome = _sim(sharpe=1.5, yearly_stats=[
         {"year": 2019, "sharpe": 2.2}, {"year": 2020, "sharpe": 2.0},
@@ -609,11 +609,11 @@ def test_atom_uses_the_ra_promote_line_not_a_discounted_one():
 
 
 
-# ---------------------------------------------------------------------------
-# V7 (revision 2, §2.1/§2.2): the four-pool budget, batch-level round caps and
-# the anti-spin brake. Raising a track from 100 to 400 legs is only safe if the
-# counters that stop a spinning track actually count BATCHES, not rows.
-# ---------------------------------------------------------------------------
+
+
+
+
+
 def test_v7_four_pool_budget_values():
     """400 / 80 / 16 / 8, with repair rounds and polish legs agreeing."""
     cfg = load_settings()
@@ -623,8 +623,8 @@ def test_v7_four_pool_budget_values():
     assert sim["default_max_polish_legs_per_seed"] == 16
     assert sim["default_max_diagnose_legs_per_seed"] == 8
     eg = cfg["expression_gate"]
-    # 2 rounds x 8 expressions IS the 16-leg polish cap. They used to disagree
-    # (3 rounds x 8 = 24 legs), so the leg wall always fired first.
+
+
     assert eg["precheck_repair_max_rounds"] == 2
     assert eg["precheck_diagnose_max_variants"] == 8
 
@@ -650,7 +650,7 @@ def test_v7_one_repair_batch_is_one_round_not_eight(tmp_path):
         {"parent_alpha_id": "P1", "channel": "RA", "settings": {"delay": 1}},
         cfg, camp,
     )
-    # One round spent, cap is 2 -> the SECOND surgery is still legal.
+
     assert not any("round cap" in e or "REPAIR_EXHAUSTED" in e for e in errors), errors
 
 
@@ -666,7 +666,7 @@ def test_v7_two_rounds_with_no_progress_is_repair_exhausted(tmp_path):
         cfg, camp,
     )
     assert any("REPAIR_EXHAUSTED" in e for e in errors), errors
-    # The message must say what to DO, not merely that a number was reached.
+
     msg = " ".join(errors)
     assert "explore" in msg or "skeleton" in msg
 
@@ -682,8 +682,8 @@ def test_v7_a_productive_parent_is_capped_but_not_declared_dead(tmp_path):
         {"parent_alpha_id": "P1", "channel": "RA", "settings": {"delay": 1}},
         cfg, camp,
     )
-    # 2 rounds spent -> hard stop, but the parent produced a promotable child, so
-    # calling it exhausted would throw that child away.
+
+
     assert any("round cap" in e for e in errors), errors
     assert not any("REPAIR_EXHAUSTED" in e for e in errors), errors
 
@@ -712,17 +712,17 @@ def test_v7_stall_warn_and_force_pivot(tmp_path):
     assert any("STALL_WARN" in a for a in _stall_brake(stalled)), _stall_brake(stalled)
     pivoted = _camp_with("pivoted", ["DROP_HARD"] * pivot_n)
     assert any("FORCE_PIVOT" in a for a in _stall_brake(pivoted)), _stall_brake(pivoted)
-    # A productive batch RESETS the streak: only the current dry spell counts.
+
     mixed = _camp_with(
         "mixed", ["DROP_HARD"] * (pivot_n - 1) + ["PROMOTE_FULL"] + ["DROP_HARD"],
     )
     assert _stall_brake(mixed) == [], _stall_brake(mixed)
 
-# ---------------------------------------------------------------------------
-# V8 (operator rule): the UNCONFIRMED middle state and its two boundaries.
-#   1. screen() keeps it flowing, but names it PENDING_REVIEW (never a PASS).
-#   2. end_gate / the confirm desk are FAIL-CLOSED on it - no green button.
-# ---------------------------------------------------------------------------
+
+
+
+
+
 PPC_PASS = [{"name": "POWER_POOL_CORRELATION", "result": "PASS", "value": 0.31}]
 
 
@@ -778,8 +778,8 @@ def test_v8_pending_correlation_blocks_confirmation():
         checks=[{"name": "POWER_POOL_CORRELATION", "result": "PENDING"}],
     )
     out = ppa_eligibility(sim)
-    assert out["status"] == "ELIGIBLE"          # the platform DID name it
-    assert out["confirmed"] is False            # but the gate has not finished
+    assert out["status"] == "ELIGIBLE"
+    assert out["confirmed"] is False
 
 
 def test_v8_classification_display_name_also_counts():
@@ -833,8 +833,8 @@ def test_v8_missing_ppa_audit_keeps_a_ppa_button_dark(tmp_path):
                  "prodcorr_A1.json", "robust_A1.json"):
         payload = dict(base)
         if name == "prodcorr_A1.json":
-            # The PPA lane needs the Power-Pool correlation too, otherwise pc_sc
-            # asks for a MEASUREMENT and the card stops at that hop instead.
+
+
             payload["power_pool_corr"] = 0.31
         write_signed_audit(audits / name, payload)
     pack = pack_skeptic(
@@ -854,14 +854,14 @@ def test_v8_missing_ppa_audit_keeps_a_ppa_button_dark(tmp_path):
     card = build_health_card("A1", camp)
     assert card["dimensions"]["ppa"]["status"] == "UNKNOWN"
     assert card["submit_enabled"] is False
-    # With every other dimension green, the ONLY remaining hop is the refresh.
+
     assert "--refresh-ppa" in str(card["next_cmd"]), card["next_cmd"]
 
-# ---------------------------------------------------------------------------
-# V9: three defects found by reviewing the '§6.3 single source of facts' claim.
-# All three are the same shape - a rule that was documented in a comment but
-# never actually enforced - so each test asserts the ENFORCEMENT, not the prose.
-# ---------------------------------------------------------------------------
+
+
+
+
+
 def test_v9_precheck_and_sim_agree_without_any_explicit_db_flag():
     """The exact drift the shared builder exists to prevent.
 
@@ -874,15 +874,15 @@ def test_v9_precheck_and_sim_agree_without_any_explicit_db_flag():
     draft = {"settings": {"region": "USA", "delay": 1, "universe": "TOP3000"},
              "expressions": ["rank(close)"]}
     cfg = load_settings()
-    # Manual precheck: no db, no live flag - the MODE alone must force the store.
+
     manual = build_precheck_kwargs(draft, cfg=cfg, mode="explore")
-    # sim --live: also no db.
+
     in_sim = build_precheck_kwargs(draft, cfg=cfg, live=True, mode="explore")
     assert manual["history_storage"] is not None, (
         "explore precheck skipped the history store: duplicates would be invisible"
     )
     assert in_sim["history_storage"] is not None
-    # probe stays opt-in: a canary is EXPECTED to reproduce known work.
+
     assert build_precheck_kwargs(draft, cfg=cfg, mode="probe")["history_storage"] is None
 
 
@@ -904,7 +904,7 @@ def test_v9_sim_mode_override_reaches_the_dedup_key():
     assert build_precheck_kwargs(
         draft, cfg=cfg, sim_mode_override="FULL"
     )["sim_mode"] == "FULL"
-    # A junk override must not silently rewrite the draft's mode either.
+
     assert build_precheck_kwargs(
         draft, cfg=cfg, sim_mode_override="nonsense"
     )["sim_mode"] == "QUICK"
@@ -949,7 +949,7 @@ def test_v9_diagnose_has_its_own_leg_account(tmp_path):
         camp, draft, channel="RA", live=False, mode="diagnose",
         fingerprint_db=tmp_path / "fp.sqlite",
     )
-    # 5 prior + 4 new > 8 = the diagnose cap.
+
     assert out["ok"] is False, out
     assert out.get("code") == "DIAGNOSE_LEGS_PER_SEED_EXCEEDED", out
     assert out.get("account") == "diagnose_legs_by_parent"
@@ -960,7 +960,7 @@ def test_v9_repair_account_is_not_charged_by_diagnose(tmp_path):
     """The two accounts must not see each other's spending."""
     from wqb_harness.sim_runner import run_sim
 
-    # A seed that already spent its full polish budget must still be diagnosable.
+
     camp = _camp_with_budget(
         tmp_path, polish_legs_by_parent={"P1": 16}, diagnose_legs_by_parent={},
     )
@@ -1002,9 +1002,9 @@ def test_v9_end_gate_rejects_not_eligible_without_running_screen():
     rejected it", but nothing guarantees screen() ever ran - so a factor the
     platform explicitly refused pool entry came back PASS from the exit.
     """
-    # NOT_ELIGIBLE means: the platform DID classify the alpha, and said REGULAR.
-    # (A PASS correlation row alongside REGULAR would be UNCONFIRMED instead -
-    # contradictory evidence, which correctly stays UNKNOWN.)
+
+
+
     sim = _sim(
         alpha_id="NOTELIG", sharpe=1.9, fitness=1.1, turnover=0.2, margin_bps=25.0,
         yearly_stats=_yearly(5),
@@ -1039,7 +1039,7 @@ def test_v9_repair_and_diagnose_caps_come_from_settings_not_a_hardcode(tmp_path)
     from wqb_harness.sim_runner import run_sim
 
     cfg = load_settings()
-    # Shrink the diagnose cap to 2 and prove a 4-leg batch is refused by THAT value.
+
     cfg = json.loads(json.dumps(cfg))
     cfg["simulation"]["default_max_diagnose_legs_per_seed"] = 2
     camp = _camp_with_budget(tmp_path, diagnose_legs_by_parent={})
@@ -1057,12 +1057,12 @@ def test_v9_repair_and_diagnose_caps_come_from_settings_not_a_hardcode(tmp_path)
         fingerprint_db=tmp_path / "fp.sqlite", cfg=cfg,
     )
     assert out.get("code") == "DIAGNOSE_LEGS_PER_SEED_EXCEEDED", out
-    assert out.get("cap") == 2, out           # settings value, not a fallback
+    assert out.get("cap") == 2, out
 
-# ---------------------------------------------------------------------------
-# V10 (revision 3): L1/L2/L3 exit ladder. Each layer must be enforced by CODE,
-# because the whole point is that a spinning agent cannot talk its way past it.
-# ---------------------------------------------------------------------------
+
+
+
+
 def _ledger_at(camp: Path, rows: list[dict]) -> None:
     from wqb_harness.ledger_digest import INDEX_COLUMNS
 
@@ -1149,7 +1149,7 @@ def test_v10_force_pivot_freezes_the_axis_and_precheck_blocks_it(tmp_path):
     assert any("FORCE_PIVOT" in a for a in alerts), alerts
     assert read_frozen(camp), "FORCE_PIVOT must persist the freeze"
 
-    # Same axis (only the window changed - the classic pseudo-mutation): blocked.
+
     same = {"settings": {"region": "USA", "delay": 1, "universe": "TOP3000",
                           "neutralization": "SUBINDUSTRY"},
             "expressions": ["rank(ts_delta(close,77))"]}
@@ -1158,7 +1158,7 @@ def test_v10_force_pivot_freezes_the_axis_and_precheck_blocks_it(tmp_path):
     assert not report.ok
     assert any("axis FROZEN" in e for e in report.batch_errors), report.batch_errors
 
-    # Changing the neutralisation lifts the freeze - the gate forbids tuning, not work.
+
     moved = {"settings": {"region": "USA", "delay": 1, "universe": "TOP3000",
                            "neutralization": "INDUSTRY"},
              "expressions": ["rank(ts_delta(close,77))"]}
@@ -1175,17 +1175,17 @@ def test_sim_atomic_batch_claim_and_write_lock(tmp_path):
     batches = tmp_path / "batches"
     assert _claim_batch_no(batches) == 1
     assert _claim_batch_no(batches) == 2
-    # A genuinely completed batch 1 coexists with the IN_FLIGHT claim for it.
+
     (batches / "batch_001_results.json").write_text("{}", encoding="utf-8")
     assert _claim_batch_no(batches) == 3
-    # Claim files record the atomic IN_FLIGHT state written before any POST.
+
     claim = json.loads((batches / "batch_003_claim.json").read_text(encoding="utf-8"))
     assert claim == {"status": "IN_FLIGHT", "batch": 3}
-    # Deleting an old result must NOT make its number reusable.
+
     (batches / "batch_002_claim.json").unlink()
     assert _claim_batch_no(batches) == 4
-    # The lock is held only around budget/index writes; verify clean
-    # acquire/release for sequential (non-nested) use.
+
+
     with _campaign_write_lock(tmp_path):
         pass
     with _campaign_write_lock(tmp_path):
@@ -1198,15 +1198,15 @@ def test_selfcorr_empty_region_verified_vs_unknown():
 
     cand = _sim()
     pnls = {"OS1": _healthy_pnls(400)}
-    # No candidate PnL -> always UNKNOWN, even when the book is verified empty.
+
     no_pnl = _sim(pnl_series={})
     assert selfcorr(no_pnl, {}, region_book_verified_empty=True)["verdict"] == "UNKNOWN"
 
-    # Empty book WITHOUT proof -> fail-closed UNKNOWN.
+
     unknown = selfcorr(cand, {})
     assert unknown["verdict"] == "UNKNOWN"
 
-    # Verified empty book -> deterministic PASS / 0.0 (empty correlation pool).
+
     passed = selfcorr(cand, {}, region_book_verified_empty=True)
     assert passed["verdict"] == "PASS"
     assert passed["max_corr"] == 0.0
@@ -1214,7 +1214,7 @@ def test_selfcorr_empty_region_verified_vs_unknown():
     assert passed.get("source") == "local_empty_region_book"
     assert passed["missing_count"] == 0
 
-    # A real OS book still takes the normal vectorized path.
+
     assert selfcorr(cand, pnls)["verdict"] in {"PASS", "REJECT"}
 
 
@@ -1227,14 +1227,14 @@ def test_v10_stall_target_axis_is_majority_non_frozen(tmp_path):
 
     camp = tmp_path / "c"
     camp.mkdir()
-    # Pre-freeze one axis whose key sorts BEFORE the live majority axis.
-    frozen_expr = "rank(ts_delta(close, 5))"     # field close, topology rank->ts_delta
+
+    frozen_expr = "rank(ts_delta(close, 5))"
     live_expr = "rank(ts_corr(volume, returns, 20))"
     frozen_sig = axis_signature(frozen_expr, {"neutralization": "SUBINDUSTRY"})
     freeze_axis(camp, frozen_sig, reason="pre-existing", batch_range="0", stall_batches=5)
     frozen_key = axis_key(frozen_sig)
 
-    # Each batch: 3 legs on the live axis (majority) + 1 stale frozen leg.
+
     rows = []
     for b in range(1, 6):
         for i in range(3):
@@ -1248,10 +1248,10 @@ def test_v10_stall_target_axis_is_majority_non_frozen(tmp_path):
     alerts = _stall_brake(camp)
     assert any("FORCE_PIVOT" in a for a in alerts), alerts
     axes = read_frozen(camp)
-    # Only the majority axis is newly frozen; no duplicate freeze of the old one.
+
     live_keys = {axis_key(axis_signature(live_expr, {"neutralization": "INDUSTRY"}))}
     assert any(a["key"] in live_keys for a in axes), (frozen_key, axes)
-    assert len(axes) == 2, axes  # original frozen + majority, not the frozen minority
+    assert len(axes) == 2, axes
 
 
 def test_v10_stall_streak_is_per_axis_not_campaign_global(tmp_path):
@@ -1266,7 +1266,7 @@ def test_v10_stall_streak_is_per_axis_not_campaign_global(tmp_path):
 
     camp = tmp_path / "c"
     camp.mkdir()
-    # Axis A: 5 stalled batches, all rank(ts_delta(close,...)) / SUBINDUSTRY.
+
     rows = [
         {"alpha_id": f"A{i}", "expression": "rank(ts_delta(close,5))",
          "neutralization": "SUBINDUSTRY", "next_action": "DROP_WEAK",
@@ -1278,8 +1278,8 @@ def test_v10_stall_streak_is_per_axis_not_campaign_global(tmp_path):
     assert any("FORCE_PIVOT" in a for a in alerts), alerts
     assert len(read_frozen(camp)) == 1
 
-    # Miner honestly pivots to axis B (different field family AND skeleton) and
-    # has ONE unproductive batch. It must NOT be frozen -- new axis, streak 0.
+
+
     rows.append({"alpha_id": "B1", "expression": "rank(ts_corr(volume, returns, 20))",
                  "neutralization": "INDUSTRY", "next_action": "DROP_WEAK",
                  "mode": "explore", "batch": "6"})
@@ -1288,7 +1288,7 @@ def test_v10_stall_streak_is_per_axis_not_campaign_global(tmp_path):
     assert not any("FORCE_PIVOT" in a for a in alerts), alerts
     assert len(read_frozen(camp)) == 1, "fresh axis must not be frozen on batch 1"
 
-    # Only after 5 stalled batches on axis B does it freeze too.
+
     for i in range(7, 11):
         rows.append({"alpha_id": f"B{i}", "expression": "rank(ts_corr(volume, returns, 20))",
                      "neutralization": "INDUSTRY", "next_action": "DROP_WEAK",
@@ -1307,8 +1307,8 @@ def test_v10_near_gate_repair_is_exempt_from_the_stall(tmp_path):
     camp.mkdir()
     rows = [{"alpha_id": "P1", "expression": "rank(close)", "mode": "explore",
              "next_action": "NEXT_ROUND_REPAIR", "batch": "1"}]
-    # ONE repair batch (inside the 2-round budget) plus stalled explores: the parent
-    # is still being worked, so this is not a stall.
+
+
     rows.append({"alpha_id": "C2", "parent_alpha_id": "P1",
                  "expression": "rank(close)", "mode": "repair",
                  "next_action": "DROP_WEAK", "batch": "2"})
@@ -1319,8 +1319,8 @@ def test_v10_near_gate_repair_is_exempt_from_the_stall(tmp_path):
     _ledger_at(camp, rows)
     assert _stall_brake(camp) == [], _stall_brake(camp)
 
-    # Once the parent has burned BOTH rounds with nothing to show, it is exhausted and
-    # the exemption must stop applying - otherwise a dead seed masks a dead axis.
+
+
     rows.append({"alpha_id": "C3", "parent_alpha_id": "P1",
                  "expression": "rank(close)", "mode": "repair",
                  "next_action": "DROP_WEAK", "batch": "3"})
@@ -1364,7 +1364,7 @@ def test_v10_confirm_dead_is_the_only_way_to_flip_confirmed(tmp_path, monkeypatc
         encoding="utf-8",
     )
     monkeypatch.setattr(sg, "DEAD_PATHS_FILE", dp)
-    # Before confirmation it is a CANDIDATE, so precheck only warns.
+
     assert sg.dead_path_status(dp.read_text(encoding="utf-8").splitlines()[0]) == "FROZEN_CANDIDATE"
     assert sg.dead_path_hits(["rank(close)"]) == [("FROZEN_CANDIDATE", "close")]
     assert sg.confirm_dead(tmp_path, "B1") == 0
@@ -1387,11 +1387,11 @@ def test_v10_legacy_dead_rows_warn_but_do_not_block(tmp_path, monkeypatch):
     assert sg.dead_path_status(dp.read_text(encoding="utf-8").splitlines()[0]) == "LEGACY"
     assert sg.dead_path_hits(["rank(close)"]) == [("LEGACY", "close")]
 
-# ---------------------------------------------------------------------------
-# V11: three defects that made GLB measurement and the whole robust stage
-# unreachable. Each is a "hard-wired bound that is shorter than reality" bug, so
-# each test asserts the BOUND, not just the happy path.
-# ---------------------------------------------------------------------------
+
+
+
+
+
 def test_v11_corr_polling_uses_the_whole_time_budget():
     """A GLB corr takes 30-120s; the old 4-attempt cap gave up after ~21s.
 
@@ -1422,14 +1422,14 @@ def test_v11_corr_polling_uses_the_whole_time_budget():
         def get(self, url, **kw):
             self.calls += 1
             if self.calls <= self.empty_calls:
-                # Still-computing: explicit max:null with NO records key. A 200
-                # carrying records=[] and max=null is now a SETTLED empty pool
-                # (two reads settle it), so it cannot model "still computing".
+
+
+
                 return _Resp({"schema": {"max": None}})
             return _Resp({"schema": {"max": 0.31}, "records": []})
 
-    # 8 empty answers is well past the old max_retries=4: this is the exact case
-    # that used to surface as NEEDS_EVIDENCE on a healthy GLB factor.
+
+
     http = _Http(empty_calls=8)
     out = _poll_corr_endpoint(http, "/alphas/X/correlations/self", max_wait_s=60.0)
     assert out["schema"]["max"] == 0.31
@@ -1491,7 +1491,7 @@ def test_v11_robust_still_rejects_a_foreign_expression_and_an_off_grid_decay(tmp
                "expressions": ["rank(ts_mean(volume, 40))"]}
     assert _robust_mode_errors(foreign, cfg, camp), "robust must stay a closed set"
 
-    # Bare parent expression, but a decay the platform will never be tested at.
+
     off = {"parent_alpha_id": "P1",
            "settings": {"region": "USA", "delay": 1, "decay": 999},
            "expressions": [expr]}
@@ -1504,10 +1504,10 @@ def test_v11_robust_decay_points_may_submit_one_expression():
     from wqb_harness.core.batch_policy import chunk_expressions
     from wqb_harness.core.wqb_adapter import BatchSizeError, WQBAdapter
 
-    # The ordinary packer still refuses a single expression...
+
     with pytest.raises(Exception):
         chunk_expressions(["rank(close)"], 10, min_size=2)[0][0]
-    # ...and the adapter still refuses it unless the caller opted in.
+
     import inspect
 
     sig = inspect.signature(WQBAdapter.__init__)
@@ -1543,7 +1543,7 @@ def test_v11_empty_selfcorr_payload_records_unknown_not_a_crash(tmp_path, monkey
             pass
 
         def check_self_correlation(self, alpha_id):
-            # Exactly what the real parser does for an empty payload.
+
             raise ValueError("Empty production correlation DataFrame (NEEDS_EVIDENCE)")
 
     monkeypatch.setattr(adapter_mod, "WQBAdapter", _FakeAdapter)
@@ -1557,7 +1557,7 @@ def test_v11_empty_selfcorr_payload_records_unknown_not_a_crash(tmp_path, monkey
         "gate", "selfcorr", "--alpha-id", "G1", "--campaign", str(camp),
         "--channel", "RA", "--live",
     ])
-    # The command must COMPLETE (with a non-PASS verdict), not blow up.
+
     assert rc in (0, 1), rc
     audit = camp / "audits" / "selfcorr_G1.json"
     assert audit.is_file(), "an empty payload must still leave a signed sidecar"
@@ -1566,5 +1566,5 @@ def test_v11_empty_selfcorr_payload_records_unknown_not_a_crash(tmp_path, monkey
     ok, payload, why = verify_signed_audit(audit)
     assert ok, why
     assert str(payload.get("verdict")).upper() == "UNKNOWN"
-    # And it must NOT carry a fabricated number.
+
     assert payload.get("max_corr") is None

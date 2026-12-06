@@ -120,9 +120,9 @@ def atomic_write_text(target_path: Path, content: str) -> None:
     target_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = target_path.with_name(f".{target_path.name}.{uuid.uuid4().hex[:6]}.tmp")
     try:
-        # P2-5: newline="" keeps the payload byte-exact. Python's text mode rewrites
-        # "\n" -> "\r\n" on Windows, which silently turned every generated .md
-        # (and every signed audit body) into a CRLF file.
+
+
+
         tmp_path.write_text(content, encoding="utf-8", newline="")
         os.replace(tmp_path, target_path)
     finally:

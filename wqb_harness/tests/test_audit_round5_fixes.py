@@ -58,7 +58,7 @@ def test_explore_allows_two_window_variants(tmp_path):
         channel="RA", cfg={}, fingerprint_db=str(tmp_path / "fp.sqlite"), mode="explore",
         allow_ppa_dual=True,
     )
-    # The first two share a skeleton; neither may be individually rejected for it.
+
     assert report.items[0].ok is True
     assert report.items[1].ok is True, report.items[1].errors
 
@@ -85,7 +85,7 @@ def test_os_gap_reads_nested_settings():
     ]
     snap = os_gap_snapshot(alphas)
     assert snap["N"] == 1
-    # A nested region must not collapse to UNK.
+
     assert "DEU" in snap["pure_ppa_by_region"] or snap["S_A"] == 0.0
 
 

@@ -98,24 +98,24 @@ def preflight_check_alpha(
         "status": str(status or ""),
         "fail_ra_count": fail_cnt,
         "prod_corr": pc,
-        # A2: a ProdCorr from another day is not evidence (KB 44790178030487).
+
         "prod_corr_at": pc_at,
         "prod_corr_fresh": is_prod_corr_fresh(pc, pc_at, full_cfg),
         "review_json": review_raw,
         "slot_type": str(slot_type or "RA").upper(),
     }
     errors: list[str] = []
-    # A1: 4 regular + 1 Super per platform day; refuse when the ledger is full so we
-    # never burn a failed submit against a closed slot.
+
+
     daily_regular_cap = int((full_cfg.get("submit") or {}).get("daily_regular_slots", 4))
     used_regular = 0
     try:
-        # P0-1: the allowance is ACCOUNT-WIDE and the day is the platform's US-Eastern
-        # day. Counting per-region on a UTC date is how 8 submissions fit into "4 slots".
+
+
         used_regular = storage.submission_slots_used(
             quota_date=QuotaGuard(storage, full_cfg).today(), slot_kind="REGULAR"
         )
-    except Exception:  # pragma: no cover - storage without the ledger
+    except Exception:
         used_regular = 0
     over_cap = daily_regular_cap > 0 and used_regular >= daily_regular_cap
     if over_cap and not authorize_extra_slot:
@@ -125,7 +125,7 @@ def preflight_check_alpha(
             "(pass --authorize-extra-slot to override)"
         )
     elif over_cap and authorize_extra_slot:
-        # Explicit human authorization wins, but it is surfaced, not silent.
+
         logger.warning(
             "[submit-alpha] authorized over-quota submit for %s: %d/%d regular slots used",
             alpha_id,
@@ -143,8 +143,8 @@ def preflight_check_alpha(
     pc_ceiling = pc_hard_max(full_cfg)
     self_corr_ceiling = self_corr_hard_max(full_cfg)
     if not skip_pc_check and not row_dict["prod_corr_fresh"]:
-        # A2: an expired -- or never stamped -- ProdCorr is not proof, even when the
-        # number itself looks good. The platform re-measures, so must we.
+
+
         detail = "missing" if pc is None else f"{float(pc):.4f} measured at {pc_at}"
         errors.append(
             f"prod_corr is stale or missing ({detail}); re-measure within "
@@ -170,10 +170,10 @@ def preflight_check_alpha(
 
     if row_dict["expression"]:
         gc = gate_config_from_cfg(full_cfg)
-        # ``--allow-ppa-route`` used to mean "skip the gate" (eff_slot=None), which is
-        # backwards: the alpha is still force-routed to Power Pool either way. It now
-        # means "I acknowledge this alpha is PPA-routed and want it submitted as PPA",
-        # so the expression is validated against the PPA lane instead of being unchecked.
+
+
+
+
         eff_slot = "PPA" if allow_ppa_route else row_dict["slot_type"]
         gr = check_expression(
             row_dict["expression"],
@@ -188,9 +188,9 @@ def preflight_check_alpha(
         )
         if not gr.ok:
             errors.extend(gr.errors)
-            # L1: lesson 61 is adjudicated HERE, at the submit exit - the only place
-            # that knows the remaining PPA / ATOM quota. During search the same shape
-            # was merely tagged, precisely so the expression kept its attribution.
+
+
+
             if not allow_ppa_route and any(
                 "Lesson 61" in e or "force-routed to PPA" in e for e in gr.errors
             ):
@@ -200,9 +200,9 @@ def preflight_check_alpha(
                     "orthogonal second leg / >8 unique operators first"
                 )
 
-    # BUG-01 + margin evidence: Genius Net-Impact is a HARD pre-submit gate (fail closed).
-    # A NULL margin means the platform never reported one, so the fee cushion cannot be
-    # evaluated; that is missing evidence, not a free pass.
+
+
+
     if row_dict["expression"] and not bypass_genius_gate:
         if row_dict.get("margin") is None:
             errors.append(
@@ -214,9 +214,9 @@ def preflight_check_alpha(
         genius_res = evaluate_genius_net_impact(
             row_dict["expression"],
             delay=row_dict["delay"],
-            # Unknown margin is MISSING EVIDENCE, not a 0 bps fee cushion: pass None so
-            # the gate does not veto on data we never had (evidence-completeness and
-            # prod_corr checks gate that separately).
+
+
+
             margin_bps=(
                 normalize_margin_bps(row_dict["margin"])
                 if row_dict.get("margin") is not None
@@ -226,12 +226,12 @@ def preflight_check_alpha(
             prod_corr=float(pc) if pc is not None else None,
             self_corr=(float(row_dict["self_corr"]) if row_dict.get("self_corr") is not None else None),
             pc_hard_max=pc_ceiling,
-            # Bug 4 fix: omitting this fell back to the 0.70 default, so the submitter
-            # silently accepted anything the ranker had already rejected at 0.50.
+
+
             self_corr_hard_max=self_corr_ceiling,
-            # V5: the fee cushion is per REGION and per CHANNEL. Without these the
-            # gate compared a DEU alpha against a USA floor and could not tell a
-            # PPA tag decision from a submission veto.
+
+
+
             region=str(row_dict.get("region") or "USA"),
             channel=str(row_dict.get("channel") or "RA"),
             cfg=cfg,
@@ -252,7 +252,7 @@ def _normalize_turnover(raw: Any) -> float | None:
         val = float(raw)
     except (TypeError, ValueError):
         return None
-    if val != val:  # NaN
+    if val != val:
         return None
     return val / 100.0 if val > 2.0 else val
 
@@ -304,9 +304,9 @@ def pure_ppa_cap_blocked(
     for aid, cs in classifications.items():
         if "POWER_POOL:POWER_POOL_ELIGIBLE" not in cs:
             continue
-        if "DATA_USAGE:SINGLE_DATA_SET" in cs:  # ATOM+PPA dual is exempt
+        if "DATA_USAGE:SINGLE_DATA_SET" in cs:
             continue
-        if "REGULAR:REGULAR" in cs:            # PPA+RA is NOT pure PPA
+        if "REGULAR:REGULAR" in cs:
             continue
         reg = str(region_by_alpha.get(aid, "UNK")).upper()
         pure[reg] += 1
@@ -317,9 +317,9 @@ def pure_ppa_cap_blocked(
                 if "PURE_PPA" in notes.upper():
                     pure[str(row.get("region") or "UNK").upper()] += 1
         except Exception:
-            pass  # ledger is an overlay; never fabricate a pass on error
-    # P2-3: strictly greater. Nine already submitted plus this batch's single
-    # pure-PPA alpha fills the tenth legal monthly slot; >= rejected it one short.
+            pass
+
+
     return any(n > cap for n in pure.values())
 
 
@@ -350,11 +350,11 @@ def submit_authorized_alphas(
     full_cfg = cfg if cfg is not None else load_settings()
     outcomes: list[SubmitOutcome] = []
     try:
-        # P0-1: one US-Eastern day for every ledger write in this call. The old code
-        # let submit.py fall back to the UTC date, so between 08:00 and 13:00 Beijing
-        # the CLI and the ledger disagreed about which day it was.
+
+
+
         quota_day: str | None = QuotaGuard(storage, full_cfg).today()
-    except Exception:  # pragma: no cover - storage without the ledger
+    except Exception:
         quota_day = None
 
     def _ledger(aid_s: str, region: str, outcome: str, *, http_status: int | None = None,
@@ -369,7 +369,7 @@ def submit_authorized_alphas(
                 http_status=http_status,
                 notes=notes,
             )
-        except Exception as ledger_exc:  # pragma: no cover - defensive
+        except Exception as ledger_exc:
             logger.warning("[submit-alpha] ledger write failed for %s: %s", aid_s, ledger_exc)
 
     _classes = classifications or {}
@@ -410,9 +410,9 @@ def submit_authorized_alphas(
 
         adapter._ensure_session()
         before_tags: list[str] = []
-        live_detail: dict[str, Any] = {}  # safe default for the classification fallback
+        live_detail: dict[str, Any] = {}
         if hasattr(adapter, "http") and hasattr(adapter.http, "request"):
-            # Live pre-submit recheck against platform + 3-part description PATCH
+
             try:
                 live_detail = get_simulation_result_json(adapter.http, aid_s)
                 if isinstance(live_detail, dict) and live_detail:
@@ -450,8 +450,8 @@ def submit_authorized_alphas(
                     if before_tags:
                         after_patch = get_simulation_result_json(adapter.http, aid_s)
                         if isinstance(after_patch, dict) and after_patch:
-                            # BUG-07: detect PARTIAL tag loss too (the old check only fired
-                            # when the platform wiped the whole tag list).
+
+
                             after_tags = [str(t) for t in (after_patch.get("tags") or []) if t]
                             after_set = set(after_tags)
                             missing_tags = {t for t in before_tags if t not in after_set}
@@ -466,8 +466,8 @@ def submit_authorized_alphas(
                                         f"(missing={sorted(missing_tags)})"
                                     )
                 except Exception as exc:
-                    # A description is part of the submission contract (AQP scores it).
-                    # Never submit silently without the requested description.
+
+
                     msg = f"description PATCH failed for {aid_s}: {exc}"
                     outcome.errors.append(msg)
                     logger.warning("[submit-alpha] %s", msg)
@@ -479,9 +479,9 @@ def submit_authorized_alphas(
         try:
             res = submit_alpha_request(adapter.http, aid_s)
         except Exception as exc:
-            # A5: the POST may already have been accepted before the connection died,
-            # so the slot is AMBIGUOUS rather than free - never silently retry a submit
-            # (KB 44464976726167: "提交后断网或超时，标记 AMBIGUOUS").
+
+
+
             msg = f"submit POST failed/uncertain for {aid_s}: {exc}"
             outcome.errors.append(msg)
             outcome.platform_status = "AMBIGUOUS"
@@ -507,12 +507,12 @@ def submit_authorized_alphas(
                         "UPDATE alphas_record SET status = 'APPROVED' WHERE alpha_id = ?",
                         (aid_s,),
                     )
-                # A1: book the consumed regular submission slot.
-                # P1-4: tag pure-PPA rows so the monthly cap can see history;
-                # prefer region_by_alpha over the local record.
+
+
+
                 _cs = (classifications or {}).get(aid_s, set())
-                # P2: CLI callers may omit classifications; fall back to the live
-                # platform detail already fetched above.
+
+
                 if not _cs and isinstance(live_detail, dict):
                     _cs = {
                         str((c or {}).get("id", ""))
@@ -547,9 +547,9 @@ def submit_authorized_alphas(
                         )
                         outcome.recorded_fields = fields
             else:
-                # P0-1: the platform answered 200/201 but the alpha is not verifiably
-                # ACTIVE. The POST may have consumed a slot, so booking NOTHING here is
-                # exactly the double-spend hole A5 exists to close.
+
+
+
                 outcome.platform_status = "AMBIGUOUS"
                 outcome.notes.extend(v.notes)
                 outcome.notes.append(
@@ -564,8 +564,8 @@ def submit_authorized_alphas(
                     notes=f"unverified after HTTP {http_status}: {v.platform_status}",
                 )
         elif http_status in (409, 429) or http_status >= 500:
-            # The platform refused or errored without telling us the outcome: the slot
-            # may or may not be consumed, so record it as AMBIGUOUS (A5).
+
+
             outcome.platform_status = "AMBIGUOUS"
             outcome.errors.append(f"POST /alphas/{aid_s}/submit returned HTTP {http_status}")
             _ledger(

@@ -37,8 +37,8 @@ def _today() -> str:
 
 
 def _read_state(storage: StorageManager) -> dict[str, Any]:
-    # daemon_state has no public accessor on StorageManager (QuotaGuard keeps private
-    # helpers), so the two key/value calls are done directly here.
+
+
     try:
         with storage._connect() as conn:
             row = conn.execute(
@@ -66,7 +66,7 @@ def _write_state(storage: StorageManager, state: dict[str, Any]) -> None:
                 "updated_at = CURRENT_TIMESTAMP",
                 (_STATE_KEY, json.dumps(state)),
             )
-    except Exception:  # pragma: no cover - bookkeeping must never break the conductor
+    except Exception:
         logger.debug("[reroute] could not persist reroute state")
 
 
@@ -198,7 +198,7 @@ def candidate_pool(
             if ds and ds not in seen:
                 seen.add(ds)
                 ordered.append(ds)
-    except Exception:  # pragma: no cover - cache may be absent on a cold DB
+    except Exception:
         pass
     return ordered
 

@@ -9,7 +9,7 @@ def test_export_creates_md_mirror(tmp_path: Path) -> None:
     (kb / "decision_trees" / "TREE.md").write_text("# tree", encoding="utf-8")
     (kb / "memory").mkdir()
     (kb / "memory" / "NOTE.md").write_text("# note", encoding="utf-8")
-    (kb / "cache.db").write_bytes(b"x" * 100)  # must be skipped
+    (kb / "cache.db").write_bytes(b"x" * 100)
     dest = tmp_path / "export"
 
     first = export_kb_markdown(kb_dir=kb, export_dir=dest)

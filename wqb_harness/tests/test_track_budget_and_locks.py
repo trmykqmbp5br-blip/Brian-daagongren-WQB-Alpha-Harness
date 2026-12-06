@@ -68,7 +68,7 @@ def test_probe_cumulative_cap_rejects_second_batch(tmp_path):
     camp.mkdir()
     draft = tmp_path / "probe_d.json"
     _draft(draft, ["rank(close)", "rank(volume)"])
-    # first probe batch already used all 2 legs
+
     _write_budget(camp, {"max_legs": 100, "used_legs": 2, "probe_legs": 2,
                          "max_probe_legs": 2, "max_polish_legs_per_seed": 8})
     result = run_sim(camp, draft, adapter=_Boom(), live=True, mode="probe")
@@ -92,7 +92,7 @@ def test_probe_cap_allows_first_batch_within_limit(tmp_path):
     _write_budget(camp, {"max_legs": 100, "used_legs": 0, "probe_legs": 0,
                          "max_probe_legs": 2, "max_polish_legs_per_seed": 8})
     result = run_sim(camp, draft, adapter=_Noop(), live=True, mode="probe")
-    # It may fail later (precheck/submit) but MUST NOT be rejected by the probe cap.
+
     assert not (result.get("code") == "PROBE_LEGS_EXHAUSTED")
 
 
@@ -107,8 +107,8 @@ def test_rollover_round_keeps_probe_ledger_campaign_wide(tmp_path):
     r = rollover_round(camp)
     assert r["ok"] is True
     after = _read_budget(camp)
-    assert after["used_legs"] == 0          # per-round counter reset
-    assert after["probe_legs"] == 2         # campaign-wide probe fact preserved
+    assert after["used_legs"] == 0
+    assert after["probe_legs"] == 2
 
 
 def test_sim_requires_explicit_live_or_dry_run(tmp_path, capsys):
@@ -137,7 +137,7 @@ def test_dry_run_refused_when_campaign_has_real_records(tmp_path):
 
     camp = tmp_path / "real_campaign"
     (camp / "batches").mkdir(parents=True)
-    # A real (non-DRY) alpha id in alpha-index.tsv marks this campaign as live.
+
     (camp / "alpha-index.tsv").write_text(
         "alpha_id\tsharpe\nREAL12345\t1.5\n", encoding="utf-8"
     )
@@ -165,7 +165,7 @@ def test_probe_with_parent_alpha_id_is_exempt_from_probe_cap(tmp_path):
         "expressions": ["rank(close)", "rank(volume)"],
         "parent_alpha_id": "PARENT123",
     }), encoding="utf-8")
-    # probe ledger already exhausted -> a plain probe would be rejected
+
     _write_budget(camp, {"max_legs": 100, "used_legs": 2, "probe_legs": 2,
                          "max_probe_legs": 2, "max_polish_legs_per_seed": 8})
     result = run_sim(camp, draft, adapter=_Boom(), live=True, mode="probe")

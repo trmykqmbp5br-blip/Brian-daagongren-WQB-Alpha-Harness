@@ -18,9 +18,9 @@ from wqb_harness.core.config import PACKAGE_ROOT
 
 logger = logging.getLogger(__name__)
 
-# Poll backoff ramp (seconds) used only when the platform sends no Retry-After.
-# 1s -> 60s keeps a fast simulation responsive while capping a 30-minute one at
-# roughly 60 GETs instead of ~1800 (KB 44315363826071 / 33770224526999).
+
+
+
 _POLL_RAMP: tuple[float, ...] = (1.0, 2.0, 5.0, 10.0, 20.0, 30.0, 60.0)
 BRAIN_API_URL = "https://api.worldquantbrain.com"
 
@@ -101,19 +101,19 @@ class BrainHttp:
         self.policy = policy
         self.cfg = cfg
         self._sleep = sleep_fn or time.sleep
-        # True when sleep is injected, so the poll loop uses it verbatim instead of
-        # the interruptible Event wait (keeps the test/fake seam working).
+
+
         self._custom_sleep = sleep_fn is not None
         self._recorder = recorder
-        self._session: Any = None  # lazily created on first request
+        self._session: Any = None
         self._auth_lock = __import__("threading").Lock()
-        # Cooperative poll cancellation. A batch that aborts on one child's timeout
-        # must not leave sibling pollers sleeping out their full 30-minute budget:
-        # concurrent.futures joins every worker at interpreter shutdown, so the
-        # process used to hang AFTER printing the traceback (measured: main thread
-        # parked in _python_exit -> Thread.join, one child still in BrainHttp.poll).
+
+
+
+
+
         self._poll_abort = __import__("threading").Event()
-        self._auth_generation: int = 0  # bumped on each reauth for 401 storm dedup
+        self._auth_generation: int = 0
         http_cfg = cfg.get("http", {})
         self._quota_markers = list(http_cfg.get(
             "quota_exceeded_markers", ["SIMULATION_LIMIT", "daily limit", "quota"]
@@ -181,8 +181,8 @@ class BrainHttp:
                 if reauth_done:
                     raise WQBAuthError("Authentication failed after re-authentication")
                 with self._auth_lock:
-                    # Only re-login if no sibling already refreshed the session
-                    # since this failing request was dispatched (401 storm dedup).
+
+
                     if self._auth_generation == gen_before:
                         self.reauthenticate()
                     reauth_done = True
@@ -238,7 +238,7 @@ class BrainHttp:
         helper = getattr(session, "request", None)
         if callable(helper):
             return helper(method, url, **kw)
-        # Fallback for simple fake sessions used in tests.
+
         fn = getattr(session, method.lower(), None)
         if fn is None:
             raise WQBHttpError("Session has no method " + method)
@@ -300,9 +300,9 @@ class BrainHttp:
             if abort.is_set():
                 raise WQBPollAborted("Poll cancelled: " + str(url))
             resp = self.request("GET", url)
-            # Only a NUMERIC progress participates. A missing/malformed value means
-            # the endpoint does not report progress (most endpoints do not), which
-            # must never be mistaken for a stalled one.
+
+
+
             try:
                 payload = resp.json()
             except Exception:
@@ -330,9 +330,9 @@ class BrainHttp:
                 raise WQBPollTimeoutError(
                     "Poll timed out after " + str(max_wait_s) + "s: " + str(url)
                 )
-            # Interruptible wait: a real poll sleeps on the abort Event so a sibling
-            # failure frees this thread immediately instead of parking it for the
-            # full budget. An injected sleep_fn keeps its role (tests / fakes).
+
+
+
             if getattr(self, "_custom_sleep", False):
                 self._sleep(wait)
                 if abort.is_set():

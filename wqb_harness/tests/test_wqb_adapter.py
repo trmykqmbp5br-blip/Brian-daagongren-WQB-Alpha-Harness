@@ -90,7 +90,7 @@ def test_multi_simulation_parses_results_and_margin_bps(tmp_path: Path) -> None:
                     "sharpe": 1.2 + idx * 0.1,
                     "fitness": 0.9,
                     "turnover": 0.15,
-                    "margin": 0.0012,  # 12 bps
+                    "margin": 0.0012,
                     "longCount": 120,
                     "shortCount": 110,
                     "checks": [{"name": "LOW_SHARPE", "result": "PASS"}],
@@ -140,18 +140,18 @@ def test_prod_corr_lock_enforces_300s_cooldown(tmp_path: Path) -> None:
     lock_file = tmp_path / "prod_corr_last_time.lock"
     lock = ProdCorrLock(lock_path=lock_file, cooldown_seconds=300.0, time_fn=fake_time, sleep_fn=fake_sleep)
 
-    # First call proceeds immediately
+
     waited_1 = lock.acquire()
     assert waited_1 == pytest.approx(0.0)
     assert sleeps == []
 
-    # Second call 50s later must wait 250s
+
     clock[0] += 50.0
     waited_2 = lock.acquire()
     assert waited_2 == pytest.approx(250.0)
     assert sleeps == [pytest.approx(250.0)]
 
-    # Third call 305s after the second slot proceeds immediately
+
     clock[0] += 305.0
     waited_3 = lock.acquire()
     assert waited_3 == pytest.approx(0.0)
@@ -194,9 +194,9 @@ def test_check_prod_correlation_triggers_lock_and_parses_max(tmp_path: Path) -> 
     )
 
     val1 = adapter.check_prod_correlation("ABC12345")
-    # A normal 200 without rate-limit headers no longer leaves a 300s dead lock:
-    # the lock reserves a short adaptive spacing (10s), so after 10s the next
-    # call proceeds immediately instead of sleeping 290s.
+
+
+
     clock[0] += 10.0
     val2 = adapter.check_prod_correlation("ABC12345")
 
@@ -215,11 +215,11 @@ def test_phase1_forbids_submit_alpha_and_gates_mark_blue(tmp_path: Path) -> None
     sess = _FakeSession(routes)
     adapter = WQBAdapter(data_dir=tmp_path, session=sess, legacy_root=tmp_path)
 
-    # Default: refused, and NOTHING is sent to the platform.
+
     assert adapter.mark_alpha_blue("ABC12345", "Verified hypothesis") is False
     assert sess.calls == []
 
-    # Explicit per-call authorization (what the review console passes) goes through.
+
     assert (
         adapter.mark_alpha_blue("ABC12345", "Verified hypothesis", i_authorize_color_write=True)
         is True
@@ -239,7 +239,7 @@ def test_get_operators_caches_to_registry_json(tmp_path: Path) -> None:
     assert first == ops
     assert second == ops
     assert (tmp_path / "operators_registry.json").is_file()
-    assert len(sess.calls) == 1  # Second call served from disk cache
+    assert len(sess.calls) == 1
 
 
 def test_parse_helpers_handle_dataframe_from_legacy_ace_lib() -> None:
@@ -286,10 +286,10 @@ def test_sync_os_alphas_populates_pnl_and_field_usage(tmp_path: Path) -> None:
     assert synced == 1
     assert storage.get_os_pnls("USA") == {"OS999999": {"2025-01-02": 10.0, "2025-01-03": 18.0}}
 
-    # Second call should be incremental (0 newly synced when fresh)
+
     assert adapter.sync_os_alphas("USA", storage, stale_days=7) == 0
 
-    # Backdate updated_at by 10 days -> stale_days=7 should automatically refresh it
+
     with storage._connect() as conn:
         conn.execute("UPDATE os_alphas_pnl SET updated_at = '2026-01-01 00:00:00' WHERE alpha_id = 'OS999999'")
     assert adapter.sync_os_alphas("USA", storage, stale_days=7) == 1
@@ -298,12 +298,12 @@ def test_sync_os_alphas_populates_pnl_and_field_usage(tmp_path: Path) -> None:
 def test_authenticate_uses_clean_auth_module(tmp_path: Path) -> None:
     from wqb_harness.core.wqb_adapter import WQBAuthError
 
-    # No credentials configured -> fast fail (legacy modules are ignored).
+
     adapter_fast = WQBAdapter(data_dir=tmp_path, legacy_root=tmp_path, config={})
     with pytest.raises(WQBAuthError):
         adapter_fast.authenticate()
 
-    # An injected authenticated session is reused as-is.
+
     fake_session = _FakeSession({})
     adapter_ok = WQBAdapter(data_dir=tmp_path, session=fake_session, legacy_root=tmp_path)
     assert adapter_ok.authenticate() is True

@@ -36,7 +36,7 @@ def test_review_flow(tmp_path: Path) -> None:
     db = tmp_path / "wqb_dry_run_state.db"
     st = StorageManager(db_path=db, config=cfg)
     settings = SimSettings(region="USA", universe="TOP3000", delay=1, neutralization="SUBINDUSTRY")
-    from wqb_harness.confirmation_desk import build_health_card  # noqa: F401
+    from wqb_harness.confirmation_desk import build_health_card
     from wqb_harness.core.task_exchange import write_signed_audit
     from wqb_harness.skeptic_gate import pack_skeptic, save_verdict, validate_verdict
 
@@ -46,7 +46,7 @@ def test_review_flow(tmp_path: Path) -> None:
             dataset_id="d",
         )
         st.update_alpha_audit_result(alpha_id=aid, status="PENDING_REVIEW")
-        # Step 8B: approve now requires a server-side green five-dimension card.
+
         camp = PACKAGE_ROOT.parent / "campaigns" / f"test_{aid}"
         audits = camp / "audits"
         audits.mkdir(parents=True, exist_ok=True)

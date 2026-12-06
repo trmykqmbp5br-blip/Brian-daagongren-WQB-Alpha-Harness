@@ -69,7 +69,7 @@ def test_web_console_serves_ui_overview_kb_editor_and_zero_key_job_flow(tmp_path
     token = ctx.token
 
     try:
-        # 1. Serve dark-theme HTML UI & health check; token injected into HTML
+
         st_html, html_body, _ = _http_get(f"{base_url}/")
         assert st_html == 200
         assert "WQB Alpha Harness 工作台" in html_body
@@ -80,14 +80,14 @@ def test_web_console_serves_ui_overview_kb_editor_and_zero_key_job_flow(tmp_path
         st_health, _, _ = _http_get(f"{base_url}/api/health")
         assert st_health == 200
 
-        # 2. Loopback security: reject spoofed external Host header on POST
+
         st_forbid, err_body = _http_post(
             f"{base_url}/api/radar", {"dry_run": True}, host_header="evil.example.com", token=token
         )
         assert st_forbid == 403
         assert "Loopback" in err_body["error"]
 
-        # 3. Overview & KB Decision Tree live read/edit
+
         _, ov_raw, _ = _http_get(f"{base_url}/api/overview?region=USA&dataset=fundamental6&dry_run=true", token)
         ov = json.loads(ov_raw)
         assert ov["region"] == "USA"
@@ -106,7 +106,7 @@ def test_web_console_serves_ui_overview_kb_editor_and_zero_key_job_flow(tmp_path
         )
         assert st_save == 200
 
-        # 4. Run dry-run prepare-seeds job & submit zero-Key result through Web API
+
         st_job, job_resp = _http_post(
             f"{base_url}/api/jobs/run",
             {
@@ -123,7 +123,7 @@ def test_web_console_serves_ui_overview_kb_editor_and_zero_key_job_flow(tmp_path
         assert st_job == 200
         job_id = job_resp["job"]["job_id"]
 
-        # Wait for the subprocess-backed job to finish.
+
         for _ in range(100):
             _, jobs_raw, _ = _http_get(f"{base_url}/api/jobs", token)
             jobs = json.loads(jobs_raw)["jobs"]
@@ -134,7 +134,7 @@ def test_web_console_serves_ui_overview_kb_editor_and_zero_key_job_flow(tmp_path
         assert job is not None and job["status"] == "DONE", job
         assert job["returncode"] == 0, job["logs"]
 
-        # Wait briefly for pending task to appear
+
         for _ in range(30):
             _, ov2_raw, _ = _http_get(f"{base_url}/api/overview?region=USA&dataset=fundamental6&dry_run=true", token)
             ov2 = json.loads(ov2_raw)
@@ -174,7 +174,7 @@ def test_web_console_serves_ui_overview_kb_editor_and_zero_key_job_flow(tmp_path
             time.sleep(0.1)
         assert ov3["counts"]["pending_seeds"] == 1
 
-        # 5. Test single delete and clear_all on pending mailbox tasks
+
         (tmp_path / "tasks" / "seed_task_dummy1.json").write_text("{}", encoding="utf-8")
         (tmp_path / "tasks" / "seed_task_dummy2.json").write_text("{}", encoding="utf-8")
         st_del1, del1 = _http_post(f"{base_url}/api/tasks/delete", {"filename": "seed_task_dummy1.json"}, token=token)
@@ -186,11 +186,11 @@ def test_web_console_serves_ui_overview_kb_editor_and_zero_key_job_flow(tmp_path
     finally:
         server.shutdown()
         server.server_close()
-        # Reap the prepare-seeds child so it never outlives the test. (An earlier
-        # version of this comment blamed a WinError 5 seen in this suite on a
-        # leaked pipe handle; that was a misdiagnosis - the real cause was a local
-        # security agent blocking CreateProcess. The reaping is still correct, just
-        # not the fix for that.)
+
+
+
+
+
         ctx.jobs.terminate_all()
 
 
@@ -202,31 +202,31 @@ def test_web_console_auth_guards(tmp_path: Path) -> None:
     thread.start()
     token = ctx.token
     try:
-        # No token -> 403 (POST)
+
         st, body = _http_post(f"{base_url}/api/radar", {"dry_run": True})
         assert st == 403
-        # Wrong token -> 403
+
         st, body = _http_post(f"{base_url}/api/radar", {"dry_run": True}, token="wrong-token")
         assert st == 403
-        # No token on GET /api/ -> 403
+
         with pytest.raises(urllib.error.HTTPError) as exc:
             _http_get(f"{base_url}/api/kb/docs")
         assert exc.value.code == 403
-        # Evil Origin -> 403
+
         st, body = _http_post(
             f"{base_url}/api/radar", {"dry_run": True}, token=token, origin="http://evil.com"
         )
         assert st == 403
-        # Content-Type text/plain -> 415
+
         st, body = _http_post(
             f"{base_url}/api/radar", {"dry_run": True}, token=token, content_type="text/plain"
         )
         assert st == 415
-        # Correct token -> 200
+
         st, body = _http_post(f"{base_url}/api/radar", {"dry_run": True}, token=token)
         assert st == 200
     finally:
         server.shutdown()
         server.server_close()
-        # This server also runs a JobRunner; reap it so nothing outlives the test.
+
         ctx.jobs.terminate_all()

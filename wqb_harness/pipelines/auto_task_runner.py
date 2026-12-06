@@ -38,7 +38,7 @@ def _mock_quick_sharpe_line() -> float:
 
         return float((load_settings().get("quick_mode") or {}).get(
             "candidate_min_sharpe", 0.80))
-    except Exception:  # noqa: BLE001 - a mock must never crash on config load
+    except Exception:
         return 0.80
 
 
@@ -136,9 +136,9 @@ def _system_prompt_for(task_type: str) -> str:
             + _RULEBOOK_HINT
         )
     if task_type == "final_audit":
-        # AGENTS.md Station 3 promises a pre-submit redundancy ABLATION, but the prompt
-        # never asked for one, so the stage silently skipped it. Keep the discipline in
-        # the prompt so the handbook and the runtime agree.
+
+
+
         return (
             "You are a skeptical WorldQuant BRAIN Final Auditor. "
             "Conduct a two-sided economic debate with >=2 concrete counter_arguments_and_risks. "
@@ -219,9 +219,9 @@ def build_dry_run_mock_handler(exchange: TaskExchange) -> Any:
                 "spec_name": f"mock_{payload.get('dataset_id', 'ds')}",
                 "slot_type": "PURE_ATOM",
                 "economic_thesis": "Relative value and momentum dislocation across clean dataset signals.",
-                # V5: the threshold comes from settings, never restated here. The old
-                # hard-coded 1.25 was copied verbatim out of this mock into a real
-                # hypothesis card, and it no longer matches candidate_min_sharpe.
+
+
+
                 "falsification_rule": (
                     "Reject if Quick Sharpe < "
                     + str(_mock_quick_sharpe_line())
@@ -338,7 +338,7 @@ class AutoTaskRunner:
         payload_data = dict(getattr(envelope, "payload", None) or {})
 
         if task_type == "seed_generation" and payload_data.get("fields"):
-            # GM rule: strip coverage/userCount/alphaCount, keep strictly id + description
+
             clean_fields = sanitize_fields_for_prompt(list(payload_data.get("fields") or []))
             sys_prompt, user_prompt = build_bare_signal_prompts(
                 dataset_id=str(payload_data.get("dataset_id") or envelope.context.get("dataset_id") or ""),

@@ -166,7 +166,7 @@ class FinalAuditorPipeline:
         report = AuditReport(region=region_upper, dataset_id=dataset_id)
         spent_before = budget.spent
 
-        # ---- Stage 4.1: Local Zero-Cost Pre-Check ----
+
         rows = self.storage.fetch_alphas_by_tier(
             region=region_upper,
             dataset_id=dataset_id,
@@ -264,10 +264,10 @@ class FinalAuditorPipeline:
                 else:
                     comp_diag["warnings"] = list(comp_diag["warnings"]) + [msg_dsr]
 
-            # T06: portfolio delta gate (replaces legacy Sharpe-tier gating for review).
+
             min_delta = float(self.cfg.get("portfolio_objective", {}).get("min_delta_for_review", 0.01))
-            # T06 gate applies to score-driven PROMISING candidates; legacy SIMULATED
-            # records (fixtures/tests) remain governed by the existing hard gates.
+
+
             if str(row.get("status", "")) == "PROMISING" and (port_delta is None or float(port_delta) < min_delta):
                 eligible = False
                 reasons = list(reasons) + ["LOW_PORTFOLIO_DELTA"]
@@ -304,7 +304,7 @@ class FinalAuditorPipeline:
                 self.storage.update_alpha_audit_result(alpha_id=aid, self_corr=local_sc)
                 stage4_1_survivors.append((item, sim, row))
 
-        # T06: survivors ordered by portfolio_score (desc), None last.
+
         def _score_key(entry: tuple[AuditedCandidate, SimResult, dict[str, Any]]) -> float:
             val = entry[2].get("portfolio_score")
             return float(val) if val is not None else float("-inf")
@@ -312,7 +312,7 @@ class FinalAuditorPipeline:
         stage4_1_survivors.sort(key=_score_key, reverse=True)
         report.passed_stage4_1_local = len(stage4_1_survivors)
 
-        # ---- Stage 4.2: Paired Rank/Sign Automation ----
+
         grouped_rs: dict[tuple[Any, ...], list[tuple[AuditedCandidate, SimResult, dict[str, Any]]]] = defaultdict(list)
         for entry in stage4_1_survivors:
             grouped_rs[_settings_signature(entry[1].settings)].append(entry)
@@ -366,7 +366,7 @@ class FinalAuditorPipeline:
 
         for group_entries in grouped_rs.values():
             idx = 0
-            # Pack pairs: [rank(A), sign(A), rank(B), sign(B)]
+
             while idx + 2 <= len(group_entries):
                 if not budget.can_spend(4):
                     logger.info("[Auditor] Budget exhausted during paired Rank/Sign testing.")
@@ -389,7 +389,7 @@ class FinalAuditorPipeline:
                 _evaluate_candidate_rs(entry_a, res_4[0], res_4[1])
                 _evaluate_candidate_rs(entry_b, res_4[2], res_4[3])
 
-            # Pack odd remainder: [rank(C), sign(C), zscore(C), ts_decay_linear(C, 5)]
+
             if idx < len(group_entries):
                 if budget.can_spend(4):
                     entry_c = group_entries[idx]
@@ -407,7 +407,7 @@ class FinalAuditorPipeline:
 
         report.passed_stage4_2_rank_sign = len(stage4_2_survivors)
 
-        # ---- Stage 4.3: ProdCorr (protected by 300s cross-process lock) ----
+
         stage4_3_survivors: list[tuple[AuditedCandidate, SimResult, dict[str, Any]]] = []
         for entry in stage4_2_survivors:
             item, sim, _row = entry
@@ -430,7 +430,7 @@ class FinalAuditorPipeline:
 
         report.passed_stage4_3_prod_corr = len(stage4_3_survivors)
 
-        # ---- Stage 4.4: AI Two-Sided Debate & Mark Blue (NEVER submit_alpha) ----
+
         for item, sim, _row in stage4_3_survivors:
             used_fields = _safe_extract_fields(item.expression)
             field_descs = self._resolve_field_descriptions(
@@ -478,7 +478,7 @@ class FinalAuditorPipeline:
                     review_json=review_json_str,
                 )
             else:
-                # T12: humans approve via the review page; no automatic blue marking.
+
                 item.status = "PENDING_REVIEW"
                 self.storage.update_alpha_audit_result(
                     alpha_id=item.alpha_id,
@@ -490,7 +490,7 @@ class FinalAuditorPipeline:
         report.rejected_count = sum(1 for it in all_items if it.status == "REJECTED")
         report.sims_spent = budget.spent - spent_before
 
-        # ---- Stage 4.5: Export Markdown + CSV Reports ----
+
         md_path, csv_path = self._export_reports(report)
         report.markdown_report_path = str(md_path)
         report.csv_report_path = str(csv_path)
@@ -503,7 +503,7 @@ class FinalAuditorPipeline:
         md_path = self.reports_dir / f"{stem}.md"
         csv_path = self.reports_dir / f"{stem}.csv"
 
-        # Markdown human-readable report
+
         lines: list[str] = [
             f"# Phase 2 Final Audit Report — {report.region} / {report.dataset_id}",
             "",
@@ -548,7 +548,7 @@ class FinalAuditorPipeline:
 
         md_path.write_text("\n".join(lines), encoding="utf-8")
 
-        # CSV structured report
+
         fieldnames = [
             "alpha_id",
             "status",

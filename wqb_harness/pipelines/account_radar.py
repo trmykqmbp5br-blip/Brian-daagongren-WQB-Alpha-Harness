@@ -113,13 +113,13 @@ def rank_pyramid_opportunities(
             )
         )
 
-    # Fallback baseline grid when offline / dry-run has no live multiplier payload
+
     if not items:
         for reg in configured_regions:
             reg_total = sum(v for (r, _), v in submitted_counts.items() if r == reg)
             for cat in ("fundamental", "analyst", "model", "sentiment", "pv"):
                 cnt = int(submitted_counts.get((reg, cat), 0))
-                # Regions with fewer OS alphas receive higher diversification priority
+
                 est_mult = 1.2 if reg_total == 0 else 1.0
                 score = round(est_mult / (1.0 + 0.3 * cnt + 0.02 * reg_total), 4)
                 items.append(

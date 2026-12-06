@@ -107,7 +107,7 @@ def validate_fields(
     if spec.get("crowding_field"):
         all_fields.append(str(spec["crowding_field"]))
 
-    # 90-day ban check via StorageManager (returns dict with allowed/banned_fields)
+
     ban_res = storage.check_fields_allowed(all_fields, region, delay=delay)
     if not ban_res.get("allowed", True) or ban_res.get("banned_fields"):
         raise SpecValidationError(
@@ -138,7 +138,7 @@ def validate_fields(
             f"Field(s) not found in datafields_cache (region={region}, delay={delay}): {missing}"
         )
 
-    # Enforce ATOM single-dataset lock unless spec explicitly unlocks cross-dataset fusion
+
     atom_lock = bool((full_cfg.get("anti_overfit_and_dedup") or {}).get("atom_single_dataset_lock", True))
     allow_cross = bool(spec.get("allow_cross_dataset", False))
     if atom_lock and not allow_cross:
@@ -185,8 +185,8 @@ def _expand_template(
 
     if template_name.startswith("custom:"):
         cname = template_name.split(":", 1)[1]
-        # {pillar} means "all fields of the named pillar"; with a single pillar the
-        # whole flat field list is the natural expansion.
+
+
         pillar_names_for_shorthand = (
             list(pillars.get(pillar_names[0]) or []) if len(pillar_names) == 1 else flat_fields
         )
@@ -195,7 +195,7 @@ def _expand_template(
             raise SpecValidationError(f"Unknown custom template '{cname}'")
         cdef = ctemps[cname]
         tmpl = str(cdef["template"])
-        # Replace explicit {field:xyz} placeholders
+
         def _rep_named(m: re.Match[str]) -> str:
             fid = m.group(1).strip()
             return _wf(fid)
@@ -203,10 +203,10 @@ def _expand_template(
         expanded = re.sub(r"\{field:([^}]+)\}", _rep_named, tmpl)
         if crowd_expr is not None:
             expanded = expanded.replace("{crowd}", crowd_expr)
-        # {pillar} was documented in config/hypothesis_templates.yaml and in this module's
-        # docstring but never implemented, so an AI that followed the docs emitted a
-        # literal "{pillar}" into the expression and failed AST parsing. Expand it to a
-        # rank() of the pillar's fields so the documented contract actually holds.
+
+
+
+
         if "{pillar}" in expanded:
             pillar_terms = [
                 f"rank({_wf(pf)})" for pf in pillar_names_for_shorthand
@@ -273,8 +273,8 @@ def _expand_template(
                 for f2 in pillars[pillar_names[1]]:
                     r1 = f"rank({_wf(f1)})"
                     r2 = f"rank({_wf(f2)})"
-                    # P1-1: the framework must not ship a hand-picked 0.5 pillar
-                    # weight. Equal-weight rank fusion is the documented legal form.
+
+
                     exprs.append(
                         f"add(zscore(group_neutralize(winsorize({r1}, std=4), bucket(rank(cap), range='0.1,1,0.1'))), "
                         f"zscore(group_rank({r2}, subindustry)))"
@@ -285,9 +285,9 @@ def _expand_template(
     return exprs
 
 
-# BUG-09: failed simulations must never feed the RELAY digest. A row with
-# ``status=ERROR`` or a NULL Sharpe used to be coerced to 0.0, dragging down the
-# per-template average and polluting the Worst-2 examples the next AI round reads.
+
+
+
 _RELAY_FEEDBACK_FILTER = (
     "AND sharpe IS NOT NULL "
     "AND COALESCE(UPPER(status), '') NOT IN ('ERROR', 'FAILED', 'CANCELLED')"
@@ -368,11 +368,11 @@ def build_relay_session_feedback(
                 "fail_ra_count": fc_i,
             }
         )
-        # Aggregate on the expression SHAPE, not on template_id. template_id holds the
-        # RULE name (verify / seed_signals / promote_quick_*) and is empty for 99% of
-        # rows, so the old L2 read "unspecified: N=191" - no directional information at
-        # all. Shape (width x ts-depth x operator family) is stable across freely
-        # authored expressions and answers the KB question: which direction to continue.
+
+
+
+
+
         shape = expression_shape(str(expr or ""), delay=dly)
         tkey = str(shape["bucket"])
         agg = tmpl_agg.setdefault(
@@ -511,7 +511,7 @@ def compile_spec(
             f"reverse({e})" for e in list(raw_exprs) if not e.strip().startswith("reverse(")
         )
 
-    # Enforce group_backfill cap, optional lossless OP compression, & unified expression_gate
+
     gate_cfg = gate_config_from_cfg(full_cfg)
     gate_cfg.max_group_backfill = max_gb
     gate_cfg.validate_ast = True
@@ -533,8 +533,8 @@ def compile_spec(
             slot_type=spec.get("slot_type"),
             cfg=full_cfg,
             gate_cfg=gate_cfg,
-            # A QUICK seed that happens to be PPA-routed is still a valid lead: it is
-            # recorded (ppa_forced_route_expressions) and can be widened in Station 2.
+
+
             enforce_lesson61="warn" if resolved_mode == "QUICK" else "hard",
         )
         if not gr.ok:
@@ -671,9 +671,9 @@ def compile_spec_file(
     return result
 
 
-# ---------------------------------------------------------------------------
-# Station 1 Embedded AI Contract: prepare-hypothesis / ingest-hypothesis
-# ---------------------------------------------------------------------------
+
+
+
 from typing import Literal
 from pydantic import BaseModel, Field
 
@@ -690,17 +690,17 @@ class HypothesisSpecResponse(BaseModel):
     rationale: str = Field(..., min_length=15)
     pillars: dict[str, list[str]] = Field(..., min_length=1)
     crowding_field: str | None = None
-    # The AI owns the "is this dataset worth more simulations" call, because that is a
-    # question only the global evidence can answer - and only the AI can weigh it
-    # against the economic thesis. Everything here is validated server-side, so the
-    # decision is auditable rather than an opaque override.
+
+
+
+
     dataset_verdict: Literal["continue", "triage", "abandon"] = "continue"
     dataset_verdict_reason: str = Field(default="", max_length=600)
     preferred_dataset: str | None = None
     templates: list[str] = Field(default_factory=list)
-    # BUG-04: accept BOTH a plain list (auto-named ``ai_1..ai_N``) and an explicit
-    # ``{name: template}`` mapping so AI-authored specs can reference
-    # ``custom:<name>`` without colliding with the auto-generated names.
+
+
+
     custom_templates: list[str] | dict[str, str] = Field(default_factory=list)
     include_negative_controls: bool = False
     allow_cross_dataset: bool = False
@@ -711,10 +711,10 @@ class HypothesisSpecResponse(BaseModel):
 
 
 
-# Station 1 is EXPLORATION. Lesson 61 is a submit-time routing fact enforced by the
-# gate (hard in FULL, warn in QUICK) and by alpha_submitter - telling the AI to satisfy
-# it here is what pushed generation toward padded, over-smoothed expressions. The AI
-# should optimise for signal quality; compliance is Python's job.
+
+
+
+
 EXPLORATION_HYGIENE_RULE = (
     "Signal-first hygiene: keep each template clean (2-5 unique ops, at most ONE nested "
     "ts_* layer, 1-3 fields). NEVER pad nested ts_rank(ts_delta(ts_mean(...))) or "
@@ -834,8 +834,8 @@ def prepare_hypothesis_task(
         dataset_id=dataset_id,
     )
     builtin_names = sorted(load_builtin_templates_meta().keys())
-    # Give the AI the same global view the conductor has, so its dataset verdict is
-    # informed rather than decorative (KB 45182799569559 L2: fixed ~20 lines).
+
+
     dataset_landscape = build_dataset_landscape(
         storage, region=reg_u, delay=dly, cfg=full_cfg,
     )
@@ -912,10 +912,10 @@ def ingest_hypothesis_task(
     ctx = envelope.context
     reg_u = str(ctx["region"]).upper()
 
-    # --- The AI owns the dataset decision; Python only enforces hard boundaries. ---
-    # A verdict of "abandon" is recorded and acted on. A "preferred_dataset" change is
-    # accepted only when the requested dataset actually appears in the yield report, so
-    # an LLM hallucination cannot redirect a whole wave at a name we never measured.
+
+
+
+
     landscape = ctx.get("dataset_landscape") or {}
     productive = {str(d) for d in (landscape.get("productive") or [])}
     zero_yield = {str(d) for d in (landscape.get("zero_yield") or [])}
@@ -923,10 +923,10 @@ def ingest_hypothesis_task(
     requested_ds = str(ctx.get("dataset_id") or "")
     verdict_reason = parsed.dataset_verdict_reason or ""
 
-    # A valid preferred_dataset is recorded as a structured verdict for the NEXT round.
-    # It cannot be honoured inside this envelope: the payload fields, category and probe
-    # profile all belong to the dataset the task was issued for, so silently swapping the
-    # target would compile a spec against the wrong field list.
+
+
+
+
     preferred_ds = None
     if parsed.preferred_dataset:
         want = str(parsed.preferred_dataset).strip()
@@ -934,10 +934,10 @@ def ingest_hypothesis_task(
             preferred_ds = want
 
     if parsed.dataset_verdict == "abandon":
-        # Record it, then COMPLETE the envelope with an empty wave. Raising here left the
-        # pending envelope un-ingested, so the next `next-action` returned
-        # WAITING_FOR_AI on the same file forever: the run deadlocked on a decision that
-        # was, by design, a valid outcome. An abandoned dataset is not an error.
+
+
+
+
         storage.record_dataset_verdict(
             region=reg_u,
             delay=int(ctx["delay"]),
@@ -1019,11 +1019,11 @@ def ingest_hypothesis_task(
                     f"custom_template references blacklisted tactic_signature '{bs}': {tmpl}"
                 )
 
-    # BUG-04: normalize custom_templates into ``{name: {"template": ...}}`` and then
-    # de-duplicate ``templates`` order-preservingly. The old code blindly appended
-    # ``custom:ai_N`` to a list that may already contain it, double-expanding the same
-    # template (burning a simulation slot); an explicit ``custom:my_name`` reference used to
-    # raise SpecValidationError because it was never registered.
+
+
+
+
+
     if isinstance(parsed.custom_templates, dict):
         custom_dict: dict[str, dict[str, Any]] = {
             str(k): {"template": str(v)} for k, v in parsed.custom_templates.items() if str(v).strip()
@@ -1084,7 +1084,7 @@ def ingest_hypothesis_task(
     op.parent.mkdir(parents=True, exist_ok=True)
     op.write_text(json.dumps(compiled["batches"], indent=2, ensure_ascii=False), encoding="utf-8")
 
-    # Persist representative hypothesis lineage into seed_signals
+
     seen_exprs = storage.get_existing_seed_expressions(
         region=reg_u,
         delay=int(ctx["delay"]),

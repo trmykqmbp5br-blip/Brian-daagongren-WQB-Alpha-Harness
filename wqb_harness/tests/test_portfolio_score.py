@@ -77,7 +77,7 @@ def test_corr_hard_force_score_zero() -> None:
     pnl = _pnl(600, 21)
     baseline = PortfolioBaseline({"A": pnl}, _cfg(corr_soft=0.4, corr_hard=0.6))
     r = _score(baseline, dict(pnl))
-    # Identical to OS -> high corr, delta ~0, score <= 0
+
     assert (r.score or 0.0) <= 0.0
 
 

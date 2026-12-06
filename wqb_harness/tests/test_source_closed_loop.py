@@ -1,4 +1,4 @@
-# Regression tests for the 6 source-level closed-loop fixes.
+
 from __future__ import annotations
 
 import hashlib
@@ -80,13 +80,13 @@ def _sign_gate_audits(camp, alpha="A1", *, prod_corr=0.30, local_sc=0.31,
                  f"selfcorr_{alpha}.json", f"prodcorr_{alpha}.json",
                  f"robust_{alpha}.json"):
         payload = dict(base)
-        # BUG-3: end-gate verdict now comes solely from the signed audit.
+
         if name.startswith("end-gate_"):
             payload["verdict"] = end_gate
         write_signed_audit(audits / name, payload)
 
 
-# --- Task 1: confirmation desk false positives -----------------------------
+
 
 def test_index_row_matches_by_header_not_first_cell(tmp_path):
     """alpha_id is NOT the first column; header-based lookup must still find it."""
@@ -111,7 +111,7 @@ def test_pc_sc_rejects_over_limit_and_bad_format(tmp_path):
     (camp / "audits").mkdir(parents=True)
     pack = _signed_pack(camp)
     _save_signed(camp, pack)
-    # 0.75 >= pc_hard_max 0.70 -> REJECT
+
     (camp / "alpha-index.tsv").write_text(
         "alpha_id\tgate_status\tprod_corr\tlocal_sc\tend_gate\n"
         "A1\tPASS\t0.75\t0.30\tPASS\n", encoding="utf-8",
@@ -119,7 +119,7 @@ def test_pc_sc_rejects_over_limit_and_bad_format(tmp_path):
     card = build_health_card("A1", camp)
     assert card["dimensions"]["pc_sc"]["status"] == "REJECT"
     assert card["submit_enabled"] is False
-    # PENDING / non-numeric and missing local_sc also fail closed
+
     for text in ("PENDING", "abc", ""):
         (camp / "alpha-index.tsv").write_text(
             f"alpha_id\tgate_status\tprod_corr\tlocal_sc\tend_gate\n"
@@ -134,8 +134,8 @@ def test_end_gate_uses_real_verdict_not_robust(tmp_path):
     audits.mkdir(parents=True)
     pack = _signed_pack(camp)
     _save_signed(camp, pack)
-    # robust PASS but end_gate CLOSE -> the end gate is a hard reject and the desk
-    # must stop, not hand back another rerun command (P0-3).
+
+
     (camp / "alpha-index.tsv").write_text(
         "alpha_id\tgate_status\tprod_corr\tlocal_sc\tend_gate\n"
         "A1\tPASS\t0.42\t0.30\tCLOSE\n", encoding="utf-8",
@@ -146,15 +146,15 @@ def test_end_gate_uses_real_verdict_not_robust(tmp_path):
     assert card["next_cmd"] == "STOP_REJECTED"
     assert card["submit_enabled"] is False
     assert card["dimensions"]["robust"]["status"] == "PASS"
-    # BUG-3: an unsigned index cell / pnl_verdict fallback can never make
-    # end_gate PASS; only a signed end-gate audit counts. Dropping the TSV cell
-    # leaves the SIGNED CLOSE audit in place, so the verdict stays REJECT.
+
+
+
     (camp / "alpha-index.tsv").write_text(
         "alpha_id\tgate_status\tprod_corr\tlocal_sc\n"
         "A1\tPASS\t0.42\t0.30\n", encoding="utf-8",
     )
     assert build_health_card("A1", camp)["dimensions"]["end_gate"]["status"] == "REJECT"
-    # With no signed audit at all the dimension is unknown, never a pass.
+
     (audits / "end-gate_A1.json").unlink()
     assert build_health_card("A1", camp)["dimensions"]["end_gate"]["status"] == "UNKNOWN"
 
@@ -164,22 +164,22 @@ def test_skeptic_rejects_unsigned_and_tampered_verdict(tmp_path):
     audits = camp / "audits"
     audits.mkdir(parents=True)
     pack = _signed_pack(camp)
-    # Raw subagent output written directly -> UNKNOWN/REJECT, never PASS
+
     (audits / "skeptic_verdict_A1.json").write_text(
         json.dumps({"verdict": "PASS", "pack_sha256": pack["pack_sha256"]}), encoding="utf-8"
     )
     assert build_health_card("A1", camp)["dimensions"]["skeptic"]["status"] == "REJECT"
-    # Signed + hash match -> PASS
+
     _save_signed(camp, pack)
     assert build_health_card("A1", camp)["dimensions"]["skeptic"]["status"] == "PASS"
-    # Tamper pack hash -> REJECT
+
     verdict = json.loads((audits / "skeptic_verdict_A1.json").read_text(encoding="utf-8"))
     verdict["pack_sha256"] = "0" * 64
     (audits / "skeptic_verdict_A1.json").write_text(json.dumps(verdict), encoding="utf-8")
     assert build_health_card("A1", camp)["dimensions"]["skeptic"]["status"] == "REJECT"
 
 
-# --- Task 2: state_gov strict validation -----------------------------------
+
 
 def test_check_constitution_fails_on_missing_skill(tmp_path, monkeypatch):
     import wqb_harness.state_gov as sg
@@ -189,7 +189,7 @@ def test_check_constitution_fails_on_missing_skill(tmp_path, monkeypatch):
         p = tmp_path / ".agents" / "skills" / name / "SKILL.md"
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text("---\nname: x\n---\n", encoding="utf-8")
-    assert sg.check_constitution() == 1  # last skill missing
+    assert sg.check_constitution() == 1
 
 
 def test_check_constitution_fails_on_wild_agents(tmp_path, monkeypatch):
@@ -207,9 +207,9 @@ def test_check_constitution_fails_on_wild_agents(tmp_path, monkeypatch):
 
 
 def test_verify_skeptic_and_save_verify_current(tmp_path, monkeypatch):
-    # R3 closure: verify-skeptic SIGNS a caller-written verdict, so it is gated
-    # behind the explicit offline switch. This test exercises that legacy path on
-    # purpose; production goes through the black-box `uv run wqb skeptic`.
+
+
+
     monkeypatch.setenv("WQB_ALLOW_OFFLINE_SKEPTIC_MOCK", "1")
     camp = tmp_path / "camp"
     camp.mkdir()
@@ -234,7 +234,7 @@ def test_verify_skeptic_and_save_verify_current(tmp_path, monkeypatch):
     saved = state_gov.save_current_from_input(camp, inp)
     v = state_gov.verify_current(camp)
     assert v["ok"] is True and v["sha256"] == saved["sha256"]
-    # Tamper -> fail closed
+
     cur = json.loads((camp / "CURRENT.json").read_text(encoding="utf-8"))
     cur["extra"] = {"tampered": True}
     (camp / "CURRENT.json").write_text(json.dumps(cur), encoding="utf-8")
@@ -257,7 +257,7 @@ def test_verify_current_checks_evidence_hashes(tmp_path):
     assert state_gov.verify_current(camp)["ok"] is False
 
 
-# --- Task 3: ghost constitution removed ------------------------------------
+
 
 def test_no_ghost_constitutions_in_repo():
     from wqb_harness.core.config import PACKAGE_ROOT
@@ -278,12 +278,12 @@ def test_wild_constitution_in_wqb_v2_is_flagged(tmp_path, monkeypatch):
     assert sg.check_constitution() == 1
 
 
-# --- Task 4: exhaustion mode ------------------------------------------------
+
 
 def _exhaustion_pack(positive=("datasetA", "forumB"), negative=("modelC", "fieldD")):
-    # P0-2: an exhaustion claim now needs disk-derived coverage under it. These four
-    # keys are exactly what _exhaustion_from_index supplies; a hand-built bundle that
-    # omits them is rejected as "no measured basis" (see the dedicated rejection test).
+
+
+
     return {
         "alpha_id": "E1",
         "exhaustion_evidence": {
@@ -299,16 +299,16 @@ def _exhaustion_pack(positive=("datasetA", "forumB"), negative=("modelC", "field
 def test_exhaustion_mode_passes_and_rejects():
     pack = _exhaustion_pack()
     raw = {"pack_sha256": "x", "verdict": "PROCEED", "risks": ["r1", "r2"]}
-    # validate_exhaustion_claim is independent of pack hash
+
     assert validate_exhaustion_claim(raw, pack)["verdict"] == "PASS"
-    # Missing dimension -> REJECT
+
     bad = _exhaustion_pack()
     bad["exhaustion_evidence"]["forum"] = []
     assert validate_exhaustion_claim(raw, bad)["verdict"] == "REJECT"
-    # Overlap >=20% -> REJECT
+
     overlap = _exhaustion_pack(positive=("a", "b"), negative=("a", "c"))
     assert validate_exhaustion_claim(raw, overlap)["verdict"] == "REJECT"
-    # Full verdict with exhaustion mode
+
     full = {**pack, "checks": [], "evidence_completeness": {"complete": True},
             "pack_sha256": "h"}
     verdict = {"pack_sha256": "h", "verdict": "PROCEED", "risks": ["r1", "r2"]}
@@ -337,7 +337,7 @@ def test_exhaustion_claim_without_disk_coverage_is_rejected():
     assert result["verdict"] == "REJECT"
     assert any("total_legs" in r for r in result["reasons"])
 
-    # A campaign that ran a single leg is also not exhausted.
+
     thin = {
         "alpha_id": "E9",
         "exhaustion_evidence": {
@@ -383,11 +383,11 @@ def test_gate_cli_accepts_sim_batch_envelope(tmp_path):
                  "--channel", "PPA", "--dry-run",
                  "--fingerprint-db", str(tmp_path / "fp.sqlite")]) == 0
     batch = next((camp / "batches").glob("batch_*_results.json"))
-    # QUICK PPA: theme rows unmeasured -> UNKNOWN, which is exit 1 by contract.
+
     assert main(["gate", "screen", "--input", str(batch),
                  "--channel", "PPA"]) == 1
 
-    # FULL-mode envelope -> PASS -> exit 0.
+
     draft_full = tmp_path / "draft_full.json"
     draft_full.write_text(
         json.dumps({"expressions": ["ts_rank(close, 20)", "ts_rank(volume, 20)"],
@@ -428,7 +428,7 @@ def test_exhaustion_ai_input_cannot_override_disk_stats(tmp_path):
 
     camp = tmp_path / "camp"
     camp.mkdir()
-    # Give the campaign a real index with a known leg count.
+
     (camp / "alpha-index.tsv").write_text(
         "alpha_id\texpression\tuniverse\n"
         "A1\trank(close)\tUSA\n"
@@ -436,8 +436,8 @@ def test_exhaustion_ai_input_cannot_override_disk_stats(tmp_path):
     )
     bundle = {
         "exhaustion_evidence": {
-            "total_legs": 9999,        # AI tries to inflate
-            "dataset_count": 999,      # AI tries to inflate
+            "total_legs": 9999,
+            "dataset_count": 999,
             "operator_set": ["fake_op"],
             "supplementary_note": "AI prose is allowed",
         },
@@ -449,11 +449,11 @@ def test_exhaustion_ai_input_cannot_override_disk_stats(tmp_path):
                  "--campaign", str(camp)]) == 0
     pack = json.loads((camp / "audits" / "skeptic_pack_E4.json").read_text(encoding="utf-8"))
     ev = pack["exhaustion_evidence"]
-    # Disk-derived core stats win.
+
     assert ev["total_legs"] == 2
     assert ev["dataset_count"] == 1
     assert "fake_op" not in ev["operator_set"]
-    # Supplementary prose survives.
+
     assert ev["supplementary_note"] == "AI prose is allowed"
 
 
@@ -465,10 +465,10 @@ def test_cli_pack_and_verify_skeptic_exhaustion(tmp_path, monkeypatch):
 
     camp = tmp_path / "camp"
     camp.mkdir()
-    # P0-2: the disk half of the claim must be real, so the campaign needs actual
-    # legs. Without an index the pack correctly reports total_legs=0 and rejects.
-    # Three distinct operator families and two shape buckets: the disk half of an
-    # exhaustion claim is enforced, so a monochrome index would (correctly) fail.
+
+
+
+
     motifs = [
         "rank(close) + ts_mean(volume, {n})",
         "zscore(ts_delta(returns, {n}))",
@@ -481,7 +481,7 @@ def test_cli_pack_and_verify_skeptic_exhaustion(tmp_path, monkeypatch):
     ]
     (camp / "alpha-index.tsv").write_text("\n".join(rows) + "\n", encoding="utf-8")
     bundle = {
-        "checks": [],  # no readiness checks needed in exhaustion mode
+        "checks": [],
         "exhaustion_evidence": _exhaustion_pack()["exhaustion_evidence"],
     }
     bundle_file = tmp_path / "bundle.json"
@@ -510,7 +510,7 @@ def test_cli_pack_and_verify_skeptic_exhaustion(tmp_path, monkeypatch):
     assert signed["pack_sha256"] == pack["pack_sha256"]
 
 
-# --- Task 6: operator_contracts AST holes ----------------------------------
+
 
 def test_extract_number_handles_signed_and_bool():
     import ast
@@ -530,21 +530,21 @@ def test_operator_contracts_ast_holes():
         "positional_names": {"ts_delta": ["x", "d"], "winsorize": ["x", "std"]},
         "max_total_args": 2,
     }
-    # 1) semicolon multi-statement with missing arg must be caught (mode=exec)
+
     errs = validate_operator_contracts("x = 1; ts_delta(close)", contracts=contracts)
     assert any("requires at least" in e for e in errs)
-    # 2) negative window / negative std caught via _extract_number UnaryOp
+
     errs = validate_operator_contracts("ts_delta(close, -5)", contracts=contracts)
     assert any("outside" in e for e in errs)
     errs = validate_operator_contracts("winsorize(close, std=-1)", contracts=contracts)
     assert any("outside" in e for e in errs)
-    # 3) unquoted illegal enum driver caught
+
     errs = validate_operator_contracts("quantile(close, driver=bogus)", contracts=contracts)
     assert any("driver" in e for e in errs)
-    # 4) std=True -> must be numeric error, not silently allowed
+
     errs = validate_operator_contracts("winsorize(close, std=True)", contracts=contracts)
     assert any("must be numeric" in e for e in errs)
-    # max_total_args
+
     errs = validate_operator_contracts("scale_down(x, 1, 2, 3)", contracts={**contracts, "max_total_args": 2})
     assert any("max_total_args" in e for e in errs)
 
@@ -558,7 +558,7 @@ def test_load_contracts_warns_on_bad_yaml(tmp_path, caplog):
     assert any("failed to load operator contracts" in r.message for r in caplog.records)
 
 
-# --- Gap 1: recursive governance scan + single submit entry ----------------
+
 
 def test_wild_skill_md_is_flagged(tmp_path, monkeypatch):
     """Gap 1: a SKILL.md outside .agents/skills/*/ fails check-constitution."""
@@ -597,7 +597,7 @@ def test_no_auto_submit_reference_in_unattended_modules():
     forbidden = ("alpha_submitter", "submit_authorized")
     for rel in ("cli.py", "sim_runner.py", "daemon_scheduler.py", "migrate.py"):
         text = (PACKAGE_ROOT / rel).read_text(encoding="utf-8")
-        # Ignore docstring-only mentions that are not call sites.
+
         for token in forbidden:
             for line in text.splitlines():
                 code = line.split("#", 1)[0]
@@ -607,7 +607,7 @@ def test_no_auto_submit_reference_in_unattended_modules():
 
 
 
-# --- Gap 2: knowledge flywheel hard locks ---
+
 
 def test_check_kb_enforces_4kb_limit(tmp_path, monkeypatch):
     import wqb_harness.state_gov as sg
@@ -631,17 +631,17 @@ def test_kb_append_rejects_tech_fail_and_hit_count(tmp_path, monkeypatch):
     assert sg.kb_append("dead-paths", {"batch_id": "B1", "fail_label": "TECH_FAIL",
                                        "fail_basis": "timeout", "sample_n": 2}) == 1
     assert dp.read_text(encoding="utf-8") == "header\n"
-    # L3 (revision 3): a well-formed record is still not enough - the permanent-death
-    # gates are evaluated from the LEDGER, so a record with no campaign_dir is now
-    # refused with exit 2 (was 0 before those gates existed).
+
+
+
     assert sg.kb_append("dead-paths", {"batch_id": "B1", "fail_label": "LOW_SHARPE",
                                        "fail_basis": "sharpe<1", "sample_n": 2}) == 2
     assert dp.read_text(encoding="utf-8") == "header\n"
     sk = tmp_path / "skeletons.md"
     sk.write_text("header\n", encoding="utf-8")
     monkeypatch.setattr(sg, "SKELETONS_FILE", sk)
-    # T2.4: hit_count telemetry is banned; verified-skeletons promotion now
-    # requires alpha_id + campaign_dir + expression and a signed health card.
+
+
     camp = tmp_path / "camp"
     audits = camp / "audits"
     audits.mkdir(parents=True)

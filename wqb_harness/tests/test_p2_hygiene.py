@@ -11,7 +11,7 @@ from wqb_harness.core.task_exchange import write_signed_audit
 from wqb_harness.ledger_digest import _audit_backfill, refresh_index
 
 
-# --- P2-1: failure_reason survives + unsigned audits are ignored ----------
+
 
 def test_screen_audit_backfills_failure_reason(tmp_path):
     camp = tmp_path / "camp"
@@ -40,7 +40,7 @@ def test_screen_audit_backfills_failure_reason(tmp_path):
 def test_unsigned_audit_is_never_backfilled(tmp_path):
     camp = tmp_path / "camp"
     (camp / "audits").mkdir(parents=True)
-    # Unsigned, hand-written audit: strong evidence that must be ignored.
+
     (camp / "audits" / "screen_A1.json").write_text(json.dumps({
         "verdict": "PASS", "alpha_id": "A1",
         "evidence_rows": [{"alpha_id": "A1", "failed_checks": []}],
@@ -50,31 +50,31 @@ def test_unsigned_audit_is_never_backfilled(tmp_path):
     assert backfill.get("A1", {}).get("gate_status") in (None, "")
 
 
-# --- P2-2: no silent D0 -> D1 borrow --------------------------------------
+
 
 def test_migrate_rejects_unsupported_delay(tmp_path):
     from wqb_harness.migrate import migrate_settings
 
-    # A D0 source migrated to GLB: GLB has no Delay 0 at all.
+
     src = {"region": "USA", "delay": 0, "universe": "TOP3000",
            "neutralization": "SUBINDUSTRY", "decay": 0, "truncation": 0.08}
     result = migrate_settings(src, target_region="GLB")
-    # GLB exists only at Delay 1 in the official snapshot; requesting D0 must be an
-    # explicit gap, never a silent borrow of the D1 row.
+
+
     assert result.get("legal") is False
     gap = result.get("gaps") or {}
     assert "delay" in gap, result
     assert gap["delay"]["supported"] is False
 
 
-# --- P2-3: pure PPA monthly cap boundary ----------------------------------
+
 
 def test_pure_ppa_cap_allows_the_tenth_slot():
     from wqb_harness.pipelines.alpha_submitter import pure_ppa_cap_blocked
 
     cfg = {"submit": {"monthly_ppa_cap": 10}}
     ppa = {"POWER_POOL:POWER_POOL_ELIGIBLE"}
-    # Nine already submitted + this batch's single alpha == the 10th legal slot.
+
     assert pure_ppa_cap_blocked({"A1": ppa}, cfg, region_by_alpha={"A1": "USA"},
                                 storage=None) is False
 
@@ -85,10 +85,10 @@ def test_pure_ppa_cap_allows_the_tenth_slot():
         def submit_ledger_rows(self, quota_date=None, limit=500):
             return [{"region": "USA", "notes": "PURE_PPA"} for _ in range(self.n)]
 
-    # Ten already booked + one more == the 11th -> blocked.
+
     assert pure_ppa_cap_blocked({"A1": ppa}, cfg, storage=_Ledger(10),
                                 month="2026-12", region_by_alpha={"A1": "USA"}) is True
-    # Nine booked + one more == the 10th -> allowed.
+
     assert pure_ppa_cap_blocked({"A1": ppa}, cfg, storage=_Ledger(9),
                                 month="2026-12", region_by_alpha={"A1": "USA"}) is False
 
@@ -106,7 +106,7 @@ def test_aqp_description_is_within_300_chars():
     assert all(k in desc for k in ("Idea:", "Rationale:", "Implementation:"))
 
 
-# --- P2-4: decay downgrade strips factor ----------------------------------
+
 
 def test_decay_downgrade_strips_factor(tmp_path):
     from wqb_harness.core.ast_corrector import _downgrade_decay_exp_to_linear
@@ -116,7 +116,7 @@ def test_decay_downgrade_strips_factor(tmp_path):
     assert "factor" not in out
 
 
-# --- P2-5: no binary / CRLF markdown in tracked files ---------------------
+
 
 def test_tracked_markdown_is_clean_text(tmp_path):
     import subprocess
@@ -127,7 +127,7 @@ def test_tracked_markdown_is_clean_text(tmp_path):
             ["git", "ls-files", "--", "*.md"], cwd=root,
             capture_output=True, text=True, encoding="utf-8",
         ).stdout.splitlines()
-    except (OSError, subprocess.SubprocessError):  # pragma: no cover
+    except (OSError, subprocess.SubprocessError):
         pytest.skip("git unavailable")
     if not files:
         pytest.skip("no tracked markdown")

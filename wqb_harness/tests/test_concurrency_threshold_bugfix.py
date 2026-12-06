@@ -21,9 +21,9 @@ from wqb_harness.tests.test_payout_workflow import CFG, _seed_fields
 CFG = load_settings()
 
 
-# ---------------------------------------------------------------------------
-# 1. Recoverable structural symptoms actually pass promotion translation.
-# ---------------------------------------------------------------------------
+
+
+
 def test_recoverable_structural_failures_are_allowed() -> None:
     base = dict(
         expr="rank(f1) + rank(f2) + rank(f3) + rank(f4)",
@@ -38,7 +38,7 @@ def test_recoverable_structural_failures_are_allowed() -> None:
         assert ok is True, (symptom, reason)
         assert reason == "ra_recoverable"
 
-    # Hard vetoes still hard.
+
     for symptom in ("CONCENTRATED_WEIGHT", "UNITS", "LOW_TURNOVER"):
         ok, reason = qp.translate_quick_to_full_readiness(
             **base, checks_raw=[{"name": symptom, "result": "FAIL"}],
@@ -47,9 +47,9 @@ def test_recoverable_structural_failures_are_allowed() -> None:
         assert reason == "hard_structural_fail"
 
 
-# ---------------------------------------------------------------------------
-# 2. CLI promote-quick honours config default unless explicitly overridden.
-# ---------------------------------------------------------------------------
+
+
+
 def _seed_candidate(tmp_path: Path) -> Path:
     st = StorageManager(db_path=tmp_path / "p.db", config=CFG)
     _seed_fields(st, [("f1", "MATRIX", "ds1")])
@@ -89,16 +89,16 @@ def test_cli_promote_quick_tristate_allow_ppa(tmp_path: Path, monkeypatch) -> No
     monkeypatch.setattr(qp_mod, "promote_quick_to_file", _fake_promote)
     db = tmp_path / "p.db"
 
-    # 1. no flag -> None (so quick_promoter falls back to promote_allow_ppa_default)
+
     _run_cli(db, tmp_path / "o1.json")
-    # 2. explicit enable -> True
+
     _run_cli(db, tmp_path / "o2.json", "--allow-ppa")
-    # 3. explicit disable -> False
+
     _run_cli(db, tmp_path / "o3.json", "--no-allow-ppa")
 
     assert seen == [None, True, False], seen
 
-    # And the promoter really honours the config default when it receives None.
+
     st = StorageManager(db_path=db, config=CFG)
     cfg = copy.deepcopy(CFG)
     cfg["quick_mode"]["promote_allow_ppa_default"] = True
@@ -111,9 +111,9 @@ def test_cli_promote_quick_tristate_allow_ppa(tmp_path: Path, monkeypatch) -> No
         st, region="DEU", delay=1, allow_ppa=False, cfg=cfg,
     )
     assert res_no["summary"]["tier"] == "RA_STRICT"
-# ---------------------------------------------------------------------------
-# 3. record_success() syncs the pool limit immediately.
-# ---------------------------------------------------------------------------
+
+
+
 def test_success_syncs_pool_limit(tmp_path: Path) -> None:
     from wqb_harness.core.dry_run_adapter import DryRunWQBAdapter
 
@@ -125,9 +125,9 @@ def test_success_syncs_pool_limit(tmp_path: Path) -> None:
     assert adapter.sim_pool.limit == 4
 
 
-# ---------------------------------------------------------------------------
-# 4. critical header remaining collapses to the floor.
-# ---------------------------------------------------------------------------
+
+
+
 def test_critical_header_collapses_to_floor() -> None:
     c = DynamicConcurrencyController(success_to_promote=1)
     for _ in range(5):
@@ -137,9 +137,9 @@ def test_critical_header_collapses_to_floor() -> None:
     assert c.get_current_concurrent() == 1
 
 
-# ---------------------------------------------------------------------------
-# 5. GLB waves cap concurrency to glb_max_concurrent even with --slots 8.
-# ---------------------------------------------------------------------------
+
+
+
 def test_glb_wave_caps_slots_to_four(tmp_path: Path, monkeypatch) -> None:
     from wqb_harness.core.models import SimResult
 
@@ -182,9 +182,9 @@ def test_glb_wave_caps_slots_to_four(tmp_path: Path, monkeypatch) -> None:
     assert summary["slots"] == 4
 
 
-# ---------------------------------------------------------------------------
-# 6. Lock order: sim_pool acquired BEFORE the cross-process global semaphore.
-# ---------------------------------------------------------------------------
+
+
+
 def test_sim_pool_acquired_before_global_slot(tmp_path: Path, monkeypatch) -> None:
     """An idle thread waiting on sim_pool must not hold a global file slot."""
     from wqb_harness.core.models import SimResult
@@ -239,14 +239,14 @@ def test_sim_pool_acquired_before_global_slot(tmp_path: Path, monkeypatch) -> No
     assert order[:2] == ["sim_pool", "global_sem"], order
 
 
-# ---------------------------------------------------------------------------
-# 7. Signal handlers installed on the main thread, not swallowed in workers.
-# ---------------------------------------------------------------------------
+
+
+
 def test_signal_handlers_installed_on_main_thread() -> None:
     we._SIGNAL_HANDLERS_INSTALLED = False
     we._install_signal_handlers()
     assert we._SIGNAL_HANDLERS_INSTALLED is True
-    # Installing from a worker thread is a silent no-op (no exception, no flag change).
+
     import threading
 
     called: list[bool] = []

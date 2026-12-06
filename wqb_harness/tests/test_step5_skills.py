@@ -18,7 +18,7 @@ def test_nine_skills_exist_and_under_100_lines():
         assert p.is_file(), name
         lines = p.read_text(encoding="utf-8").splitlines()
         assert len(lines) <= 100, (name, len(lines))
-        assert lines[0] == "---", name  # frontmatter present
+        assert lines[0] == "---", name
 
 
 def test_check_constitution_all_ok():
@@ -32,24 +32,24 @@ def test_kb_cli_parser_and_search_runs_fast():
     args = parser.parse_args(["kb", "search", "降相关", "--top", "7", "--explore", "3"])
     assert args.command == "kb" and args.kb_cmd == "search"
     assert args.top == 7 and args.explore == 3
-    # End-to-end: must return quickly with a compact summary line (may be 0 hits on fresh clone).
+
     import time
 
     t = time.time()
     rc = main(["kb", "search", "降相关", "--top", "7", "--explore", "3"])
     assert time.time() - t < 1.0
-    # Fail-closed contract: 0=hits, 3=index empty, 4=no match.
+
     assert rc in (0, 3, 4)
     if rc != 0:
-        # The empty index stays discoverable through `kb status`.
+
         assert main(["kb", "status"]) in (0, 1)
 
 
 def test_old_transit_link_removed_from_agents():
     text = (REPO / "AGENTS.md").read_text(encoding="utf-8")
     assert "工序技能链" in text
-    # Old commands may only appear in the explicit deprecation note, never as an
-    # active chain heading (the old "单役主链（Station 1→4）" section is gone).
+
+
     assert "单役主链（Station 1→4）" not in text
     for line in text.splitlines():
         if "prepare-hypothesis" in line or "solve-task" in line:

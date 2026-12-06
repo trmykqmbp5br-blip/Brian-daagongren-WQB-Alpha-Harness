@@ -82,26 +82,26 @@ class SimResult(BaseModel):
     fitness: float | None = None
     turnover: float | None = None
     margin_bps: float | None = None
-    # P0 §1.1: annualised returns / max drawdown from is.* . Both are optional
-    # because QUICK reports and synthetic results may omit them.
+
+
     returns: float | None = None
     drawdown: float | None = None
     long_count: int | None = None
     short_count: int | None = None
-    # Platform-computed correlations, read straight off `/alphas/{id}` -> is.* .
-    # Only submitted alphas carry them; unsubmitted ones legitimately stay None.
+
+
     self_corr: float | None = None
     prod_corr: float | None = None
-    # Platform investability / risk-neutralisation diagnostics (is.* blocks).
-    # Both are optional; the platform only emits them on some alphas.
+
+
     investability_constrained: dict | None = None
     risk_neutralized: dict | None = None
     checks: list[dict[str, Any]] = Field(default_factory=list)
-    # §2.1: the platform's own eligibility verdict. `MATCHES_THEMES` only says the
-    # alpha geometrically matched a theme; PPA eligibility is decided by
-    # `classifications` (POWER_POOL:POWER_POOL_ELIGIBLE / DATA_USAGE:SINGLE_DATA_SET)
-    # plus the POWER_POOL_CORRELATION row. Reading the theme row as the truth source
-    # promoted alphas the platform never actually made Power-Pool eligible.
+
+
+
+
+
     classifications: list[dict[str, Any]] = Field(default_factory=list)
     tags: list[str] = Field(default_factory=list)
     pnl_series: dict[str, float] | None = None

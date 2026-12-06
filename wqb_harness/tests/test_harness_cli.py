@@ -30,12 +30,12 @@ def test_prepare_and_ingest_seeds_hygiene_vec_expansion_and_90d_ban(tmp_path: Pa
     tasks_dir = tmp_path / "tasks"
     reports_dir = tmp_path / "reports"
 
-    # Mark fund_capex as banned within 90 days in DB
+
     storage = StorageManager(db_path=db_path)
     recent = (datetime.now(timezone.utc) - timedelta(days=5)).isoformat()
     storage.record_submitted_field_usage(region="USA", field_ids=["fund_capex"], alpha_id="OS_BAN", submitted_at=recent)
 
-    # 1. prepare-seeds
+
     rc = harness_main(
         [
             "prepare-seeds",
@@ -57,7 +57,7 @@ def test_prepare_and_ingest_seeds_hygiene_vec_expansion_and_90d_ban(tmp_path: Pa
     assert len(pending) == 1
     env = exchange.load_envelope(pending[0])
 
-    # Verify fields payload has STRICTLY id and description only, and excludes banned & low-coverage fields
+
     sent_fields = env.payload["fields"]
     sent_ids = {f["id"] for f in sent_fields}
     assert "fund_capex" not in sent_ids
@@ -65,7 +65,7 @@ def test_prepare_and_ingest_seeds_hygiene_vec_expansion_and_90d_ban(tmp_path: Pa
     for item in sent_fields:
         assert set(item.keys()) == {"id", "description"}
 
-    # 2. Host writes seed_result JSON with AST alias + bare VECTOR field + banned field
+
     result_path = Path(env.expected_result_path)
     result_path.write_text(
         json.dumps(
@@ -101,7 +101,7 @@ def test_prepare_and_ingest_seeds_hygiene_vec_expansion_and_90d_ban(tmp_path: Pa
     )
     assert rc2 == 0
 
-    # Verify 3 expanded scalar vector seeds persisted, banned seed dropped, and task pair archived
+
     seeds = storage.fetch_pending_seeds(region="USA", delay=1, universe="TOP3000", dataset_id="fundamental6")
     assert len(seeds) == 3
     assert all("ts_mean(vec_" in s["expression"] for s in seeds)
@@ -113,7 +113,7 @@ def test_prepare_and_ingest_audit_enforces_2_risks_and_exports_reports(tmp_path:
     tasks_dir = tmp_path / "tasks"
     reports_dir = tmp_path / "reports"
 
-    # Seed 4 bare signals -> enhance 4 sims -> prepare-audit 4 sims
+
     storage = StorageManager(db_path=db_path)
     for expr in [
         "fund_ebitda / fund_assets",
@@ -158,7 +158,7 @@ def test_prepare_and_ingest_audit_enforces_2_risks_and_exports_reports(tmp_path:
     survivors = env.payload["candidates"]
     assert len(survivors) >= 1
 
-    # Invalid result with < 2 risks must fail with exit code 3
+
     result_path.write_text(
         json.dumps(
             {
@@ -189,7 +189,7 @@ def test_prepare_and_ingest_audit_enforces_2_risks_and_exports_reports(tmp_path:
         == 3
     )
 
-    # Valid result with >= 2 risks succeeds and exports MD + CSV without submit_alpha
+
     assert not hasattr(WQBAdapter, "submit_alpha")
     result_path.write_text(
         json.dumps(
@@ -253,7 +253,7 @@ def test_full_9_step_zero_key_dry_run_closed_loop(tmp_path: Path) -> None:
     ]
     exchange = TaskExchange(tasks_dir=tasks_dir)
 
-    # Step 1: prepare-seeds
+
     assert (
         harness_main(
             ["prepare-seeds", "--region", "USA", "--delay", "1", "--universe", "TOP3000",
@@ -277,10 +277,10 @@ def test_full_9_step_zero_key_dry_run_closed_loop(tmp_path: Path) -> None:
         encoding="utf-8",
     )
 
-    # Step 2: ingest-seeds
+
     assert harness_main(["ingest-seeds", "--result", seed_env.expected_result_path, *common]) == 0
 
-    # Step 3: enhance --max-sims 12
+
     assert (
         harness_main(
             ["enhance", "--region", "USA", "--delay", "1", "--universe", "TOP3000",
@@ -289,7 +289,7 @@ def test_full_9_step_zero_key_dry_run_closed_loop(tmp_path: Path) -> None:
         == 0
     )
 
-    # Step 4: prepare-optimize
+
     assert (
         harness_main(
             ["prepare-optimize", "--region", "USA", "--dataset", "fundamental6", "--category", "fundamental", *common]
@@ -302,8 +302,8 @@ def test_full_9_step_zero_key_dry_run_closed_loop(tmp_path: Path) -> None:
     allowed_pid = opt_env.context["allowed_prescription_ids"][0]
     symptom_code = opt_env.context["primary_symptom"]
 
-    # Build the response to match the envelope's declared slot split (2+2 by
-    # default, 1+3 when adaptive fallback reduces convergent slots for a scarce KB).
+
+
     exp_conv = int(opt_env.context.get("expected_convergent_slots", 2))
     conv_exprs = [
         f"group_rank(winsorize({parent_expr}, std=3), industry)",
@@ -336,12 +336,12 @@ def test_full_9_step_zero_key_dry_run_closed_loop(tmp_path: Path) -> None:
         encoding="utf-8",
     )
 
-    # Step 5: ingest-optimize --max-sims 4 (runs the batch + Delta Gate)
+
     assert (
         harness_main(["ingest-optimize", "--result", opt_env.expected_result_path, "--max-sims", "4", *common]) == 0
     )
 
-    # Step 6: prepare-distill
+
     assert harness_main(["prepare-distill", "--region", "USA", "--dataset", "fundamental6", *common]) == 0
     distill_task = list(tasks_dir.glob("distill_task_*.json"))[0]
     distill_env = exchange.load_envelope(distill_task)
@@ -367,14 +367,14 @@ def test_full_9_step_zero_key_dry_run_closed_loop(tmp_path: Path) -> None:
         encoding="utf-8",
     )
 
-    # Step 7: ingest-distill -> verify Layer 1 playbook file written & immediately hit by next KB query!
+
     assert harness_main(["ingest-distill", "--result", distill_env.expected_result_path, *common]) == 0
     kb = KBStore(kb_dir=kb_dir)
     qres = kb.retrieve_for_symptom("USA", "fundamental", symptom_code)
     assert qres.layer1_hits >= 1
     assert any(p.tactic_signature == "winsorize_std3+group_rank_ind" for p in qres.prescriptions)
 
-    # Step 8: prepare-audit --max-sims 4 -> write audit_result -> ingest-audit
+
     assert (
         harness_main(
             ["prepare-audit", "--region", "USA", "--dataset", "fundamental6",
@@ -411,7 +411,7 @@ def test_full_9_step_zero_key_dry_run_closed_loop(tmp_path: Path) -> None:
     )
     assert harness_main(["ingest-audit", "--result", audit_env.expected_result_path, *common]) == 0
 
-    # Step 9: status
+
     assert harness_main(["status", "--region", "USA", "--dataset", "fundamental6", *common]) == 0
     assert len(list(reports_dir.glob("phase2_review_USA_fundamental6_*.md"))) == 1
     assert len(list(reports_dir.glob("phase2_review_USA_fundamental6_*.csv"))) == 1

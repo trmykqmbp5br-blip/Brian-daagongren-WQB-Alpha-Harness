@@ -11,10 +11,10 @@ from wqb_harness.core.corr_policy import evaluate_corr_gate
 from wqb_harness import state_gov
 
 
-# --- P1-2: one correlation policy ----------------------------------------
+
 
 def test_ppa_uses_power_pool_ceiling_not_prod_corr():
-    # Low PC, high PPAC -> REJECT on the PPA lane.
+
     gate = evaluate_corr_gate(channel="PPA", prod_corr=0.42, power_pool_corr=0.65,
                               self_corr=0.30)
     assert gate["status"] == "REJECT"
@@ -34,7 +34,7 @@ def test_ppa_without_power_pool_evidence_is_not_a_pass():
 
 
 def test_self_corr_boundary_is_strict():
-    # 0.50 is exactly AT the ceiling: REJECT on every channel.
+
     for channel in ("RA", "ATOM", "PPA"):
         gate = evaluate_corr_gate(channel=channel, prod_corr=0.10,
                                   power_pool_corr=0.10, self_corr=0.50)
@@ -49,7 +49,7 @@ def test_ppac_threshold_comes_from_settings():
     assert float(cfg["family_strategy"]["ppac_hard_max"]) == pytest.approx(0.50)
 
 
-# --- P1-3: CURRENT.json verification -------------------------------------
+
 
 def _write_current(camp: Path, **overrides) -> dict:
     import hashlib
@@ -102,7 +102,7 @@ def test_ledger_digest_delegates_to_state_gov(tmp_path):
     assert ledger_digest.verify_current(camp) is True
 
 
-# --- P1-4: repair caps ---------------------------------------------------
+
 
 def test_index_columns_carry_lineage():
     from wqb_harness.ledger_digest import INDEX_COLUMNS
@@ -128,12 +128,12 @@ def test_repair_threshold_is_channel_specific(tmp_path, monkeypatch):
                        "promote_ppa_min_sharpe": 1.15,
                        "promote_d0_ra_min_sharpe": 1.55},
     }
-    # RA: 1.20 is 4% below 1.25 -> within the 10% band, no gap error.
+
     ra = ast_sandbox._repair_mode_errors(
         {"parent_alpha_id": "P1", "channel": "RA", "settings": {"delay": 1}}, cfg, camp,
     )
     assert not any("near-gate" in e for e in ra)
-    # PPA: 1.20 is 4.3% below 1.15 -> ABOVE the line, also no error.
+
     ppa = ast_sandbox._repair_mode_errors(
         {"parent_alpha_id": "P1", "channel": "PPA", "settings": {"delay": 1}}, cfg, camp,
     )
@@ -174,7 +174,7 @@ def test_polish_cap_accumulates_across_batches(tmp_path):
     assert result.get("prior_polish_legs") == 2
 
 
-# --- P1-7: field syncer cache short circuit -------------------------------
+
 
 def test_field_syncer_skips_network_when_cache_fresh(tmp_path):
     from wqb_harness.core.storage import StorageManager
@@ -187,11 +187,11 @@ def test_field_syncer_skips_network_when_cache_fresh(tmp_path):
     )
 
     class _NoNetwork:
-        def _ensure_session(self):  # pragma: no cover - must not be called
+        def _ensure_session(self):
             raise AssertionError("network session created on a fresh cache")
 
         @property
-        def http(self):  # pragma: no cover - must not be called
+        def http(self):
             raise AssertionError("http client touched on a fresh cache")
 
     res = sync_target_fields(

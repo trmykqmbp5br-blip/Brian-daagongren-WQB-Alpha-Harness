@@ -46,13 +46,13 @@ _IGNORED_IDENTIFIERS: set[str] = {
     "__wqb_ternary__",
 }
 
-# BUG: extract_identifiers used to emit the single synthetic token "compare" for
-# every ast.Compare node, but "compare" is NOT a name in operators_registry.json
-# (which lists less / less_equal / greater / greater_equal / equal / not_equal).
-# Every expression containing a comparison - i.e. every trade_when(...) gate - was
-# therefore reported as "Hallucinated/disallowed operators: compare" and rejected
-# by precheck before it could ever reach the platform. One real registry name per
-# ast.cmpop, so the operator whitelist sees what the platform actually accepts.
+
+
+
+
+
+
+
 _COMPARE_OP_NAMES: dict[type, str] = {
     ast.Lt: "less",
     ast.LtE: "less_equal",
@@ -65,9 +65,9 @@ _COMPARE_OP_NAMES: dict[type, str] = {
 }
 
 
-# ----------------------------------------------------------------------
-# FastExpr <-> Python AST Preprocessor / Postprocessor
-# ----------------------------------------------------------------------
+
+
+
 
 
 def _replace_logical_outside_quotes(expr: str) -> tuple[str, bool]:
@@ -181,7 +181,7 @@ def _convert_ternary_inside_parens(segment: str) -> str:
             i += 1
             continue
         if ch == "(":
-            # Find matching ')'
+
             depth = 1
             j = i + 1
             sub_quote: str | None = None
@@ -199,7 +199,7 @@ def _convert_ternary_inside_parens(segment: str) -> str:
                 j += 1
             if depth == 0:
                 inner = segment[i + 1 : j - 1]
-                # Split top-level comma arguments and transform each
+
                 parts = _split_top_level(inner, ",")
                 transformed_parts = [_convert_ternary_recursive(p) for p in parts]
                 out.append("(" + ", ".join(transformed_parts) + ")")
@@ -243,7 +243,7 @@ def _convert_ternary_recursive(segment: str) -> str:
     stripped = segment.strip()
     if "?" not in stripped:
         return stripped
-    # Preserve assignment LHS if present (e.g. "x = a > 0 ? b : c")
+
     assign_match = re.match(r"^([a-zA-Z_][a-zA-Z0-9_]*\s*=\s*)(.+)$", stripped, flags=re.DOTALL)
     if assign_match and not stripped.startswith(("==", "!=", "<=", ">=")):
         lhs, rhs = assign_match.group(1), assign_match.group(2)
@@ -274,7 +274,7 @@ def _unparse_fastexpr_node(node: ast.AST, *, restore_c_logic: bool = False) -> s
         val = _unparse_fastexpr_node(node.value, restore_c_logic=restore_c_logic)
         return f"{targets} = {val}"
 
-    # Render helper __wqb_ternary__(cond, t, f) back to (cond ? t : f)
+
     raw = _render_ast_with_ternary(node, restore_c_logic=restore_c_logic)
     return raw
 
@@ -306,7 +306,7 @@ def _render_ast_with_ternary(node: ast.AST, *, restore_c_logic: bool = False) ->
         return f"{func_str}({', '.join(args_str + kw_str)})"
 
     if isinstance(node, ast.BinOp):
-        # Defer to ast.unparse when no nested ternary/C-logic exists inside
+
         has_special = any(
             (isinstance(sub, ast.Call) and isinstance(sub.func, ast.Name) and sub.func.id == "__wqb_ternary__")
             or (restore_c_logic and isinstance(sub, (ast.BoolOp, ast.Not)))
@@ -330,9 +330,9 @@ def _render_ast_with_ternary(node: ast.AST, *, restore_c_logic: bool = False) ->
     return ast.unparse(node)
 
 
-# ----------------------------------------------------------------------
-# AST Repair Transformer
-# ----------------------------------------------------------------------
+
+
+
 
 
 class _FastExprRepairTransformer(ast.NodeTransformer):
@@ -342,7 +342,7 @@ class _FastExprRepairTransformer(ast.NodeTransformer):
         self.repairs: list[str] = []
 
     def visit_Call(self, node: ast.Call) -> ast.AST:
-        # First repair children bottom-up
+
         node = self.generic_visit(node)
         if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Name):
             return node
@@ -355,25 +355,25 @@ class _FastExprRepairTransformer(ast.NodeTransformer):
 
         fn = node.func.id
 
-        # Normalize ts_* (and jump_decay/kth_element) window keyword synonyms to positional
+
         if fn.startswith("ts_") or fn in {"jump_decay", "kth_element"}:
             new_keywords: list[ast.keyword] = []
             for kw in node.keywords:
                 if kw.arg in WINDOW_SYNONYMS:
-                    # Insert window as positional arg (position 1 for unary ts_*, else append)
+
                     node.args.append(kw.value)
                     self.repairs.append(f"window_kw:{fn}:{kw.arg}->positional")
                 else:
                     new_keywords.append(kw)
             node.keywords = new_keywords
 
-        # Enforce mandatory keyword arguments for specific WQB operators
+
         if fn == "winsorize":
             self._promote_positionals_to_kws(node, [(1, "std")], fn=fn)
         elif fn == "hump":
             self._promote_positionals_to_kws(node, [(1, "hump")], fn=fn)
         elif fn == "quantile":
-            # quantile(x, "cauchy", 1.0) -> quantile(x, driver='cauchy', sigma=1.0)
+
             self._promote_positionals_to_kws(node, [(1, "driver"), (2, "sigma")], fn=fn)
         elif fn == "kth_element":
             self._promote_positionals_to_kws(node, [(2, "k")], fn=fn)
@@ -387,7 +387,7 @@ class _FastExprRepairTransformer(ast.NodeTransformer):
                 node.keywords.append(ast.keyword(arg="force", value=ast.Constant(value=0.1)))
                 self.repairs.append("default_kw:jump_decay:force=0.1")
 
-        # Group operator quote stripping: group_neutralize(x, "subindustry") -> group_neutralize(x, subindustry)
+
         if fn.startswith("group_"):
             for idx, arg in enumerate(node.args):
                 if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
@@ -426,9 +426,9 @@ class _FastExprRepairTransformer(ast.NodeTransformer):
             node.keywords = promoted + node.keywords
 
 
-# ----------------------------------------------------------------------
-# Public Functions (§4.3)
-# ----------------------------------------------------------------------
+
+
+
 
 
 @lru_cache(maxsize=4096)
@@ -461,10 +461,10 @@ def extract_identifiers(expr: str) -> tuple[set[str], set[str]]:
     assigned_vars: set[str] = set()
     loaded_names: set[str] = set()
 
-    # P1-5: infix arithmetic is an OPERATOR too. An expression written as
-    # "a + b" used to contribute zero operators, so operator-crowding / diversity
-    # counts under-reported infix expressions and the batch looked more diverse
-    # than it was. Mapped onto the canonical FastExpr operator names.
+
+
+
+
     _INFIX_OP_NAMES = {
         ast.Add: "add", ast.Sub: "subtract",
         ast.Mult: "multiply", ast.Div: "divide",
@@ -477,17 +477,17 @@ def extract_identifiers(expr: str) -> tuple[set[str], set[str]]:
         elif isinstance(node, ast.BinOp) and type(node.op) in _INFIX_OP_NAMES:
             used_operators.add(_INFIX_OP_NAMES[type(node.op)])
         elif isinstance(node, ast.Compare):
-            # BUG: this used to emit the single synthetic token "compare", which is
-            # NOT a name in operators_registry.json. Every expression containing a
-            # comparison - i.e. every trade_when(...) gate - was therefore reported
-            # as "Hallucinated/disallowed operators: compare" and rejected by
-            # precheck before it could ever reach the platform. The registry has one
-            # operator per comparison form; map each ast.cmpop onto the real name.
+
+
+
+
+
+
             for op in node.ops:
                 _cmp = _COMPARE_OP_NAMES.get(type(op))
                 if _cmp:
                     used_operators.add(_cmp)
-                else:  # pragma: no cover - future Python cmpop
+                else:
                     used_operators.add("equal")
         elif isinstance(node, ast.IfExp):
             used_operators.add("if_else")
@@ -522,10 +522,10 @@ def repair_expression(expr: str) -> tuple[str, list[str]]:
     ast.fix_missing_locations(repaired_tree)
     repaired_str = _unparse_fastexpr_node(repaired_tree, restore_c_logic=used_c_logic)
     repairs = list(transformer.repairs)
-    # Dynamic decay-alias fallback: a registry that lacks ts_decay_exp_window.
-    # P2-4: the downgrade must also DROP the ``factor`` argument - ts_decay_linear
-    # has no such parameter, so the old string swap produced an expression the
-    # platform rejects ("unknown parameter factor"). Done on the AST, not on text.
+
+
+
+
     if "ts_decay_exp_window" in repaired_str:
         from wqb_harness.core.config import DEFAULT_DATA_DIR
 
@@ -540,15 +540,15 @@ def _downgrade_decay_exp_to_linear(expr: str) -> str:
     """Rewrite ts_decay_exp_window(x, d[, factor=c]) -> ts_decay_linear(x, d)."""
     try:
         tree, _ = _parse_fastexpr(expr)
-    except Exception:  # noqa: BLE001 - unparsable: fall back to a bare rename
+    except Exception:
         return str(expr).replace("ts_decay_exp_window", "ts_decay_linear")
 
     class _DecayDowngrade(ast.NodeTransformer):
-        def visit_Call(self, node: ast.Call):  # noqa: N802 - ast protocol
+        def visit_Call(self, node: ast.Call):
             self.generic_visit(node)
             if isinstance(node.func, ast.Name) and node.func.id == "ts_decay_exp_window":
                 node.func = ast.Name(id="ts_decay_linear", ctx=ast.Load())
-                # Keep the signal and ONE window argument only.
+
                 node.args = list(node.args[:2])
                 node.keywords = [
                     kw for kw in node.keywords
@@ -560,7 +560,7 @@ def _downgrade_decay_exp_to_linear(expr: str) -> str:
         new_tree = _DecayDowngrade().visit(tree)
         ast.fix_missing_locations(new_tree)
         return _unparse_fastexpr_node(new_tree, restore_c_logic=False)
-    except Exception:  # noqa: BLE001
+    except Exception:
         return str(expr).replace("ts_decay_exp_window", "ts_decay_linear")
 
 
@@ -611,7 +611,7 @@ def parse_operator_definition(item: dict[str, Any]) -> OperatorSignature | None:
         return None
 
     scope = str(item.get("scope") or "REGULAR").strip().upper()
-    # Normalize smart quotes and multiline `or` alternatives (e.g. `bucket(...) or bucket(...)`)
+
     cleaned_def = raw_def.replace("“", '"').replace("”", '"').replace("’", "'")
     variants = [v.strip() for v in re.split(r"\bor\b", cleaned_def) if v.strip()]
 
@@ -640,7 +640,7 @@ def parse_operator_definition(item: dict[str, Any]) -> OperatorSignature | None:
                         break
 
     if not call_variants:
-        # Pure infix definition like `input1 < input2` -> binary operator callable with 2 args
+
         inputs = re.findall(r"\binput\s*\d+\b", cleaned_def, flags=re.IGNORECASE)
         if len(inputs) >= 2:
             return OperatorSignature(
@@ -668,7 +668,7 @@ def parse_operator_definition(item: dict[str, Any]) -> OperatorSignature | None:
         for pos_idx, tok in enumerate(tokens):
             if ".." in tok:
                 is_var = True
-                # e.g. `y ..` still counts `y` as a required positional argument before `..`
+
                 prefix = tok.replace(".", "").strip()
                 if prefix and "=" not in prefix:
                     req_count += 1
@@ -689,7 +689,7 @@ def parse_operator_definition(item: dict[str, Any]) -> OperatorSignature | None:
                     temporal_pos.add(pos_idx)
                     temporal_kws.add(pname)
             else:
-                # Required positional parameter (handle `input 3`, `rank(x)`, `1`)
+
                 req_count += 1
                 total_count += 1
                 pname = re.sub(r"\s+", "", tok)
@@ -764,7 +764,7 @@ def validate_ast_against_signatures(
         kw_names = [kw.arg for kw in node.keywords if kw.arg is not None]
         total_passed = pos_count + len(kw_names)
 
-        # Required parameters can be satisfied positionally or by named keyword (e.g. ts_backfill(x, 60))
+
         if total_passed < sig.min_args:
             errors.append(
                 f"Operator '{fn}' requires at least {sig.min_args} argument(s), got {total_passed}"
@@ -815,7 +815,7 @@ def estimate_operator_count(expr: str) -> int:
         elif isinstance(node, ast.BinOp) and type(node.op) in bin_map:
             ops.add(bin_map[type(node.op)])
         elif isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
-            # Ignore negative numeric literals like `-1`, count `-field` as `reverse`
+
             if not isinstance(node.operand, ast.Constant):
                 ops.add("reverse")
         elif isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
@@ -884,7 +884,7 @@ def extract_temporal_windows(
                     if isinstance(val, (int, float)) and not isinstance(val, bool):
                         windows.append(int(val))
         elif fn.startswith("ts_"):
-            # Fallback when registry is absent: last positional int arg on ts_* calls
+
             if len(node.args) >= 2 and isinstance(node.args[-1], ast.Constant):
                 val = node.args[-1].value
                 if isinstance(val, (int, float)) and not isinstance(val, bool):
@@ -980,7 +980,7 @@ def expand_vector_fields(
     ops = list(vec_ops) if vec_ops else list(DEFAULT_VEC_OPS)
     tree, used_c_logic = _parse_fastexpr(expr)
 
-    # Build parent map to detect whether a vector field is already directly inside vec_*()
+
     parent_map: dict[ast.AST, ast.AST] = {}
     for parent in ast.walk(tree):
         for child in ast.iter_child_nodes(parent):

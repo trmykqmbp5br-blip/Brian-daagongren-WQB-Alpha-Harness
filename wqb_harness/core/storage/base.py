@@ -60,7 +60,7 @@ class StorageMixinBase:
 
 
     def _init_db(self) -> None:
-        # T00: back up an existing database before any schema change.
+
         if self.db_path.is_file() and self._needs_migration():
             backup_sqlite(
                 self.db_path,
@@ -99,7 +99,7 @@ class StorageMixinBase:
     @staticmethod
     def _migrate_alphas_record(conn: sqlite3.Connection) -> None:
         """Idempotently add Phase 2+ columns without rebuilding any existing table."""
-        # T12: legacy BLUE status is treated as APPROVED.
+
         conn.execute("UPDATE alphas_record SET status = 'APPROVED' WHERE status = 'BLUE'")
         for table, migrations in _COLUMN_MIGRATIONS.items():
             existing_cols = {

@@ -44,7 +44,7 @@ def test_load_and_validate_strips_markdown_fences_and_archives_pair(tmp_path: Pa
     task_path = exchange.write_task(env, quiet=True)
     result_path = Path(env.expected_result_path)
 
-    # Host accidentally wraps JSON in ```json ... ``` markdown fences
+
     fenced_json = (
         "```json\n"
         + json.dumps(
@@ -80,14 +80,14 @@ def test_load_and_validate_strips_markdown_fences_and_archives_pair(tmp_path: Pa
 def test_invalid_json_or_missing_fields_raises_precise_validation_error(tmp_path: Path) -> None:
     exchange = TaskExchange(tasks_dir=tmp_path / "tasks")
 
-    # 1. Broken JSON syntax
+
     bad_syntax = tmp_path / "bad_syntax.json"
     bad_syntax.write_text('{"signals": [invalid}', encoding="utf-8")
     with pytest.raises(TaskResultValidationError) as exc1:
         exchange.load_and_validate_result(bad_syntax, BareSignalBatchResponse)
     assert "Invalid JSON syntax" in str(exc1.value)
 
-    # 2. Missing required fields & fewer than 2 counter_arguments_and_risks
+
     bad_schema = tmp_path / "bad_schema.json"
     bad_schema.write_text(
         json.dumps(

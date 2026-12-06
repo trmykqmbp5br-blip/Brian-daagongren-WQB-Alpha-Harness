@@ -167,7 +167,7 @@ class MemoryGraphManager:
                     break
         if not bm_bin:
             try:
-                import basic_memory  # noqa: F401
+                import basic_memory
 
                 return {"basic_memory_installed": True, "cli_synced": False, "memory_dir": str(self.memory_dir)}
             except ImportError:

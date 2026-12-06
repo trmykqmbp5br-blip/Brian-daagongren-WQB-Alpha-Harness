@@ -93,11 +93,11 @@ def test_prodcorr_refresh_is_skipped_for_non_ppa(tmp_path, monkeypatch):
     assert seen.get("called") is not True
 
 
-# --- Terminal-state refresh, plan-B bounds, and state-machine alignment --------
+
 
 def test_only_unconfirmed_unknown_passes_strictly(tmp_path, monkeypatch, capsys):
     """Only EXACT ['ppa_unconfirmed'] on the PPA channel may proceed."""
-    # Missing yearly stats alongside PPA must still refuse.
+
     camp = _camp(tmp_path, end_gate={
         "alpha_id": "P1", "verdict": "UNKNOWN",
         "ppa_eligibility_verdict": "UNKNOWN",
@@ -109,7 +109,7 @@ def test_only_unconfirmed_unknown_passes_strictly(tmp_path, monkeypatch, capsys)
         "--live", "--channel", "PPA",
     ])
     assert rc == 1
-    # CLOSE must always refuse.
+
     camp2 = _camp(tmp_path / "c2", end_gate={
         "alpha_id": "P1", "verdict": "CLOSE", "unknown_sources": [],
     })
@@ -155,7 +155,7 @@ def test_skeptic_passes_before_prodcorr_but_submit_stays_dark(tmp_path):
     out = validate_verdict(raw, pack=pack, campaign_dir=camp)
     assert out["verdict"] == "PASS", out["reasons"]
 
-    # No signed pc_sc / ppa evidence yet -> submit button stays dark.
+
     card = build_health_card("P1", camp)
     assert card["submit_enabled"] is False
 
@@ -248,9 +248,9 @@ def test_plan_b_pending_review_requires_all_four_conditions(tmp_path, monkeypatc
     assert good["status"] == "PENDING_REVIEW"
     assert any("人工" in str(r) for r in good["evidence"]["reasons"])
 
-    # refreshed=False -> UNKNOWN
+
     write_signed_audit(camp / "audits" / "ppa_eligibility_P1.json", {**side, "refreshed": False})
     assert _ppa_dimension({"channel": "PPA", "region": "GLB"}, "P1", camp)["status"] == "UNKNOWN"
-    # Non-empty region -> UNKNOWN
+
     write_signed_audit(camp / "audits" / "ppa_eligibility_P1.json", side)
     assert _ppa_dimension({"channel": "PPA", "region": "USA"}, "P1", camp)["status"] == "UNKNOWN"

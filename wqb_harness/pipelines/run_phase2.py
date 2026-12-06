@@ -76,9 +76,9 @@ class DryRunWQBAdapter(WQBAdapter):
         from wqb_harness.core.batch_policy import batch_bounds
 
         region = getattr(shared_settings, "region", "") or "DEU"
-        # Validate against the same (min, max) window the live adapter enforces - the
-        # default batch size is a packing target, not the ceiling, so a dry run must
-        # accept 3 expressions on a 10-wide region exactly like the real adapter.
+
+
+
         min_size, _default_size, max_size = batch_bounds(self.cfg, region)
         if not (min_size <= len(expressions) <= max_size):
             raise ValueError(
@@ -88,7 +88,7 @@ class DryRunWQBAdapter(WQBAdapter):
         results: list[SimResult] = []
         for expr in expressions:
             self._sim_counter += 1
-            # Deterministic unique 8-char dry-run alpha ID (collision-free across CLI invocations)
+
             sig_hex = hashlib.md5(
                 f"{expr}|{shared_settings.region}|{shared_settings.universe}|{shared_settings.delay}|"
                 f"{shared_settings.neutralization}|{shared_settings.decay}|{shared_settings.truncation}".encode("utf-8")
@@ -122,11 +122,11 @@ class DryRunWQBAdapter(WQBAdapter):
                     margin_bps=margin_bps,
                     long_count=250,
                     short_count=250,
-                    # §2.1: a dry run must carry the same SHAPE of facts a real FULL
-                    # report does, or gate screen can only say UNKNOWN. Emitting the
-                    # eligibility classification here is what lets the offline
-                    # end-to-end test exercise the real decision path instead of a
-                    # permanent "unproven" stub.
+
+
+
+
+
                     checks=[{"name": "LOW_SHARPE", "result": "PASS"}]
                     + (
                         [
@@ -163,8 +163,8 @@ class DryRunWQBAdapter(WQBAdapter):
         *,
         i_authorize_color_write: bool = False,
     ) -> bool:
-        # Mirror the live signature: a test written against WQBAdapter must not blow up
-        # with TypeError just because it ran against the offline adapter.
+
+
         return True
 
 
@@ -230,7 +230,7 @@ def _configure_logging(reports_dir: Path) -> Path:
 
     root_logger = logging.getLogger("wqb_harness")
     root_logger.setLevel(logging.INFO)
-    # Remove stale handlers from previous invocations in the same process
+
     for h in list(root_logger.handlers):
         root_logger.removeHandler(h)
         try:
@@ -268,7 +268,7 @@ def _build_parser(default_max_sims: int) -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    # 1. generate-seeds
+
     p_gen = sub.add_parser("generate-seeds", parents=[common], help="Generate & clean bare-signal seeds")
     p_gen.add_argument("--region", required=True)
     p_gen.add_argument("--delay", type=int, default=1)
@@ -277,7 +277,7 @@ def _build_parser(default_max_sims: int) -> argparse.ArgumentParser:
     p_gen.add_argument("--category", default="")
     p_gen.add_argument("--max-field-batches", type=int, default=None)
 
-    # 2. enhance
+
     p_enh = sub.add_parser("enhance", parents=[common], help="Run Tier 0 -> 1 -> 2 -> 3 enhancement funnel")
     p_enh.add_argument("--region", required=True)
     p_enh.add_argument("--delay", type=int, default=1)
@@ -286,14 +286,14 @@ def _build_parser(default_max_sims: int) -> argparse.ArgumentParser:
     p_enh.add_argument("--max-sims", type=int, default=default_max_sims)
     p_enh.add_argument("--neutralization", type=str, default=None)
 
-    # 3. final-audit
+
     p_aud = sub.add_parser("final-audit", parents=[common], help="Run Local SC, Rank/Sign, ProdCorr, AI Debate & Report")
     p_aud.add_argument("--region", required=True)
     p_aud.add_argument("--dataset", required=True)
     p_aud.add_argument("--max-sims", type=int, default=default_max_sims)
     p_aud.add_argument("--skip-prod-corr", action="store_true")
 
-    # 4. run-all
+
     p_all = sub.add_parser("run-all", parents=[common], help="Run full Phase 2 end-to-end pipeline")
     p_all.add_argument("--region", required=True)
     p_all.add_argument("--delay", type=int, default=1)
@@ -315,7 +315,7 @@ def _init_runtime(
     if args.db_path:
         db_path = Path(args.db_path)
     elif args.dry_run:
-        # Isolate default dry-run DB so production wqb_state.db (with live OS PnLs) is never polluted
+
         db_path = DEFAULT_DATA_DIR / "wqb_dry_run_state.db"
     else:
         db_path = DEFAULT_DATA_DIR / "wqb_state.db"
@@ -354,7 +354,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     log_path = _configure_logging(reports_dir)
     logger.info("=== Phase 2 CLI start: command=%s dry_run=%s log=%s ===", args.command, args.dry_run, log_path)
 
-    # Validate --max-sims upfront whenever applicable
+
     if hasattr(args, "max_sims"):
         try:
             SimBudgetTracker(int(args.max_sims))
@@ -427,11 +427,11 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "run-all":
         total_max = int(args.max_sims)
-        # Reserve 4 sims for Rank/Sign when total_max >= 8; unspent enhance sims roll over to audit
+
         enhance_cap = total_max - 4 if total_max >= 8 else total_max
         enhance_budget = SimBudgetTracker(enhance_cap)
 
-        # Stage 1: Seed generation
+
         gen = SeedGeneratorPipeline(adapter, storage, llm_client, config=cfg)
         gen_summary = gen.run(
             region=args.region,
@@ -451,7 +451,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             gen_summary.inserted_seed_count,
         )
 
-        # Stage 2: Tiered enhancement
+
         enhancer = TieredEnhancerPipeline(adapter, storage, config=cfg)
         enh_summary = enhancer.run(
             region=args.region,
@@ -472,7 +472,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             enh_summary.early_stopped,
         )
 
-        # Stage 3: Final audit using remaining total budget (strictly <= total_max)
+
         remaining_total = total_max - enh_summary.sims_spent
         if remaining_total >= 4:
             audit_budget = SimBudgetTracker(remaining_total)

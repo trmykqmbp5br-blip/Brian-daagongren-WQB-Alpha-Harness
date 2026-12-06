@@ -21,9 +21,9 @@ from wqb_harness.pipelines.orchestrator import compute_next_action
 CFG = load_settings()
 
 
-# ---------------------------------------------------------------------------
-# 1. resolve_slot_split honours config and defaults to 2+2.
-# ---------------------------------------------------------------------------
+
+
+
 def test_resolve_slot_split_default_2_plus_2() -> None:
     cfg = copy.deepcopy(CFG)
     cfg["symptom_optimizer"]["adaptive_slot_fallback"] = False
@@ -31,9 +31,9 @@ def test_resolve_slot_split_default_2_plus_2() -> None:
     assert so.resolve_slot_split(cfg, total_slots=8, available_prescriptions=10) == (4, 4)
 
 
-# ---------------------------------------------------------------------------
-# 2. Adaptive fallback: 1 prescription -> 1+3, 0 -> 0+4.
-# ---------------------------------------------------------------------------
+
+
+
 def test_resolve_slot_split_adaptive_fallback() -> None:
     cfg = copy.deepcopy(CFG)
     cfg["symptom_optimizer"]["adaptive_slot_fallback"] = True
@@ -55,10 +55,10 @@ def test_zero_convergent_all_exploration_response_valid() -> None:
     assert [s.slot_type for s in parsed.slots] == ["exploration"] * 4
 
 
-# ---------------------------------------------------------------------------
-# 3-5. QUICK mothers selected by prepare_evolve_task; hard faults filtered;
-#      round cap stops re-selection; orchestrator emits SYMPTOM_EVOLVE.
-# ---------------------------------------------------------------------------
+
+
+
+
 def _seed_state(tmp_path: Path, *, aid: str, sharpe: float, checks: list[dict],
                 status: str = "QUICK_SIMULATED", fld: str = "f1") -> tuple[StorageManager, dict]:
     cfg = copy.deepcopy(CFG)
@@ -98,7 +98,7 @@ def test_quick_mother_selected_and_orchestrator_triggers(tmp_path: Path, monkeyp
     assert action["quick_stuck_count"] >= 1
     assert action["full_stuck_count"] == 0
 
-    # prepare_evolve_task selects the QUICK seed as a mother.
+
     from wqb_harness.core.kb_store import KBStore
 
     kb = KBStore(config=cfg)
@@ -160,9 +160,9 @@ def test_hard_structural_fault_quick_seed_filtered(tmp_path: Path) -> None:
                        for m in env.payload.get("mothers", []))
 
 
-# ---------------------------------------------------------------------------
-# 6-7. Orchestrator / prepare_evolve口径一致: low-coverage and DISTINCT task_id.
-# ---------------------------------------------------------------------------
+
+
+
 def test_low_coverage_quick_seed_not_counted(tmp_path: Path) -> None:
     """long_count+short_count<50 must not produce a SYMPTOM_EVOLVE spin."""
     cfg = copy.deepcopy(CFG)

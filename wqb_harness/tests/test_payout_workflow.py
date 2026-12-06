@@ -87,9 +87,9 @@ def _seed_alpha(
     )
 
 
-# ---------------------------------------------------------------------------
-# Common helpers
-# ---------------------------------------------------------------------------
+
+
+
 
 def test_normalize_margin_bps_fraction_and_bps() -> None:
     assert normalize_margin_bps(0.0025) == pytest.approx(25.0)
@@ -135,9 +135,9 @@ def test_wave_loader_enforces_glb_cap(tmp_path: Path) -> None:
         we.load_wave_batches([p])
 
 
-# ---------------------------------------------------------------------------
-# compile-spec
-# ---------------------------------------------------------------------------
+
+
+
 
 def _spec() -> dict:
     return {
@@ -196,7 +196,7 @@ def test_compile_spec_md5_dedup_against_db(tmp_path: Path) -> None:
         ("f5", "MATRIX", "ds1"),
     ])
     spec = {**_spec(), "templates": ["standalone_rank"]}
-    # pre-record one expression that the compiler will generate
+
     expr = "rank(ts_backfill(f1, 63))"
     settings = settings_from_dict({"region": "DEU", "universe": "TOP500", "delay": 1,
                                    "neutralization": "INDUSTRY", "decay": 3, "truncation": 0.03})
@@ -218,9 +218,9 @@ def test_group_backfill_counter_and_cap() -> None:
         )
 
 
-# ---------------------------------------------------------------------------
-# run-wave --dry-run
-# ---------------------------------------------------------------------------
+
+
+
 
 def test_run_wave_dry_run_multislot_and_pending_review(tmp_path: Path) -> None:
     db = tmp_path / "dry.db"
@@ -232,8 +232,8 @@ def test_run_wave_dry_run_multislot_and_pending_review(tmp_path: Path) -> None:
                          "neutralization": "INDUSTRY", "decay": 3, "truncation": 0.03},
             "expressions": [f"rank(f{i}_{j})" for j in range(4)],
         })
-    # expression_gate is now the last line of defense at run_wave entry: every
-    # field must exist in datafields_cache. Seed the wave fields accordingly.
+
+
     st = StorageManager(db_path=db, config=CFG)
     _seed_fields(st, [(f"f{i}_{j}", "MATRIX", "ds") for i in range(8) for j in range(4)])
     wave = tmp_path / "wave.json"
@@ -250,25 +250,25 @@ def test_run_wave_dry_run_multislot_and_pending_review(tmp_path: Path) -> None:
     assert statuses and set(statuses) == {"PROMISING"}
 
 
-# ---------------------------------------------------------------------------
-# evolve-payout
-# ---------------------------------------------------------------------------
+
+
+
 
 def test_evolve_rule_a_reverse_and_rule_c_matrix(tmp_path: Path) -> None:
     st = _mkdb(tmp_path)
-    # evolve outputs must pass the unified expression_gate: seed all fields,
-    # including the crowding field used by the KB weapons.
+
+
     _seed_fields(st, [("f1", "MATRIX", "ds1"), ("f2", "MATRIX", "ds2"), ("global_institutional_preference_rank", "MATRIX", "ds9")])
-    # Rule A requires BOTH sharpe <= amplify_neg_max_sharpe AND
-    # fitness <= amplify_neg_max_fitness (config-driven, decision-tree rule).
-    # _seed_alpha sets fitness = sharpe * 0.9, so -1.30 gives -1.17.
+
+
+
     qcfg = CFG.get("quick_mode") or {}
     neg_sh = float(qcfg.get("amplify_neg_max_sharpe", -0.90))
     neg_fit = float(qcfg.get("amplify_neg_max_fitness", -0.40))
     _seed_alpha(st, "NEG1", "rank(f1)", sharpe=neg_sh - 0.40, dataset="ds1")
-    # Too-weak negative: just above the config window so BOTH metrics stay out.
-    # _seed_alpha sets fitness = sharpe * 0.9; pick a value where fitness > cap too.
-    # Use a distinct expression so MD5 dedup does not overwrite NEG1.
+
+
+
     weak_sh = max(neg_sh, neg_fit / 0.9) + 0.05
     _seed_alpha(st, "WEAKNEG", "zscore(f1)", sharpe=weak_sh, dataset="ds1")
     _seed_alpha(st, "HI1", "rank(f2)", sharpe=1.80, dataset="ds2", prod_corr=0.65)
@@ -279,8 +279,8 @@ def test_evolve_rule_a_reverse_and_rule_c_matrix(tmp_path: Path) -> None:
 
     kb = evolve_mod.rule_c_kb_matrix(st, region="DEU")
     joined = " ".join(c["expressions"][0] for c in kb)
-    # F1: symptom-mapped weapons only, not a blind cross-product; each child
-    # passes the gate and carries a real rule label + lineage.
+
+
     assert joined, "Rule C must emit candidates for high-Sharpe parents"
     assert any(c["rule"].startswith("C_") for c in kb)
     assert all(c.get("parent_alpha_ids") for c in kb)
@@ -292,9 +292,9 @@ def test_evolve_rule_a_reverse_and_rule_c_matrix(tmp_path: Path) -> None:
     assert all(len(b["expressions"]) == 4 for b in result["batches"])
 
 
-# ---------------------------------------------------------------------------
-# rank-payout
-# ---------------------------------------------------------------------------
+
+
+
 
 def _pnl(n: int = 60, drift: float = 0.01, seed: int = 0) -> dict[str, float]:
     rng = np.random.default_rng(seed)
@@ -305,9 +305,9 @@ def _pnl(n: int = 60, drift: float = 0.01, seed: int = 0) -> dict[str, float]:
 
 def test_pairwise_self_corr_and_greedy_selector(tmp_path: Path) -> None:
     pnl_a = _pnl(seed=1)
-    # b identical to a -> corr 1.0 (must be excluded)
+
     pnl_b = dict(pnl_a)
-    # c independent -> low corr
+
     pnl_c = _pnl(seed=99)
     scored = [
         {"alpha_id": "A", "payout_score": 1.0, "pnl_json": json.dumps(pnl_a)},
@@ -320,9 +320,9 @@ def test_pairwise_self_corr_and_greedy_selector(tmp_path: Path) -> None:
     selected = pr.greedy_orthogonal_select(scored, corr, top_n=3, max_pair_corr=0.55)
     ids = [r["alpha_id"] for r in selected]
     assert "A" in ids
-    # B is a mirror of A and must not coexist with A
+
     assert not ("A" in ids and "B" in ids)
-    # Verify every selected pair <= threshold
+
     for i in range(len(ids)):
         for j in range(i + 1, len(ids)):
             assert float(corr.loc[ids[i], ids[j]]) <= 0.55
@@ -345,9 +345,9 @@ def test_rank_payout_tiers_and_report(tmp_path: Path) -> None:
     assert "# DEU Model Payout Ranking" in result["report"]
 
 
-# ---------------------------------------------------------------------------
-# CLI registration smoke
-# ---------------------------------------------------------------------------
+
+
+
 
 def test_cli_registers_all_payout_subcommands() -> None:
     from wqb_harness.pipelines.harness_cli import _build_parser

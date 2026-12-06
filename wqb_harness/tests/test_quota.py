@@ -31,7 +31,7 @@ def test_reserve_commit_release(tmp_path: Path) -> None:
 
 def test_reserve_ratio_for_exploration(tmp_path: Path) -> None:
     g = _guard(tmp_path)
-    # exploration cap = 16 * (1-0.25) = 12
+
     assert g.try_reserve(4, kind="enhance") is True
     assert g.try_reserve(4, kind="enhance") is True
     assert g.try_reserve(4, kind="enhance") is True

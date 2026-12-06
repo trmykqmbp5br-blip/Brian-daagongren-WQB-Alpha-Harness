@@ -82,15 +82,15 @@ def get_alpha_yearly_stats(http: BrainHttp, alpha_id: str, *, max_wait_s: float 
     return []
 
 
-# Correlation endpoints are ASYNC on the platform: a GLB factor routinely needs
-# 30-120s before /correlations/* returns a real payload, and in between it serves
-# an empty body or a still-computing record set. Retrying a FIXED number of times
-# (4 x geometric 3/6/12s = 21s) therefore gave up while the platform was still
-# working, and the empty payload surfaced as NEEDS_EVIDENCE - a measurement
-# failure reported as a verdict. The budget is now TIME-based: keep polling until
-# max_wait_s is spent, honouring Retry-After when the platform sends one.
+
+
+
+
+
+
+
 CORR_DEFAULT_WAIT_S = 180.0
-CORR_BACKOFF_S = (2.0, 3.0, 5.0, 8.0, 10.0, 15.0)  # then stays at 15s (less idle tail)
+CORR_BACKOFF_S = (2.0, 3.0, 5.0, 8.0, 10.0, 15.0)
 
 
 def _corr_empty(payload: Any, raw_text: str, status_code: int) -> bool:
@@ -107,16 +107,16 @@ def _corr_empty(payload: Any, raw_text: str, status_code: int) -> bool:
     if not isinstance(payload, dict) or not payload:
         return True
     schema = payload.get("schema") if isinstance(payload.get("schema"), dict) else {}
-    # A NUMERIC max is a real answer, whatever else the envelope carries.
+
     for value in (payload.get("max"), schema.get("max")):
         if isinstance(value, (int, float)) and not isinstance(value, bool):
             return False
-    # No number yet. Two shapes still mean "computing":
-    #   * a `records` key that is empty (the endpoint exists but has no rows yet);
-    #   * an explicit `max: null` (the field is there, the value is not).
-    # A payload with NEITHER key is a different endpoint shape (e.g. the multi-sim
-    # {results, count, children} envelope) and must be returned as-is - treating it
-    # as transient made the time-based loop spin for the whole budget.
+
+
+
+
+
+
     if "records" in payload or "records" in schema:
         return True
     if "max" in payload or "max" in schema:
@@ -146,17 +146,17 @@ def _poll_until_payload(
     sleep_fn = getattr(http, "_sleep", None) or time.sleep
     attempt = 0
     stable_empty_polls = 0
-    # Single-layer polling: the old inner http.poll(max_wait_s=remaining) clamped
-    # the remaining time to >=1.0s and raised WQBPollTimeoutError just before the
-    # response arrived, turning a slow correlation into a 1.0s timeout. One GET per
-    # iteration keeps the 30s HTTP timeout honest and lets us retry transient
-    # (empty / 202 / max:null) responses ourselves.
+
+
+
+
+
     while time.monotonic() < deadline:
         resp = http.get(API + path)
         raw_text = (getattr(resp, "text", "") or "").strip()
         status_code = int(getattr(resp, "status_code", 200) or 200)
-        # Lowercase ONCE here; every read below uses the canonical key so a
-        # server sending "retry-after" / "RETRY-AFTER" is honoured identically.
+
+
         last_headers = {
             str(k).lower(): v
             for k, v in (getattr(resp, "headers", None) or {}).items()
@@ -165,25 +165,25 @@ def _poll_until_payload(
             last_payload = resp.json() if raw_text else {}
         except ValueError:
             last_payload = {}
-        # A 200 JSON with records: [] and NO Retry-After is a settled EMPTY
-        # pool (new regions with no submitted OS alphas), not a "still
-        # computing" state. Two stable consecutive empty reads avoid burning
-        # the whole time budget waiting for rows that will never arrive.
+
+
+
+
         _is_stable_empty = (
             status_code == 200
             and not last_headers.get("retry-after")
             and isinstance(last_payload, dict)
             and isinstance(last_payload.get("records"), list)
             and not last_payload["records"]
-            # A settled EMPTY pool has NO numeric max: the field is either absent
-            # or explicitly null. The old "key absent" test treated schema.max=None
-            # as still-computing and burned the whole 300s budget on empty pools.
+
+
+
             and last_payload.get("max") is None
         )
-        # Only PERSONAL pools (self / power-pool) may exit early on a settled
-        # empty answer. The global production pool is never legitimately empty,
-        # so an empty payload there is always "still computing" and must be
-        # polled until a numeric max arrives or the budget runs out.
+
+
+
+
         if allow_empty_exit and _is_stable_empty:
             stable_empty_polls += 1
             if stable_empty_polls >= 2:

@@ -41,7 +41,7 @@ def test_sync_target_fields_caches_and_skips_fresh(tmp_path: Path, monkeypatch) 
     assert res1["fields_upserted"] == 2
     assert res1["skipped_fresh"] == 0
 
-    # Second call with skip_fresh=True skips already-cached dataset
+
     res2 = fs.sync_target_fields(_MockAdapter(), st, region="DEU", delay=0, universe="TOP500", skip_fresh=True)
     assert res2["datasets_synced"] == 0
     assert res2["skipped_fresh"] == 1

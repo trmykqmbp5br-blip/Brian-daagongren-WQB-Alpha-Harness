@@ -32,7 +32,7 @@ def test_new_index_columns_present():
 def test_audit_backfill_fills_empty_tail_columns(tmp_path):
     camp = _campaign(tmp_path)
     (camp / "audits").mkdir()
-    # P2-1: only HMAC-signed audits may backfill the index.
+
     from wqb_harness.core.task_exchange import write_signed_audit
 
     write_signed_audit(camp / "audits" / "screen_A0.json", {
@@ -60,7 +60,7 @@ def test_read_index_view_tail_and_top(tmp_path):
     refresh_index(camp)
     tail = read_index_view(camp, tail=2)
     top = read_index_view(camp, top=1)
-    assert len(tail) == 3  # header + 2
+    assert len(tail) == 3
     assert tail[-1].split("\t")[0] == "A4"
     assert len(top) == 2 and top[-1].split("\t")[0] == "A0"
 

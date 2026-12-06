@@ -360,8 +360,8 @@ def build_rank_sign_batch(expr: str, controls: list[str] | None = None) -> list[
     variants = build_rank_sign_variants(cleaned)
     extra = list(controls) if controls is not None else [cleaned, f"zscore({cleaned})"]
     batch = variants + extra
-    # Elastic window: any length 2..10 is a legal request (GLB caps at 5 downstream), so
-    # only a sub-minimum batch or an absurdly long one is rejected here.
+
+
     if not (MIN_BATCH_SIZE <= len(batch) <= MAX_BATCH_SIZE):
         raise ValueError(
             f"Rank/Sign batch must contain {MIN_BATCH_SIZE}..{MAX_BATCH_SIZE} expressions, "
@@ -443,7 +443,7 @@ def evaluate_complexity_and_recent_decay(
 
     if turnover is not None:
         tvr = float(turnover)
-        # Handle both fraction (0.25) and percentage (25.0) conventions gracefully
+
         tvr_frac = tvr / 100.0 if tvr > 2.0 else tvr
         if tvr_frac > max_tvr:
             blocking_issues.append(f"Turnover {tvr_frac:.1%} exceeds ceiling {max_tvr:.0%}")
@@ -598,11 +598,11 @@ def evaluate_evidence_completeness(
     if prod_corr is None:
         missing.append("prod_correlation")
     if margin_bps is not _UNSPECIFIED and margin_bps is None:
-        # Without a margin the Genius fee-cushion check cannot run at all, so the
-        # submission case is unproven rather than merely unprofitable.
+
+
         missing.append("margin")
 
-    # Inspect investability constrained check if platform returned it
+
     investability_sharpe: float | None = None
     investability_result: str | None = None
     for c in checks or []:
@@ -654,8 +654,8 @@ def evaluate_genius_net_impact(
     self_corr: float | None = None,
     pc_hard_max: float = 0.70,
     self_corr_hard_max: float = 0.70,
-    # V5: the fee cushion is a REGION fact. Callers that know which market the
-    # alpha belongs to must say so; the defaults keep older callers working.
+
+
     region: str = "USA",
     channel: str = "RA",
     cfg: dict[str, Any] | None = None,
@@ -674,9 +674,9 @@ def evaluate_genius_net_impact(
     The previous implementation walked only ``ast.Call`` nodes and counted *calls*, which
     under-counted infix arithmetic and over-counted repeated operators.
     """
-    # Resolve the config ONCE: the region floor, the turnover ceiling and the PPA tag
-    # floor all read settings.yaml, and a None here silently disabled every one of
-    # them (the previous literals needed no config, so the miss never showed).
+
+
+
     cfg = cfg if cfg is not None else load_settings()
     eff_ops = 0
     eff_field_cnt = 0
@@ -689,7 +689,7 @@ def evaluate_genius_net_impact(
         eff_calls = int(comp.ppa_calls)
         eff_field_cnt = int(comp.field_count)
     except Exception:
-        # Degraded fallback: never fabricate a pass when measurement itself breaks.
+
         eff_ops = 0
         eff_field_cnt = 0
         eff_calls = 0
@@ -702,20 +702,20 @@ def evaluate_genius_net_impact(
         t_val = float(turnover)
         tvr_frac = t_val / 100.0 if t_val > 2.0 else t_val
 
-    # V5: the fee floor is a REGION fact, not a constant. The old 8.0 / 12.0 literals
-    # told a EUR alpha (floor 10) that 8 bps was fine and a DEU alpha (floor 15) the
-    # same, so the gate either waved through an expensive-market alpha or vetoed a
-    # cheap-market one. Read regions.<R>.margin_min_bps, defaulting to the strictest
-    # shipped floor when the region is unknown.
+
+
+
+
+
     if margin_bps is not None:
         m_val = float(margin_bps)
         margin_floor, erosion_floor = _region_margin_floors(cfg, region=region,
                                                            delay=int(delay),
                                                            channel=channel)
-        # On a PPA slot a thin margin is NOT a death sentence: the alpha can still be
-        # submitted, it just must not carry PowerPoolSelected. Vetoing it threw away
-        # submittable alphas, which is the whole reason PPA has a lower margin line.
-        # The PPA line is the documented half-of-region rule (never below 5 bps).
+
+
+
+
         floor_for_channel = erosion_floor if channel == "PPA" else margin_floor
         below = m_val < floor_for_channel and not (
             tvr_frac is not None and tvr_frac <= 0.06
@@ -743,8 +743,8 @@ def evaluate_genius_net_impact(
         ):
             vetoes.append(f"HIGH_TURNOVER_EROSION: turnover={tvr_frac:.1%}, margin={margin_bps}")
 
-    # P1-3: the veto thresholds come from family_strategy (via corr_policy), so editing
-    # settings.yaml actually changes behaviour instead of leaving a second literal here.
+
+
     if prod_corr is not None and float(prod_corr) >= float(pc_hard_max):
         vetoes.append(f"PROD_CORR_VETO: {float(prod_corr):.4f} >= {float(pc_hard_max):.2f}")
     if self_corr is not None and float(self_corr) >= float(self_corr_hard_max):
@@ -811,33 +811,33 @@ def largest_remainder_allocate(
     return floors
 
 
-# P0 §1.2: 收益质量门 pure function (single source of truth in settings.yaml).
+
 INCOME_QUALITY_PRESCRIPTION = (
     "SWITCH_NEUTRALIZATION_OR_REMOVE_TRADE_WHEN_NEG1_DO_NOT_INCREASE_DECAY"
 )
 
 
-# ---------------------------------------------------------------------------
-# V2/V5: the ONE deterministic answer to "what happens to this alpha next?"
-# ---------------------------------------------------------------------------
-# Before this, four separate places each had their own opinion (quick_promoter,
-# simulate_candidates, symptom_optimizer, the repair near-gate check) and they
-# disagreed. An alpha at Sharpe 0.80 was simultaneously "promotable" to one
-# module and "not a candidate" to another, so the same seed was retried, dropped
-# or promoted depending on which code path happened to see it last.
+
+
+
+
+
+
+
+
 NEXT_ACTIONS = (
-    "DROP_HARD",           # structurally dead: flatline / UNITS / zombie / extreme concentration
-    "DROP_WEAK",           # no signal at all - and only once >=4 operator families agree
-    "NEXT_ROUND_DIAGNOSE", # alive but under-powered: settings sweep, then re-measure
-    "NEXT_ROUND_REPAIR",   # near the line: symptom surgery, <=3 rounds, <=8 legs
-    "PROMOTE_FULL",        # cleared the QUICK line: spend the audit reserve on FULL
+    "DROP_HARD",
+    "DROP_WEAK",
+    "NEXT_ROUND_DIAGNOSE",
+    "NEXT_ROUND_REPAIR",
+    "PROMOTE_FULL",
 )
 
-# Structural defects no repair can fix. Mirrors _HARD_DISQUALIFYING_CHECKS minus
-# the concentration case, which needs the measured share to decide.
+
+
 _HARD_UNFIXABLE_CHECKS = frozenset({"UNITS"})
-# Weight concentration above this share is not a fixable tilt: the alpha is one
-# position wearing a portfolio costume (Post 29878528858135).
+
+
 CONCENTRATION_FATAL_SHARE = 0.50
 
 
@@ -856,11 +856,11 @@ def _channel_promote_line(cfg: dict[str, Any], channel: str, delay: int) -> tupl
     if ch == "PPA":
         return (float(qm.get("promote_ppa_min_sharpe", 1.15)),
                 float(qm.get("promote_ppa_min_fitness", 0.60)))
-    # ATOM runs the SAME promotion line as RA. The documented `×0.68` discount
-    # applies to the PLATFORM FAIL limits a single-dataset alpha is allowed to
-    # translate (`limit * 0.68` in quick_promoter._translate), not to the line it
-    # must clear to earn a FULL measurement. Discounting the line itself would let a
-    # 0.85/0.51 alpha spend the audit reserve on a run it cannot pass.
+
+
+
+
+
     return (float(qm.get("promote_ra_min_sharpe", 1.25)),
             float(qm.get("promote_ra_min_fitness", 0.75)))
 
@@ -907,7 +907,7 @@ def classify_next_round_action(
         row.update(extra)
         return row
 
-    # --- tier 1: structurally dead ---------------------------------------
+
     flat, flat_reason = detect_step_flatline_pnl(sim.pnl_series, pnl_is_cumulative=True)
     dead, dead_reason = is_dead_or_invalid_alpha(sim, cfg, pnl_is_cumulative=True)
     if flat or dead:
@@ -929,7 +929,7 @@ def classify_next_round_action(
                 share = float(chk.get("value") or 0.0)
             except (TypeError, ValueError):
                 share = 0.0
-            # Older reports carry the share as a percentage, newer ones as a fraction.
+
             frac = share / 100.0 if share > 1.0 else share
             if frac > CONCENTRATION_FATAL_SHARE:
                 return _out(
@@ -938,7 +938,7 @@ def classify_next_round_action(
                     + " > " + str(int(CONCENTRATION_FATAL_SHARE * 100)) + "%",
                 )
 
-    # --- no usable metrics: UNKNOWN is not a tier -------------------------
+
     if sharpe is None or fitness is None:
         return _out(
             "NEXT_ROUND_DIAGNOSE",
@@ -952,18 +952,18 @@ def classify_next_round_action(
     diag_floor = 1.15 if d0 else 0.80
     promote_sh, promote_fit = _channel_promote_line(cfg, ch, delay)
 
-    # --- tier 2: no signal -------------------------------------------------
+
     if sh < weak_cut:
         return _out(
             "DROP_WEAK",
             "|sharpe| " + format(sh, ".3f") + " < " + format(weak_cut, ".2f")
             + " (" + ("D0" if d0 else "D1") + " weak floor)",
-            # A single operator family failing proves nothing about the FIELD;
-            # only >=4 families failing counts as evidence (Post 42525132903831).
+
+
             verdict_scope="family_only",
         )
 
-    # --- tier 3: strong negative, or alive but far from the line ------------
+
     if float(sharpe) <= -diag_floor or sh < diag_floor:
         reasons = []
         if float(sharpe) <= -diag_floor:
@@ -983,7 +983,7 @@ def classify_next_round_action(
             allowed_axis=["universe", "neutralization", "decay"],
         )
 
-    # --- tier 5 first: a cleared alpha is never demoted by a lesser tier ----
+
     if float(sharpe) >= promote_sh - 0.05 and fit >= promote_fit:
         return _out(
             "PROMOTE_FULL",
@@ -993,10 +993,10 @@ def classify_next_round_action(
             promote_line={"sharpe": promote_sh, "fitness": promote_fit},
         )
 
-    # --- tier 4: near the line ---------------------------------------------
+
     if fit < 0.45:
-        # Real Sharpe with no fitness is a leverage problem, not a repair problem:
-        # normalise risk first, do not start cutting the signal.
+
+
         return _out(
             "NEXT_ROUND_DIAGNOSE",
             "sharpe " + format(float(sharpe), ".3f")
@@ -1025,17 +1025,17 @@ def evaluate_income_quality(sim: SimResult, cfg: dict[str, Any] | None = None) -
     """
     full = cfg if cfg is not None else load_settings()
     g = full.get("income_quality_gate") or {}
-    # L5: absolute return / drawdown / turnover cut-offs are scale-free nonsense.
-    # A 4%-return, 1.5%-drawdown ballast alpha (Calmar 2.67, Sharpe 2.4) is
-    # excellent, and a 25%-return, 11%-drawdown attacker (Calmar 2.27) is too - yet
-    # both were killed by min_returns=5% / max_drawdown=10%. Risk normalisation now
-    # comes from the Calmar ratio, with only genuine zombie conditions hard-failing.
-    min_returns = g.get("min_returns")           # None = disabled (legacy configs)
+
+
+
+
+
+    min_returns = g.get("min_returns")
     min_product = float(g.get("min_margin_tvr_product", 100.0))
     min_tvr_hard = float(g.get("min_turnover_hard", 0.01))
     warn_below = float(g.get("low_turnover_warn_below", 0.05))
     low_tvr_min_returns = float(g.get("low_turnover_min_returns", 0.02))
-    max_dd = g.get("max_drawdown")               # None = disabled
+    max_dd = g.get("max_drawdown")
     min_ratio = float(g.get("min_ret_dd_ratio", 1.0))
     stale_tvr_max = float(g.get("stale_trade_when_max_tvr", 0.08))
 
@@ -1043,25 +1043,25 @@ def evaluate_income_quality(sim: SimResult, cfg: dict[str, Any] | None = None) -
     drawdown = getattr(sim, "drawdown", None)
     turnover = sim.turnover
     margin_bps = sim.margin_bps
-    low_margin_product = False  # FIX(68ee2fa): fallback margin*turnover below floor
+    low_margin_product = False
     if returns is not None:
         try:
             effective = float(returns)
         except (TypeError, ValueError):
             effective = None
     else:
-        # Fallback proxy: Returns ~= margin(bp) * turnover(%) / 2000.
-        # margin_tvr_product >= 100 <=> Returns >= 0.05.
+
+
         effective = None
         if margin_bps is not None and turnover is not None:
             try:
                 product = float(margin_bps) * float(turnover) * 100.0
                 effective = product / 2000.0 if product > 0 else 0.0
-                # KB: margin(bp) * turnover(%) >= 100 <=> Returns >= 5%,
-                # so the proxy is product / 2000 (100/2000 = 0.05).
-                # FIX(68ee2fa): min_margin_tvr_product must actually gate. Check
-                # the raw product directly so a low-product alpha is rejected even
-                # when its (rounded) effective proxy happens to clear min_returns.
+
+
+
+
+
                 low_margin_product = product < min_product
             except (TypeError, ValueError):
                 effective = None
@@ -1077,22 +1077,22 @@ def evaluate_income_quality(sim: SimResult, cfg: dict[str, Any] | None = None) -
         warnings.append("LOW_TURNOVER_WARN")
 
     if effective is None:
-        # Missing evidence is UNKNOWN, never a fabricated REJECT (§1.1.3).
-        # The caller increments missing_count; no hard reason is emitted.
+
+
         pass
     elif low_margin_product or (min_returns is not None
                                 and effective < float(min_returns)):
-        # ``min_returns`` stays supported but OPT-IN: the shipped config no
-        # longer sets it, so a low-volatility ballast alpha is judged on Calmar.
+
+
         hard.append("LOW_RETURNS")
         zombie = True
     elif (turnover is not None and float(turnover) < warn_below
           and effective < low_tvr_min_returns):
         warnings.append("LOW_TURNOVER_RETURNS_SHORTFALL")
 
-    # L5: the REAL risk gate is Calmar (returns / max drawdown). Only a drawdown
-    # configuration that explicitly sets ``max_drawdown`` keeps the absolute cap,
-    # and it is applied AFTER the ratio so the reason names the true defect.
+
+
+
     if drawdown is not None:
         try:
             dd = float(drawdown)
@@ -1108,7 +1108,7 @@ def evaluate_income_quality(sim: SimResult, cfg: dict[str, Any] | None = None) -
             and turnover is not None and float(turnover) < stale_tvr_max):
         warnings.append("STALE_HOLDING_RISK")
 
-    # No income metrics at all -> the gate has no opinion (legacy/synthetic SimResults).
+
     evaluable = any(v is not None for v in (returns, turnover, margin_bps, drawdown))
     calmar = None
     try:

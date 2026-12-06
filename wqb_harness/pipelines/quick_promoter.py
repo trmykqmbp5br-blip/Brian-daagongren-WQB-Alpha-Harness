@@ -41,15 +41,15 @@ from wqb_harness.pipelines.payout_common import (
 logger = logging.getLogger("wqb_harness.quick_promoter")
 
 _HARD_STRUCTURAL_FAIL_CHECKS: frozenset[str] = frozenset({
-    # Only truly unrecoverable structural faults stay as hard vetoes at promotion time.
+
     "CONCENTRATED_WEIGHT",
     "UNITS",
     "LOW_TURNOVER",
 })
 
-# These are fixable by Station 2 symptom surgery (decay / neutralization / etc.).
-# Let them through into FULL with a translatable symptom instead of losing the
-# very mothers that need the surgery most.
+
+
+
 _RECOVERABLE_STRUCTURAL_CHECKS: frozenset[str] = frozenset({
     "HIGH_TURNOVER",
     "LOW_SUB_UNIVERSE_SHARPE",
@@ -105,7 +105,7 @@ def translate_quick_to_full_readiness(
     if allow_ppa and int(cand_delay) == 1:
         try:
             cm = measure_expression_complexity(expr, delay=1)
-            # PPA admission is the UNIQUE-operator cap, not the call count.
+
             if cm.genius_distinct_ops <= 8 and cm.field_count <= 3:
                 min_ppa_sh = float(qcfg.get("promote_ppa_min_sharpe", 1.15))
                 min_ppa_fit = float(qcfg.get("promote_ppa_min_fitness", 0.60))
@@ -145,9 +145,9 @@ def translate_quick_to_full_readiness(
     for c in fail_checks:
         cname = str(c.get("name") or "").strip().upper()
         if cname in _RECOVERABLE_STRUCTURAL_CHECKS:
-            # Recoverable by Station 2 surgery (decay / neutralization / etc.).
-            # Do not let the fallback below veto a candidate whose ONLY failures
-            # are of this kind.
+
+
+
             has_recoverable_only = True
             continue
         if cname not in translatable:
@@ -225,8 +225,8 @@ def promote_quick_candidates(
     reg = region.upper()
     dly_filter = None if (delay is None or int(delay) < 0) else int(delay)
     qcfg = full_cfg.get("quick_mode") or {}
-    # Caller may not pass allow_ppa explicitly; fall back to the config default.
-    # PPA / PURE_ATOM batches are bucketed by slot_type, so no mixed-batch 403.
+
+
     if allow_ppa is None:
         allow_ppa = bool(qcfg.get("promote_allow_ppa_default", False))
     reg_cfg = get_region_config(full_cfg, reg)
@@ -380,8 +380,8 @@ def promote_quick_candidates(
         gr = check_expression(
             str(expr), storage=storage, region=reg, delay=cand_delay,
             universe=str(univ or "TOP500"), cfg=full_cfg, gate_cfg=gate_cfg,
-            # Promotion is the last cheap checkpoint before FULL: a PPA-forced alpha is
-            # allowed here (it becomes a PPA candidate) but the slot label is now set.
+
+
             enforce_lesson61="warn",
         )
         if not gr.ok:
@@ -413,7 +413,7 @@ def promote_quick_candidates(
         }
         pre_prune.append((item, sim_obj))
 
-    # GM 3-channel (Sharpe/Fitness/Margin) decay pruning when >1 candidate has PnL
+
     with_pnl = [sim for _, sim in pre_prune if sim.pnl_series]
     if len(with_pnl) > 1:
         pnl_mat = build_pnl_matrix(with_pnl, pnl_is_cumulative=True)
@@ -424,7 +424,7 @@ def promote_quick_candidates(
     else:
         kept = [it for it, _ in pre_prune]
 
-    # Merge any prior carry-forward leftovers
+
     if carry_path:
         seen_expr_sigs = {(it["expression"], settings_signature(it["settings"])) for it in kept}
         for c_item in load_carry_expressions(carry_path):
@@ -461,10 +461,10 @@ def promote_quick_candidates(
                 }
             )
 
-    # Lesson 61 is decided per EXPRESSION, not per batch, and wave_executor validates
-    # every expression at FULL with enforce_lesson61="hard". If a PPA candidate and a
-    # PURE_ATOM candidate land in the same batch, one of them always fails and the
-    # whole batch is dropped. So the route label is part of the grouping key.
+
+
+
+
     for item in kept:
         item["slot_type"] = _slot_type_for(
             str(item["expression"]), int(item["settings"].delay),
@@ -506,8 +506,8 @@ def promote_quick_candidates(
     coalesced_batches = 0
     final_leftovers: list[dict[str, Any]] = []
     if coalesce and len(pass1_leftovers) >= min_batch_size and len(batches) < int(max_batches):
-        # slot_type belongs in the coalescing key for exactly the same reason as above:
-        # soft-setting coalescing must never merge a PPA route with a non-PPA route.
+
+
         by_hard: dict[tuple[str, int, str, str, str, str], list[dict[str, Any]]] = {}
         for item in pass1_leftovers:
             s = item["settings"]

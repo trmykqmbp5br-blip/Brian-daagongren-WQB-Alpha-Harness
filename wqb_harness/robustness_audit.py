@@ -20,11 +20,11 @@ from wqb_harness.core.gates import (
 )
 from wqb_harness.core.task_exchange import write_signed_audit
 
-# L5: a fixed (0, 3, 9, 20) grid assumes every alpha is a fast factor. Testing
-# decay=0 on an event-diffusion alpha (d=66/128) is testing a DIFFERENT strategy,
-# so a good slow signal was scored as "collapsing" against a grid it never used.
-# The grid is now a LOCAL platform around the currently selected decay.
-DECAY_GRID = (0, 3, 9, 20)  # legacy fast-factor grid (still used when decay <= 2)
+
+
+
+
+DECAY_GRID = (0, 3, 9, 20)
 
 
 def decay_grid_for(current_decay: int | None) -> tuple[int, ...]:
@@ -65,11 +65,11 @@ def _replace_window(expr: str, old: int, new: int) -> str:
         )
 
         tree, _ = _parse_fastexpr(expr)
-    except Exception:  # noqa: BLE001 - unparsable expression: leave untouched
+    except Exception:
         return expr
 
     class _WindowReplacer(ast.NodeTransformer):
-        def visit_Call(self, node: ast.Call):  # noqa: N802 - ast protocol
+        def visit_Call(self, node: ast.Call):
             self.generic_visit(node)
             fname = node.func.id if isinstance(node.func, ast.Name) else ""
             if not _is_window_operator(fname):
@@ -77,7 +77,7 @@ def _replace_window(expr: str, old: int, new: int) -> str:
             args = list(node.args)
             keywords = list(node.keywords)
             for idx, arg in enumerate(args):
-                # arg 0 is the SIGNAL; the window is the first int constant after it.
+
                 if idx == 0:
                     continue
                 if _is_int_literal(arg, old):
@@ -92,7 +92,7 @@ def _replace_window(expr: str, old: int, new: int) -> str:
             return node
 
     def _is_int_literal(node: ast.AST, value: int) -> bool:
-        # STRICTLY int: bool is an int subclass, float must never match (0.3/2.3).
+
         return (
             isinstance(node, ast.Constant)
             and type(node.value) is int
@@ -112,7 +112,7 @@ def _replace_window(expr: str, old: int, new: int) -> str:
         new_tree = _WindowReplacer().visit(tree)
         ast.fix_missing_locations(new_tree)
         return _unparse_fastexpr_node(new_tree, restore_c_logic=False)
-    except Exception:  # noqa: BLE001
+    except Exception:
         return expr
 
 
@@ -145,7 +145,7 @@ def build_decay_batch(
     if grid is not None:
         points = tuple(grid)
     elif current_decay is None:
-        # Backward compatible default: no declared decay -> the legacy fast grid.
+
         points = DECAY_GRID
     else:
         points = decay_grid_for(current_decay)
@@ -184,7 +184,7 @@ def audit(
     audits.mkdir(parents=True, exist_ok=True)
 
     neighbors = build_neighbor_grid(expr)
-    # L5: the decay cliff is measured on a platform AROUND the selected decay.
+
     decay_batch = build_decay_batch(expr, current_decay=current_decay)
     triple = build_triple_batch(expr)
     decay_keys = [item["key"] for item in decay_batch]
@@ -193,14 +193,14 @@ def audit(
     sharpes = dict(variant_sharpes or {})
     missing_count = sum(1 for v in all_variants if v not in sharpes)
 
-    # Rank/Sign retention (the only leg with a deterministic pass rule here).
+
     rank_sharpe = sharpes.get(f"rank({expr.strip()})")
     sign_sharpe = sharpes.get(f"sign({expr.strip()})")
     rank_sign_ok = None
     if rank_sharpe is not None and sign_sharpe is not None:
         rank_sign_ok = evaluate_rank_sign_test(orig_sharpe, rank_sharpe, sign_sharpe)
 
-    # FIX(ced11a4-audit): neighbor grid + decay cliff now participate in verdict.
+
     from wqb_harness.core.config import load_settings
     rob = (load_settings().get("robustness") or {})
     n_floor = float(rob.get("neighbor_sharpe_floor_ratio", 0.50))
@@ -208,7 +208,7 @@ def audit(
     base = float(orig_sharpe) if orig_sharpe is not None else 0.0
     neighbor_vals = [sharpes[v] for v in neighbors if v in sharpes and sharpes[v] is not None]
     decay_vals = [sharpes[v] for v in decay_keys if v in sharpes and sharpes[v] is not None]
-    # FIX: pure cross-sectional factors have no neighbor grid; never reject them.
+
     neighbor_ok = (not neighbors) or (
         bool(neighbor_vals)
         and sum(1 for s in neighbor_vals if float(s) >= n_floor * base)
@@ -235,7 +235,7 @@ def audit(
         ],
         "missing_count": missing_count,
     }
-    # T2.3: robustness verdict is HMAC-signed like the gate audits.
+
     write_signed_audit(audits / f"robust_{alpha_id}.json", payload)
     return {
         "verdict": verdict,

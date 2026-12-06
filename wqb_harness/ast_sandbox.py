@@ -47,11 +47,11 @@ class PrecheckItem:
     errors: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     md5: str = ""
-    # L1: "PPA_NATIVE_SHAPE" = the platform will force-route this to Power Pool.
-    # Recorded, never blocking during search; the submit stage decides the lane.
+
+
     route_hint: str = ""
-    # Economic hypothesis for this candidate (explore mode). Persisted into the
-    # precheck report so PPA submission can assemble a >=100-char Description.
+
+
     hypothesis: str = ""
 
     def as_dict(self) -> dict[str, Any]:
@@ -77,9 +77,9 @@ class PrecheckReport:
     rejected: int
     items: list[PrecheckItem]
     batch_errors: list[str] = field(default_factory=list)
-    # V3: batch-level NOTES that do not block. A forced repair (declared symptom,
-    # gap above the near-gate band) has to leave a trace; otherwise it is
-    # indistinguishable from an ungated bypass when the batch is audited later.
+
+
+
     batch_warnings: list[str] = field(default_factory=list)
 
     @property
@@ -115,12 +115,12 @@ def _channel_enforcement(channel: str, *, allow_ppa_dual: bool = False,
     return "warn"
 
 
-# L1: modes that are still SEARCHING. In these a PPA-native shape is a routing
-# fact, not a defect - padding the expression with junk fields to dodge the route
-# trap is exactly what destroyed attribution in the live campaigns.
-# R1: upgrade_full is the audit-reserve promotion run. It re-runs an ALREADY
-# searched expression, so the lane decision still belongs to the submit stage and
-# must not block the promotion that makes the candidate admissible at all.
+
+
+
+
+
+
 SEARCH_MODES = frozenset({"explore", "diagnose", "probe", "repair", "robust", "upgrade_full"})
 
 
@@ -276,23 +276,23 @@ def _init_fingerprint_store(db_path: Path) -> sqlite3.Connection:
         "CREATE TABLE IF NOT EXISTS fingerprints ("
         "md5 TEXT PRIMARY KEY, expression TEXT NOT NULL, created_at TEXT DEFAULT CURRENT_TIMESTAMP)"
     )
-    # L2: remember WHICH simulation mode produced the fingerprint. Without it a
-    # QUICK pre-screen permanently poisoned the MD5, so the FULL re-run needed to
-    # promote the very same expression was rejected as a duplicate - a deadlock
-    # with no legal exit.
+
+
+
+
     _cols = {row[1] for row in conn.execute("PRAGMA table_info(fingerprints)")}
     if "sim_mode" not in _cols:
         conn.execute(
             "ALTER TABLE fingerprints ADD COLUMN sim_mode TEXT DEFAULT 'FULL'"
         )
-    # Gap 3: second layer - de-parameterized skeleton hash (<W> masking).
+
     conn.execute(
         "CREATE TABLE IF NOT EXISTS skeletons (skeleton_hash TEXT PRIMARY KEY, "
         "expression TEXT NOT NULL, exact_md5 TEXT NOT NULL, "
         "created_at TEXT DEFAULT CURRENT_TIMESTAMP)"
     )
-    # L2: the skeleton layer needs the same mode awareness as the MD5 layer, or a
-    # QUICK skeleton still blocks its own FULL promotion one level up.
+
+
     _scols = {row[1] for row in conn.execute("PRAGMA table_info(skeletons)")}
     if "sim_mode" not in _scols:
         conn.execute("ALTER TABLE skeletons ADD COLUMN sim_mode TEXT DEFAULT 'FULL'")
@@ -334,8 +334,8 @@ def record_fingerprint(
     conn = _init_fingerprint_store(db_path)
     try:
         mode_norm = str(sim_mode or "FULL").strip().upper()
-        # FULL always supersedes QUICK: a promoted expression must never keep the
-        # weaker record and then be blocked from a second FULL run.
+
+
         conn.execute(
             "INSERT INTO fingerprints(md5, expression, sim_mode) VALUES (?, ?, ?) "
             "ON CONFLICT(md5) DO UPDATE SET "
@@ -353,7 +353,7 @@ def record_fingerprint(
                 (sk, expression, md5, mode_norm),
             )
         except Exception:
-            pass  # skeleton hashing is best-effort; exact MD5 remains authoritative
+            pass
         conn.commit()
     finally:
         conn.close()
@@ -402,12 +402,12 @@ def _verified_skeleton_hashes() -> frozenset[str]:
             if "(" not in text or ")" not in text:
                 continue
             try:
-                # L3: topology, so a skeleton with a different field still counts.
+
                 out.add(expression_topology_skeleton(text))
-            except Exception:  # noqa: BLE001 - prose lines are not expressions
+            except Exception:
                 continue
         return frozenset(out)
-    except Exception:  # noqa: BLE001
+    except Exception:
         return frozenset()
 
 
@@ -468,8 +468,8 @@ def _same_skeleton_window_flood(items: list[dict], cfg: dict) -> bool:
             sk = expression_structural_skeleton(expr)
         except Exception:
             continue
-        # FIX: use real AST identifier extraction (returns ops, fields); the old
-        # t[0].islower() heuristic mixed lowercase operators into the field set.
+
+
         from wqb_harness.core.ast_corrector import extract_identifiers
         try:
             _ops_used, used_fields = extract_identifiers(expr)
@@ -507,9 +507,9 @@ def _mode_batches_for_parent(
             continue
         if not any(m == want for m in item["modes"]):
             continue
-        # A legacy ledger has no batch stamp, so its single grouped entry is the
-        # only available evidence that this parent was worked in this mode - the
-        # safe (cap-triggering) reading.
+
+
+
         if key in own_batches or key.startswith("legacy:"):
             seen.add(key)
             legs += int(item["rows"])
@@ -538,29 +538,29 @@ def _repair_ledger(
         r for r in rows
         if r.get("alpha_id") == parent or str(r.get("parent_alpha_id") or "") == parent
     ]
-    # Only a row that IS the parent itself supplies the near-gate Sharpe; a child
-    # row carries the post-surgery number, which is not what repair is judged on.
+
+
     own = [r for r in parent_rows if r.get("alpha_id") == parent]
     spent = _mode_batches_for_parent(campaign_dir, parent_rows, "repair")
-    # Progress: did ANY row of this parent reach the repair tier or better?
+
     productive = any(
         str(r.get("next_action") or "").strip() in PRODUCTIVE_ACTIONS
         for r in parent_rows
     )
-    # A ledger with no routing verdicts anywhere cannot answer "did this advance?".
-    # Refreshing the index is what fills next_action, so a stale index would have
-    # every row look unproductive and label a perfectly good parent as exhausted.
-    # Judgeable only when SOME row carries a verdict.
+
+
+
+
     judgeable = any(str(r.get("next_action") or "").strip() for r in rows)
     return {
         "parent_rows": own or parent_rows,
         "rounds": spent["batches"],
         "legs": spent["legs"],
-        # Only a parent that HAS been repaired can be exhausted; a cap that has
-        # never been exercised must not pre-label the parent as dead.
+
+
         "exhausted": judgeable and bool(spent["batches"]) and not productive,
     }
-    # Progress: did ANY row of this parent reach the repair tier or better?
+
     from wqb_harness.ledger_digest import PRODUCTIVE_ACTIONS
 
     productive = any(
@@ -571,8 +571,8 @@ def _repair_ledger(
         "parent_rows": own or parent_rows,
         "rounds": len(repair_batches),
         "legs": repair_legs,
-        # Only a parent that HAS been repaired can be exhausted; a cap that has
-        # never been exercised must not pre-label the parent as dead.
+
+
         "exhausted": bool(repair_batches) and not productive,
     }
 
@@ -606,10 +606,10 @@ def _repair_mode_errors(
     parent_rows: list[dict[str, str]] = ledger["parent_rows"]
     rounds = int(ledger["rounds"])
     if rounds >= max_rounds:
-        # V2 §2.2: the round cap alone was a bare "you may not". Two full repair
-        # rounds with NOTHING at NEXT_ROUND_REPAIR or better is the documented
-        # freeze ("same candidate rescued twice, still 0 passes -> skip forever"),
-        # so report that instead of merely counting rounds.
+
+
+
+
         if ledger["exhausted"]:
             errors.append(
                 f"REPAIR_EXHAUSTED for parent {parent}: {rounds} repair round(s) "
@@ -621,8 +621,8 @@ def _repair_mode_errors(
             errors.append(
                 f"repair round cap for parent {parent}: {rounds} >= {max_rounds}"
             )
-    # Near-gate gap: if the parent's Sharpe sits far below the promotion line,
-    # repair is not the right tool — force the batch back to explore.
+
+
     for row in parent_rows:
         raw = row.get("sharpe")
         if raw in (None, ""):
@@ -631,8 +631,8 @@ def _repair_mode_errors(
             sharpe = float(raw)
         except (TypeError, ValueError):
             continue
-        # P1-4: the promotion line is channel/delay specific. A hard-coded RA
-        # threshold told PPA (1.15) and D0 (1.55) batches the wrong answer.
+
+
         qm = cfg.get("quick_mode") or {}
         _ch = str(draft.get("channel") or "").upper()
         _dly = int(draft.get("settings", {}).get("delay", 1) if isinstance(
@@ -646,8 +646,8 @@ def _repair_mode_errors(
         gap_pct = ((gate - sharpe) / gate * 100.0) if gate > 0 else 0.0
         if gap_pct > max_gap_pct:
             if force:
-                # A declared symptom turns the gap into an auditable warning: the
-                # round cap still applies, so this cannot become infinite polish.
+
+
                 warn_box.append(
                     f"FORCED_REPAIR_GAP: parent {parent} is {gap_pct:.1f}% below "
                     f"{gate:.2f} (> {max_gap_pct:.0f}%); proceeding on the declared symptom"
@@ -680,8 +680,8 @@ def _diagnose_mode_errors(
     parent = str(draft.get("parent_alpha_id") or "")
     if not parent:
         return ["--mode diagnose requires --parent-alpha-id (the alpha being diagnosed)"]
-    # V2 §2.1: one diagnose batch is a full 8-variant single-variable sweep
-    # (Universe -> neutralization -> Decay(0,5,22,66)). 6 could not even express it.
+
+
     cap = int(eg.get("precheck_diagnose_max_variants", 8))
     exprs = [str(e) for e in (draft.get("expressions") or [])]
     if not exprs:
@@ -693,10 +693,10 @@ def _diagnose_mode_errors(
         errors.append(
             f"diagnose batch has {len(exprs)} variants > {cap} per-parent cap"
         )
-    # V2 §2.1: diagnose has its OWN per-parent leg budget, kept separate from the
-    # repair surgeries (default_max_diagnose_legs_per_seed vs
-    # default_max_polish_legs_per_seed). Sharing one pool let a wide diagnostic
-    # sweep silently consume the two surgeries the seed was saved for.
+
+
+
+
     diag_cap = int(sim_cfg.get("default_max_diagnose_legs_per_seed", 8))
     if campaign_dir:
         from wqb_harness.ledger_digest import read_index_rows as _rir
@@ -714,7 +714,7 @@ def _diagnose_mode_errors(
                 f"{_prior} already spent + {len(exprs)} new > {diag_cap} "
                 f"(separate from the repair budget)"
             )
-    # The batch may only vary ONE axis per variant relative to the parent.
+
     parent_rec = _parent_expression(campaign_dir, parent)
     if parent_rec:
         p_expr = str(parent_rec.get("expression") or "")
@@ -733,9 +733,9 @@ def _diagnose_mode_errors(
                     "canonical window) per variant"
                 )
                 break
-    # A batch may span several cross-scale windows (e.g. 21/126/252), but adjacent
-    # windows must still be >=1.5x apart. This blocks 60/63/66 clumps that each
-    # pass the pairwise test against the parent only by accident.
+
+
+
     if parent_rec:
         from wqb_harness.core.ast_corrector import _parse_fastexpr
 
@@ -872,7 +872,7 @@ def _single_axis_change(
     """True when exactly ONE control axis differs (sign/neut/decay/trunc/window)."""
     axes = 0
     if str(parent_expr).strip() != str(child_expr).strip():
-        # A sign flip (or reverse(...) wrap) is the ONE permitted expression edit.
+
         neg = f"-1 * ({parent_expr})"
         rev = f"reverse({parent_expr})"
         if str(child_expr).strip() not in {neg, rev, f"multiply(-1, {parent_expr})"}:
@@ -887,7 +887,7 @@ def _single_axis_change(
             ):
                 axes += 1
             else:
-                axes += 2  # any other edit counts as a structural change, not a control
+                axes += 2
     for key in ("neutralization", "decay", "truncation"):
         if str(child_settings.get(key, parent_settings.get(key))) != str(
             parent_settings.get(key, child_settings.get(key))
@@ -929,12 +929,12 @@ def _robust_mode_errors(
     allowed: set[str] = set(build_neighbor_grid(expr))
     allowed |= set(build_triple_batch(expr))
 
-    # A decay sweep keeps the EXPRESSION identical and varies settings.decay, so a
-    # decay point is identified by the (expression, decay) PAIR - never by the
-    # expression string alone. The old code added `decay_variant_key(expr, d)`
-    # (= "expr [decay=N]") to `allowed` and then compared the DRAFT's bare
-    # expression against it, so the two could never match and 100% of decay grids
-    # were rejected as "foreign". Decay is judged on the settings channel below.
+
+
+
+
+
+
     allowed_decays: set[int] = {
         int(point["settings"]["decay"])
         for point in build_decay_batch(expr, current_decay=decay)
@@ -951,8 +951,8 @@ def _robust_mode_errors(
             str(it.get("expression") or "") if isinstance(it, dict) else str(it)
             for it in (draft.get("batch") or [])
         ]
-    # Only a BARE expression equal to the parent is a legal decay point; anything
-    # else (a neighbour or triple variant) must match the expression set exactly.
+
+
     is_decay_point = bool(exprs) and all(e.strip() == expr.strip() for e in exprs if e)
     if is_decay_point and draft_decay in allowed_decays:
         return errors
@@ -1035,9 +1035,9 @@ def precheck_batch(
         {"expressions": ["expr1", ...]}  or  {"batch": [{"expression": "..."}, ...]}
     """
     cfg = cfg if cfg is not None else load_settings()
-    # L4: probe used to be its own 2-expression dead zone. It is now an ALIAS of
-    # diagnose whenever a parent is declared, so old commands keep working while a
-    # real controlled-variation batch becomes legal.
+
+
+
     if str(mode) == "probe" and str(draft.get("parent_alpha_id") or ""):
         mode = "diagnose"
     raw = draft.get("expressions")
@@ -1045,8 +1045,8 @@ def precheck_batch(
         batch = draft.get("batch") or []
         raw = [item.get("expression", "") if isinstance(item, dict) else str(item) for item in batch]
     expressions = [str(e) for e in raw]
-    # Draft item metadata (hypothesis / rationale / idea) travels with each leg
-    # into the report so PPA submission can reuse it for its Description.
+
+
     _draft_items = draft.get("batch") or draft.get("expressions") or []
     item_metas = [it if isinstance(it, dict) else {"expression": str(it)}
                   for it in _draft_items]
@@ -1054,9 +1054,9 @@ def precheck_batch(
     db_path = Path(fingerprint_db or DEFAULT_FINGERPRINT_DB)
     conn = _init_fingerprint_store(db_path)
     settings = _fingerprint_settings(cfg, draft)
-    # L2: mode-aware dedup. ``seen_full`` holds MD5s that were ALREADY simulated at
-    # FULL quality; ``seen_modes`` keeps the weaker QUICK record so a FULL upgrade
-    # is allowed exactly once.
+
+
+
     incoming_mode = "QUICK" if str(sim_mode or "").strip().upper() == "QUICK" else "FULL"
     seen_modes: dict[str, str] = {}
     for _md5, _m in conn.execute(
@@ -1064,21 +1064,21 @@ def precheck_batch(
     ):
         seen_modes[str(_md5)] = str(_m or "FULL").upper()
     seen: set[str] = set(seen_modes)
-    # Skeleton HISTORY (prior batches) is immutable during this run; in-batch
-    # duplicates are arbitrated by _same_skeleton_window_flood, not 1-strike kills.
+
+
     history_skeletons: dict[str, str] = {
         str(row[0]): str(row[1] or "FULL").upper()
         for row in conn.execute(
             "SELECT skeleton_hash, COALESCE(sim_mode, 'FULL') FROM skeletons"
         )
     }
-    # Only FULL skeletons are hard history; a QUICK skeleton may be promoted once.
+
     history_skeletons_full = {
         sk for sk, mode in history_skeletons.items() if mode == "FULL"
     }
-    # S3: the CROSS-CAMPAIGN reuse counters are read BEFORE this batch is charged,
-    # otherwise a batch is judged against legs it is itself paying for (an
-    # off-by-one that rejected the second legitimate reuse at limit=2).
+
+
+
     _shared_topology_before: dict[str, int] = {}
     _shared_dataset = _dataset_hint(draft)
     if _shared_dataset:
@@ -1086,14 +1086,14 @@ def precheck_batch(
             _shared_topology_before = dataset_topology_usage(
                 _shared_dataset, fingerprint_db=db_path,
             )
-        except Exception:  # noqa: BLE001 - advisory counter
+        except Exception:
             _shared_topology_before = {}
-    # R1: dual-read candidate MD5s against the historical wqb_state.db. That
-    # projection now carries simulation_mode, so it must be folded into the SAME
-    # mode-aware verdict as the fingerprint store: a QUICK row in alphas_record is
-    # promotable exactly once, while a FULL row is permanent history. Reading it as
-    # a blind hit set (the old behaviour) meant the projection wrote the very row
-    # that then dead-locked the promotion path.
+
+
+
+
+
+
     history_modes: dict[str, str] = {}
     if history_storage is not None:
         try:
@@ -1116,12 +1116,12 @@ def precheck_batch(
                 history_modes = {
                     str(k): str(v or "FULL").upper() for k, v in _fn(_wanted).items()
                 }
-            else:  # pragma: no cover - older storage without the mode column
+            else:
                 history_modes = {
                     str(m): "FULL"
                     for m in history_storage.get_existing_md5_set(_wanted)
                 }
-        except Exception:  # pragma: no cover - defensive: history DB is optional
+        except Exception:
             history_modes = {}
 
     items: list[PrecheckItem] = []
@@ -1129,10 +1129,10 @@ def precheck_batch(
         for idx, expr in enumerate(expressions):
             errors: list[str] = []
             warnings: list[str] = []
-            # BUGFIX: `universe` was never forwarded, so the field-catalogue guard
-            # queried universe="" and always found an empty scope -> silently skipped.
-            # That is how a GLB batch using a EUR-only field (anl69_ltg_dif_*) passed
-            # precheck and then burned a simulation slot on a guaranteed ERROR.
+
+
+
+
             gate = check_expression(
                 expr, cfg=cfg, region=settings.region, delay=settings.delay,
                 universe=settings.universe, storage=history_storage,
@@ -1150,22 +1150,22 @@ def precheck_batch(
             )
             errors.extend(_ch_errors)
             warnings.extend(_ch_warnings)
-            # P1-5: a [PPA+ATOM] DUAL alpha is still a Pure-ATOM submission, so the
-            # implied-pv1 guard must run for it too. The old condition skipped the
-            # check exactly when allow_ppa_dual was set, which is the only case the
-            # dual routing is used for - i.e. the guard never ran where it mattered.
-            # RA slots are excluded: a plain RA batch that merely passed the dual
-            # flag is not claiming Single-Dataset, so pv1 is legal there.
+
+
+
+
+
+
             if channel == "ATOM" or (allow_ppa_dual and channel != "RA"):
                 errors.extend(_atom_contamination(repaired, cfg))
 
             md5 = compute_alpha_md5(repaired, settings)
-            # R1: ONE mode-aware verdict, fed by BOTH fact sources. The fingerprint
-            # store is the upstream record; alphas_record is the downstream
-            # projection that P0-1 populates. Consulting only one of them (or
-            # treating the projection as an unconditional hit) is what dead-locked
-            # `wqb sim --upgrade-full --live`: the QUICK row it had just written was
-            # read back as "already simulated", before the FULL branch could run.
+
+
+
+
+
+
             _prior_mode = _strongest_mode(seen_modes.get(md5), history_modes.get(md5))
             if _prior_mode == "FULL":
                 errors.append(
@@ -1173,8 +1173,8 @@ def precheck_batch(
                     "FULL simulation; change the structure or open a new campaign)"
                 )
             elif _prior_mode == "QUICK":
-                # L2: FULL may legitimately upgrade a QUICK record (the promotion
-                # path), while a repeated QUICK is still a duplicate.
+
+
                 if incoming_mode == "FULL":
                     warnings.append(
                         "Upgrading prior QUICK simulation to FULL (mode-aware MD5)"
@@ -1187,36 +1187,36 @@ def precheck_batch(
             seen_modes.setdefault(md5, incoming_mode)
             try:
                 sk = skeleton_hash(repaired, settings)
-                # FIX: only a skeleton simulated in a PREVIOUS batch blocks here.
-                # Intra-batch duplicates are arbitrated by _same_skeleton_window_flood
-                # (<= max_same per field+skeleton), so the documented "<=2 window
-                # variants per batch" allowance is no longer welded to a 1-strike kill.
-                # L2: a QUICK skeleton is NOT permanent history - the FULL promotion
-                # of that very skeleton has to get through.
+
+
+
+
+
+
                 if str(mode) == "explore" and sk in history_skeletons_full:
                     errors.append("Skeleton already simulated in an earlier batch (same region/delay/universe)")
             except Exception:
                 sk = ""
 
-            # FIX: in explore mode the window-flood guard (<=2 per skeleton) owns
-            # intra-batch arbitration; a hard 1-strike kill here contradicted it.
-            # L4: robust is a deterministic torture test whose whole point IS the
-            # +-1 window / decay-grid neighbours, and diagnose controls variation on
-            # ONE parent - a finetune ban is meaningless in both.
-            # R1: upgrade_full pairs ONE promoted expression with its own rank()
-            # sibling, which is by construction a same-structure variant. The
-            # finetune ban exists to stop signal hunting, not to veto the audit
-            # batch, so the promotion mode is exempt together with the other
-            # deliberately-varied modes.
+
+
+
+
+
+
+
+
+
+
             if str(mode) not in {"explore", "robust", "diagnose", "upgrade_full"}:
                 for prev in expressions[:idx]:
                     if prev != expr and is_pure_parameter_finetune(prev, expr):
                         errors.append("Pure parameter finetune of an earlier batch item")
                         break
             elif str(mode) == "diagnose":
-                # A cross-scale canonical window is an axis, not a finetune. The
-                # 60->63 pseudo-mutation still fails _is_canonical_window_step and
-                # stays blocked here; explore/repair keep the blanket ban.
+
+
+
                 canonical = list(
                     (cfg.get("anti_overfit_and_dedup") or {}).get("canonical_windows") or []
                 )
@@ -1253,8 +1253,8 @@ def precheck_batch(
                         (sk, repaired, md5, incoming_mode),
                     )
         if persist:
-            # S3: charge the shared dataset budget with the legs this batch actually
-            # accepted, AFTER the diversity gate has read the pre-batch counts.
+
+
             if _shared_dataset:
                 try:
                     from wqb_harness.core.optimization_guard import (
@@ -1266,7 +1266,7 @@ def precheck_batch(
                         [_topo(i.repaired_expression or i.expression)
                          for i in items if i.ok],
                     )
-                except Exception:  # noqa: BLE001 - shared counter is advisory
+                except Exception:
                     pass
             conn.commit()
     finally:
@@ -1276,11 +1276,11 @@ def precheck_batch(
     batch_errors: list[str] = []
     batch_warnings: list[str] = []
     if str(mode) == "explore" and not bool(draft.get("radar")):
-        # Economic hypothesis is a first-class exploration input: a leg without
-        # a real mechanism is an operator casserole that happened to lint clean.
+
+
         batch_errors.extend(_hypothesis_errors(item_metas))
-        # T2.1/T2.2: derive reusable-bucket/cooldown/hot-skeleton facts from the
-        # on-disk ledger; no AI-authored source field is trusted.
+
+
         _known: set[str] = set()
         _cooldown: set[str] = set()
         _hot: dict[str, int] = {}
@@ -1299,8 +1299,8 @@ def precheck_batch(
                 )
                 _cooldown = set(_land.get("cooldown_buckets") or [])
                 _hot = dict(_land.get("hot_skeletons") or {})
-                # L3: the campaign's own history is judged on the operator topology,
-                # matching what the diversity gate now compares against.
+
+
                 from wqb_harness.core.optimization_guard import expression_topology_skeleton
                 _known = {
                     expression_topology_skeleton(str(r.get("expression") or ""))
@@ -1308,16 +1308,16 @@ def precheck_batch(
                 }
             except Exception:
                 pass
-        # P1-5: the OFFICIAL verified skeletons count as "known" too. Without them a
-        # batch built from knowledge/templates/verified_skeletons.md was scored as
-        # 100% novel, so the template-share check (<=50%) never fired on it.
-        # Cached: precheck must stay sub-second, and this file changes rarely.
+
+
+
+
         _known |= _verified_skeleton_hashes()
-        # S3: fold in the CROSS-CAMPAIGN reuse counts for this dataset. A miner
-        # working alone never sees a sibling track working the same template, so
-        # three orthogonal hypotheses each reused it "only twice" and together
-        # burned six legs on one idea. The count is keyed by dataset, not campaign,
-        # and it is the state BEFORE this batch (see _shared_topology_before).
+
+
+
+
+
         for _sk, _n in _shared_topology_before.items():
             if int(_n) > int(_hot.get(_sk, 0) or 0):
                 _hot[_sk] = int(_n)
@@ -1337,13 +1337,13 @@ def precheck_batch(
         batch_errors.extend(_diagnose_mode_errors(draft, cfg, campaign_dir))
     elif str(mode) == "robust":
         batch_errors.extend(_robust_mode_errors(draft, cfg, campaign_dir))
-    # L2 (revision 3): a FROZEN axis is a CODE gate, not advice in a briefing.
-    # After 5 batches with no progress the axis (field family x topology x
-    # neutralisation) is exhausted, and re-entering it - typically by nudging the
-    # window, which is what a spinning agent actually does - must be refused here.
-    # Changing any of the three components lifts the freeze, and diagnose /
-    # repair / robust are exempt because they are how the axis gets its last honest
-    # reading rather than another attempt at the same idea.
+
+
+
+
+
+
+
     if campaign_dir:
         try:
             from wqb_harness.core.axis_freeze import check_axis
@@ -1361,12 +1361,12 @@ def precheck_batch(
                     " neutralisation axis (the freeze lifts automatically); see"
                     " `wqb brief -> stall`"
                 )
-        except Exception:  # noqa: BLE001 - a broken ledger must not wedge the gate
+        except Exception:
             pass
-    # L3: a confirmed DEAD field family is a hard stop; a candidate is a warning.
-    # Splitting them HERE (rather than in the writer) is what makes the human
-    # confirmation meaningful: the agent's own conclusion never blocks work, only
-    # stops it from being repeated silently.
+
+
+
+
     try:
         from wqb_harness.state_gov import dead_path_hits
 
@@ -1384,7 +1384,7 @@ def precheck_batch(
                     f"DEAD_PATH_CANDIDATE field family '{_family}' ({_state}, not"
                     " human-confirmed): review dead-paths.md before spending legs"
                 )
-    except Exception:  # noqa: BLE001 - knowledge layer must not wedge precheck
+    except Exception:
         pass
     return PrecheckReport(
         channel=channel, total=len(items), passed=passed,

@@ -31,7 +31,7 @@ from wqb_harness.core.models import SimResult, SimSettings
 from wqb_harness.core.overfit import deflated_sharpe
 from wqb_harness.core.portfolio_score import PortfolioBaseline, score_and_store
 from wqb_harness.core.storage import StorageManager, compute_alpha_md5
-from wqb_harness.core.storage.schema import compute_alpha_md5 as _compute_md5  # noqa: F401
+from wqb_harness.core.storage.schema import compute_alpha_md5 as _compute_md5
 from wqb_harness.core.wqb_adapter import WQBAdapter, _basic_extract_fields
 
 logger = logging.getLogger("wqb_harness.payout_common")
@@ -55,9 +55,9 @@ __all__ = [
 ]
 
 
-# ---------------------------------------------------------------------------
-# Settings / wave helpers
-# ---------------------------------------------------------------------------
+
+
+
 
 _SETTINGS_KEYS: tuple[str, ...] = (
     "region", "universe", "delay", "neutralization", "decay",
@@ -218,10 +218,10 @@ def pack_sim_batches(
     size = int(batch_size or default_size)
     size = max(min_size, min(size, max_size))
 
-    # KB 35026543165335: same-field / same-stage multi-simulation is ~3x faster,
-    # because the platform reloads the field panel per batch. Pack each
-    # (stage, field-set) RUN on its own so a wide batch never mixes two data panels;
-    # only sub-minimum tails are joined across runs (better than dropping them).
+
+
+
+
     ordered = [str(e) for e in sorted(expressions, key=lambda e: (_stage_profile(e), str(e)))]
     runs: list[list[str]] = []
     for expr in ordered:
@@ -323,9 +323,9 @@ def batch_md5s(batch: dict[str, Any], settings: SimSettings | None = None) -> li
     if settings is None:
         settings = settings_from_dict(batch.get("settings", {}))
     return [compute_alpha_md5(expr, settings) for expr in batch["expressions"]]
-# ---------------------------------------------------------------------------
-# Numeric / field helpers
-# ---------------------------------------------------------------------------
+
+
+
 
 def normalize_margin_bps(raw: Any) -> float:
     """Normalize margin stored as fraction (<1) or bps (>=1) into bps."""
@@ -394,9 +394,9 @@ def save_carry_expressions(carry_path: str | Path | None, items: Sequence[dict[s
     p.write_text(json.dumps(list(items), ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-# ---------------------------------------------------------------------------
-# KB / allocator learning writeback (P2 / A1): rule & weapon usage telemetry.
-# ---------------------------------------------------------------------------
+
+
+
 
 def _resolve_rule_usage_path(
     cfg: dict[str, Any] | None = None,
@@ -516,9 +516,9 @@ def record_rule_outcome(
     p.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     return p
 
-# ---------------------------------------------------------------------------
-# Adapter / storage construction
-# ---------------------------------------------------------------------------
+
+
+
 
 def resolve_db_path(*, dry_run: bool, db_path: str | Path | None = None) -> Path:
     if db_path:
@@ -536,8 +536,8 @@ def make_storage_and_adapter(
     from wqb_harness.core.dry_run_adapter import DryRunWQBAdapter
 
     db = resolve_db_path(dry_run=dry_run, db_path=db_path)
-    # Multiple wave workers may initialize the same SQLite file at once.
-    # Retry schema init on transient "database is locked" with jitter.
+
+
     storage: StorageManager | None = None
     last_exc: Exception | None = None
     for attempt in range(8):
@@ -550,7 +550,7 @@ def make_storage_and_adapter(
                 raise
             time.sleep(0.25 * (attempt + 1) + random.uniform(0, 0.2))
     if storage is None:
-        raise last_exc  # type: ignore[misc]
+        raise last_exc
     if dry_run:
         adapter = DryRunWQBAdapter(data_dir=db.parent, config=cfg)
         adapter.attach_storage(storage)
@@ -614,9 +614,9 @@ def record_results(
     full_cfg = cfg if cfg is not None else load_settings()
     strict_names = set(full_cfg.get("ra_strict_check_names", [])) or None
     quick_cfg = full_cfg.get("quick_mode") or {}
-    # V5: the fallbacks must equal the shipped settings.yaml values. They used to be
-    # 1.25 / 0.70, i.e. the pre-2026 thresholds, so ANY caller whose config was
-    # missing the key silently graded against the old, unreachable bar.
+
+
+
     cand_sh = float(quick_cfg.get("candidate_min_sharpe", 0.80))
     cand_fit = float(quick_cfg.get("candidate_min_fitness", 0.50))
     baseline_cache: dict[str, PortfolioBaseline] = {}

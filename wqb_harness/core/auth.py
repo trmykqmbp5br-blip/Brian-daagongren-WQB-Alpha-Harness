@@ -123,7 +123,7 @@ def create_session(
     return session
 
 
-# --- Step 2: shared 3-hour session cache (Windows-safe file lock) ---
+
 SESSION_TTL_SECONDS = 3 * 3600
 SESSION_CACHE_ENV = "WQB_SESSION_CACHE"
 
@@ -166,7 +166,7 @@ def _session_lock(mutex_path: Path, poll_interval: float = 0.05) -> Iterator[Non
             finally:
                 fh.seek(0)
                 msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
-        else:  # pragma: no cover - POSIX path
+        else:
             import fcntl
 
             fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
@@ -238,15 +238,15 @@ def create_session_cached(
         requests.cookies.cookiejar_from_dict(cookies, s.cookies)
         return s
 
-    # First check outside the lock (fast path).
+
     cookies = _load_cached_cookies(path, time.time())
     if cookies is not None:
         return _session_from_cookies(cookies)
 
-    # Cache miss/expired: serialize login. The login itself runs INSIDE the lock
-    # with a second cache read, so concurrent processes that waited for the lock
-    # reuse the cookie just written by the winner instead of re-authenticating
-    # (which would risk 429 / biometric challenges).
+
+
+
+
     with _session_lock(mutex):
         cookies = _load_cached_cookies(path, time.time())
         if cookies is not None:

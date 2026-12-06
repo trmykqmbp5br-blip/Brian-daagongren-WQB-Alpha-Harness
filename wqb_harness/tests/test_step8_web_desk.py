@@ -1,4 +1,4 @@
-# Step 8B acceptance: Web desk five-dimension health card + fail-closed decide.
+
 from __future__ import annotations
 
 import json
@@ -86,7 +86,7 @@ def test_review_card_endpoint_and_path_traversal(tmp_path):
         )
         assert st == 200 and card["submit_enabled"] is True
         assert set(card["dimensions"]) == set(DIMENSIONS)
-        # path traversal / outside campaigns root -> 400
+
         st, err = _get(
             base + "/api/review/card?alpha_id=A1&campaign=" + str(tmp_path / "outside"),
             ctx.token,

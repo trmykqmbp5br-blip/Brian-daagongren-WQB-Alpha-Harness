@@ -29,7 +29,7 @@ def test_escape_to_dual_ra_after_three_batches(tmp_path):
             camp, dataset="ds1", checks=checks, full_sharpe_ok=True,
             two_year_sharpe=0.4, full_gate_passed=False,
         )
-    # Two stuck batches are no longer enough.
+
     assert doc["extra"]["atom_2y_stuck_batches"]["ds1"] == 2
     assert "ESCAPE_TO_DUAL_RA" not in doc["extra"].get("escape_directives", [])
     doc = state_gov.update_campaign_counters(
@@ -72,7 +72,7 @@ def test_classifications_exact_ids():
                                                {"id": "POWER_POOL:POWER_POOL_ELIGIBLE"}]}) == "ATOM_PPA"
     assert classify_alpha({"classifications": [{"id": "POWER_POOL:POWER_POOL_ELIGIBLE"}]}) == "PPA"
     assert classify_alpha({"classifications": [{"id": "REGULAR:REGULAR"}]}) == "REGULAR"
-    # Tag-like strings must NOT be treated as classifications.
+
     assert classify_alpha({"tags": ["powerpoolselected"]}) == "UNKNOWN"
 
 

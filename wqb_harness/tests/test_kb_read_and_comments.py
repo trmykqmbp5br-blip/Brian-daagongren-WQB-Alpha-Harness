@@ -11,7 +11,7 @@ from wqb_harness.core.kb_sync import KBSyncManager
 
 
 def test_kb_read_rejects_oversized_slice(tmp_path, capsys):
-    # A real doc path is not required: validation must happen before any read.
+
     rc = main(["kb", "read", "some-doc", "--lines", "1:121"])
     err = capsys.readouterr().err
     assert rc == 1
@@ -19,9 +19,9 @@ def test_kb_read_rejects_oversized_slice(tmp_path, capsys):
 
 
 def test_kb_read_accepts_120_line_slice(tmp_path, capsys):
-    KBStore()  # ensure store is constructible
+    KBStore()
     rc = main(["kb", "read", "definitely-missing-doc", "--lines", "1:120"])
-    # Missing doc -> rc 1, but never a "slice exceeds" validation error.
+
     err = capsys.readouterr().err
     assert rc == 1
     assert "slice" not in err
@@ -50,7 +50,7 @@ def test_forum_comments_are_curated_and_stitched(tmp_path):
     row = kb._connect_fts().execute(
         "SELECT qa_summary FROM community_items WHERE item_id = 'P1'"
     ).fetchone()
-    # is_water_comment drops "thanks!" and keeps the substantive comment.
+
     assert "[精选评论]" in row["qa_summary"]
     assert "thanks!" not in row["qa_summary"]
     assert "LOW_SUB_UNIVERSE_SHARPE" in row["qa_summary"]

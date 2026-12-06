@@ -20,7 +20,7 @@ class TestBusinessWorkflowAccelerators(unittest.TestCase):
             (camp / "batches").mkdir(parents=True)
             (camp / "audits").mkdir(parents=True)
 
-            # Batch 1: QUICK mode for A_QUICK; FULL mode for A_FULL
+
             (camp / "batches" / "batch_001_results.json").write_text(
                 json.dumps({
                     "settings": {"simulation_mode": "QUICK"},
@@ -35,7 +35,7 @@ class TestBusinessWorkflowAccelerators(unittest.TestCase):
                 }),
                 encoding="utf-8",
             )
-            # Mark end_gate done for A_FULL, leaving selfcorr + robust pending
+
             (camp / "audits" / "end_gate_A_FULL.json").write_text("{}", encoding="utf-8")
 
             tsv = "\n".join([
@@ -49,7 +49,7 @@ class TestBusinessWorkflowAccelerators(unittest.TestCase):
             (camp / "alpha-index.tsv").write_text(tsv, encoding="utf-8")
 
             q = build_action_queue(camp)
-            self.assertEqual(q["total_live_rows"], 4)  # DRY12345 ignored
+            self.assertEqual(q["total_live_rows"], 4)
             self.assertEqual([x["alpha_id"] for x in q["pending_promote"]], ["A_QUICK"])
             self.assertEqual([x["alpha_id"] for x in q["pending_certify"]], ["A_FULL"])
             self.assertEqual(q["pending_certify"][0]["missing"], ["selfcorr", "robust"])

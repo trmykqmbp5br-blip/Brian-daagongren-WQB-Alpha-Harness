@@ -72,7 +72,7 @@ BRAIN_API_URL = "https://api.worldquantbrain.com"
 import os
 DEFAULT_LEGACY_ROOT = Path(
     os.environ.get("WQB_LEGACY_ROOT", r"D:\打工人")
-)  # deprecated: credentials data source only; env-overridable
+)
 _GROUP_BUILTINS = {"market", "sector", "industry", "subindustry", "country", "exchange"}
 
 
@@ -115,7 +115,7 @@ def _os_file_lock(mutex_path: Path, poll_interval: float = 0.05) -> Iterator[Non
     mutex_path.parent.mkdir(parents=True, exist_ok=True)
     fh = mutex_path.open("a+b")
     try:
-        # Ensure at least 1 byte exists for Windows msvcrt.locking
+
         fh.seek(0, os.SEEK_END)
         if fh.tell() == 0:
             fh.write(b"\x00")
@@ -137,7 +137,7 @@ def _os_file_lock(mutex_path: Path, poll_interval: float = 0.05) -> Iterator[Non
             finally:
                 fh.seek(0)
                 msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
-        else:  # pragma: no cover - POSIX path
+        else:
             import fcntl
 
             fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
@@ -243,8 +243,8 @@ class ProdCorrLock:
         """
         wait_seconds, target_ts = self.reserve()
         if timeout_s is not None and wait_seconds > float(timeout_s):
-            # Put the reservation back: our abandoned claim must not delay the
-            # process that actually intends to use the slot.
+
+
             with _os_file_lock(self.mutex_path):
                 if abs(self._read_last_timestamp() - target_ts) < 1e-6:
                     self._write_timestamp(target_ts - self.cooldown_seconds
@@ -254,7 +254,7 @@ class ProdCorrLock:
             self._sleep_fn(wait_seconds)
         return wait_seconds
 
-    # --- Gap 4 stage 4: slow-response circuit breaker ------------------------
+
     def record_latency(self, elapsed_s: float, *, cfg: dict[str, Any] | None = None) -> bool:
         """Record a PC call latency; if >2.5x median and >8s, open a 300s cooldown.
 
@@ -272,8 +272,8 @@ class ProdCorrLock:
         except (OSError, ValueError):
             history = []
         history = [float(x) for x in history[-9:]]
-        # Need >=3 samples before a slow-response breaker can fire: a single
-        # cached hit (~1s) followed by one normal call (~30s) is NOT a slowdown.
+
+
         median = statistics.median(history) if history else float(elapsed_s)
         tripped = (
             len(history) >= 3
@@ -289,9 +289,9 @@ class ProdCorrLock:
         if tripped:
             with _os_file_lock(self.mutex_path):
                 now = float(self._time_fn())
-                # reserve() adds self.cooldown_seconds on top of the written ts.
-                # Write only the REMAINING part so the total wait is exactly
-                # cooldown - no double counting from breaker + reserve().
+
+
+
                 base = max(self._read_last_timestamp(), now)
                 self._write_timestamp(base + max(0.0, cooldown - self.cooldown_seconds))
         return tripped
@@ -333,13 +333,13 @@ class ProdCorrLock:
             retry_after_s = 0.0
 
         if remaining is None and retry_after_s <= 0.0:
-            # A normal 200 with NO rate-limit / Retry-After headers is a healthy
-            # response, not a reason to keep the long physical cooldown. Fall
-            # back to the adaptive minimum spacing and go through the normal
-            # effective_last_ts write so the next acquire() is short, not 300s.
+
+
+
+
             next_wait = min(self.cooldown_seconds, 10.0)
         elif remaining is None:
-            # 429 without quota headers: purely honour Retry-After.
+
             next_wait = max(retry_after_s, self.adaptive_min_spacing_s)
         else:
             next_wait = (
@@ -354,11 +354,11 @@ class ProdCorrLock:
             now = float(self._time_fn())
             existing_ts = self._read_last_timestamp()
             effective_last_ts = max(1e-6, now - self.cooldown_seconds + next_wait)
-            # BUG-03: never pull a FUTURE reservation backwards. Another process may
-            # already hold a later slot written by ``acquire()``; writing an earlier
-            # timestamp would let both processes hit the API at once and trigger 429.
-            # A timestamp that is already in the past reserves nothing, so the adaptive
-            # pull-back (the whole point of the header-driven spacing) stays allowed.
+
+
+
+
+
             if existing_ts > now:
                 final_ts = max(existing_ts, effective_last_ts)
             else:
@@ -417,7 +417,7 @@ def parse_pnl_payload(pnl_payload: Any) -> dict[str, float]:
                     continue
                 result[str(row[date_idx])[:10]] = float(val)
             return dict(sorted(result.items()))
-        # Already {date: value}
+
         result = {}
         for k, v in pnl_payload.items():
             if isinstance(v, (int, float)):
@@ -499,7 +499,7 @@ def _as_float_or_none(value: Any) -> float | None:
         out = float(value)
     except (TypeError, ValueError):
         return None
-    return out if out == out else None  # drop NaN
+    return out if out == out else None
 
 
 def _parse_alpha_detail_to_sim_result(
@@ -529,26 +529,26 @@ def _parse_alpha_detail_to_sim_result(
         fitness=float(is_block["fitness"]) if is_block.get("fitness") is not None else None,
         turnover=float(is_block["turnover"]) if is_block.get("turnover") is not None else None,
         margin_bps=margin_bps,
-        # P0 §1.1: returns / max drawdown reported by is.returns / is.drawdown.
+
         returns=_as_float_or_none(is_block.get("returns")),
         drawdown=_as_float_or_none(is_block.get("drawdown")),
         long_count=int(is_block["longCount"]) if is_block.get("longCount") is not None else None,
         short_count=int(is_block["shortCount"]) if is_block.get("shortCount") is not None else None,
         checks=list(is_block.get("checks") or []),
-        # §2.1: keep the platform's eligibility verdict, not just its theme text.
+
         classifications=[
             dict(c) for c in (detail.get("classifications") or []) if isinstance(c, dict)
         ],
         tags=[str(t) for t in (detail.get("tags") or []) if str(t).strip()],
-        # The platform embeds resolved correlations (is.selfCorrelation /
-        # is.prodCorrelation) ONLY on SUBMITTED alpha details. For UNSUBMITTED
-        # alphas use `wqb gate selfcorr` (local 4y daily-pnl or --live against
-        # /correlations/self) and `wqb gate prodcorr` instead - never assume None
-        # means a passing correlation.
+
+
+
+
+
         self_corr=_as_float_or_none(is_block.get("selfCorrelation")),
         prod_corr=_as_float_or_none(is_block.get("prodCorrelation")),
-        # Platform investability / risk-neutralisation blocks - passed through
-        # verbatim so the IC gate can distinguish "not reported" from measured.
+
+
         investability_constrained=is_block.get("investabilityConstrained"),
         risk_neutralized=is_block.get("riskNeutralized"),
         pnl_series=pnl_series,
@@ -573,9 +573,9 @@ class WQBAdapter:
         session: requests.Session | Any | None = None,
         credentials: tuple[str, str] | None = None,
         prod_corr_lock: ProdCorrLock | None = None,
-        brain_runtime_mod: Any | None = None,  # deprecated (T03)
-        ace_lib_mod: Any | None = None,  # deprecated (T03)
-        session_provider_mod: Any | None = None,  # deprecated (T03)
+        brain_runtime_mod: Any | None = None,
+        ace_lib_mod: Any | None = None,
+        session_provider_mod: Any | None = None,
         storage: Any | None = None,
         enforce_official_settings: bool = False,
         region: str | None = None,
@@ -588,18 +588,18 @@ class WQBAdapter:
         self.operators_cache_path = self.data_dir / "operators_registry.json"
         self.sim_options_cache_path = self.data_dir / "sim_options_snapshot.json"
         self.session = session
-        self._session_lock = threading.RLock()  # guards lazy session init / reauth
+        self._session_lock = threading.RLock()
         self._credentials = credentials
         self.storage = storage
         self.enforce_official_settings = enforce_official_settings
-        # Only a robust decay sweep sets this (see _submit_multi_simulation_impl).
+
         self.allow_single_sim = bool(allow_single_sim)
-        # KB 44644492783255: the remaining daily simulation count rides ONLY the
-        # batch-submit POST response headers, so it is captured here and stashed in
-        # ``daemon_state`` for QuotaGuard even when wave_executor owns the ledger.
+
+
+
         self.last_quota_snapshot: dict[str, Any] | None = None
 
-        # T02: all platform HTTP traffic flows through BrainHttp.
+
         http_cfg = self.cfg.get("http", {})
         policy = RetryPolicy(
             max_attempts=int(http_cfg.get("max_attempts", 8)),
@@ -615,11 +615,11 @@ class WQBAdapter:
             reauth_hook=self._force_reauthenticate,
         )
         sim_cfg = self.cfg.get("simulation", {})
-        # Dynamic concurrency per KB 39224259294999 / KB 44506972640535:
-        # start at 3, promote +1 per 5 consecutive successes up to 8 (GLB 4), collapse
-        # to the floor on the first 429, and slow down on low X-RateLimit-Remaining.
-        # The old fixed "2 is optimal" knob was calibrated under the _POLL_RAMP 60s-cap
-        # bug and is no longer valid (see core/concurrency.py).
+
+
+
+
+
         from wqb_harness.core.concurrency import controller_from_cfg
         self.region = str(region).upper() if region else None
         self.concurrency = controller_from_cfg(self.cfg, region=self.region)
@@ -630,9 +630,9 @@ class WQBAdapter:
             initial=self.concurrency.get_current_concurrent(),
             minimum=self.concurrency.min_concurrent,
         )
-# BUG-03: forward EVERY adaptive knob from settings.yaml, not just the cooldown,
-        # otherwise ``min_remaining_buffer`` / ``adaptive_min_spacing_s`` silently fall
-        # back to hard-coded defaults and the header-driven throttling is dead code.
+
+
+
         corr_cfg = self.cfg.get("correlation", {}) or {}
         cooldown = float(corr_cfg.get("prod_corr_cooldown_seconds", 30))
         self.prod_corr_lock = prod_corr_lock or ProdCorrLock(
@@ -641,7 +641,7 @@ class WQBAdapter:
             min_remaining_buffer=int(corr_cfg.get("min_remaining_buffer", 3)),
             adaptive_min_spacing_s=float(corr_cfg.get("adaptive_min_spacing_s", 1.5)),
         )
-        # T03: no legacy modules are loaded; the old directory is only a data source.
+
         if brain_runtime_mod is not None or ace_lib_mod is not None or session_provider_mod is not None:
             warnings.warn(
                 "Legacy module injection parameters are deprecated (T03) and ignored.",
@@ -669,9 +669,9 @@ class WQBAdapter:
                 raise WQBAuthError("No active WQB session available")
             return self.session
 
-    # ------------------------------------------------------------------
-    # §4.1 Required Public Interface
-    # ------------------------------------------------------------------
+
+
+
 
     def authenticate(
         self,
@@ -697,11 +697,11 @@ class WQBAdapter:
 
         cfg = dict(self.cfg)
         if self._credentials is not None:
-            # Injected credentials take priority over the config file.
+
             cfg["auth"] = dict(cfg.get("auth", {}))
             cfg["auth"]["credentials_file"] = ""
         if not allow_interactive_persona:
-            # Fail fast on Persona by lowering the budget to a single check.
+
             def _on_biometric(url: str) -> None:
                 if persona_prompt_cb is not None:
                     persona_prompt_cb(url)
@@ -842,8 +842,8 @@ class WQBAdapter:
         operators = api_get_operators(self.http)
 
         self.operators_cache_path.parent.mkdir(parents=True, exist_ok=True)
-        # Atomic overwrite: a crash mid-write must not leave a half registry
-        # that silently disables every gate reading this file.
+
+
         from wqb_harness.core.task_exchange import atomic_write_text
 
         atomic_write_text(
@@ -900,7 +900,7 @@ class WQBAdapter:
         try:
             resp = self.http.request("GET", location)
             payload = resp.json() or {}
-        except Exception as exc:  # noqa: BLE001 - salvage must never mask the timeout
+        except Exception as exc:
             logger.debug("[WQBAdapter] salvage read failed for %s: %s", location, exc)
             return []
         if not isinstance(payload, dict):
@@ -932,7 +932,7 @@ class WQBAdapter:
                     "[WQBAdapter] account 429 cooldown active: waiting %.0fs before POST", left
                 )
                 guard.wait_for_account_cooldown()
-        except Exception as exc:  # pragma: no cover - never block the run on this
+        except Exception as exc:
             logger.debug("[WQBAdapter] cooldown check skipped: %s", exc)
 
     def _open_account_cooldown(self, *, retry_after_s: float | None, reason: str) -> None:
@@ -945,7 +945,7 @@ class WQBAdapter:
             QuotaGuard(self.storage, self.cfg).start_account_cooldown(
                 retry_after_s, reason=reason,
             )
-        except Exception as exc:  # pragma: no cover
+        except Exception as exc:
             logger.debug("[WQBAdapter] could not open cooldown: %s", exc)
 
     @staticmethod
@@ -971,7 +971,7 @@ class WQBAdapter:
             from wqb_harness.core.quota import _server_remaining_from_headers
 
             remaining = _server_remaining_from_headers(headers)
-        except Exception:  # pragma: no cover - defensive
+        except Exception:
             remaining = None
         if remaining is None:
             self.last_quota_snapshot = None
@@ -984,7 +984,7 @@ class WQBAdapter:
 
             guard = QuotaGuard(self.storage, self.cfg)
             self.last_quota_snapshot = guard.record_server_quota(headers) or self.last_quota_snapshot
-        except Exception as exc:  # pragma: no cover - defensive
+        except Exception as exc:
             logger.debug("[WQBAdapter] quota snapshot not persisted: %s", exc)
         return self.last_quota_snapshot
 
@@ -1009,14 +1009,14 @@ class WQBAdapter:
         """
         from wqb_harness.core.batch_policy import batch_bounds
 
-        # BUG-B: one Event PER BATCH. A shared self.http._poll_abort let one batch
-        # clear another batch cancellation signal / kill its healthy pollers.
+
+
         abort_event = abort_event if abort_event is not None else threading.Event()
 
-        # Shared adapters may be built without a region (e.g. a run-wave worker that
-        # handles mixed regions). A GLB batch occupies two platform slots, so tighten
-        # the controller to the GLB ceiling the first time one is seen. This stays
-        # monotonic: once tightened we never loosen it back to the account ceiling.
+
+
+
+
         if str(shared_settings.region).strip().upper() == "GLB" and (
             self.concurrency.max_concurrent > self._glb_max_concurrent
         ):
@@ -1027,15 +1027,15 @@ class WQBAdapter:
             self._sync_pool_limit()
 
         min_size, _default_size, max_size = batch_bounds(self.cfg, shared_settings.region)
-        # A robust decay sweep varies settings.decay ONE POINT AT A TIME, and the
-        # platform shares a single settings block across a multi-sim task - so decay
-        # points physically cannot be packed together. Refusing len==1 here made the
-        # entire decay grid unreachable, which is why every robust run died on the
-        # batch window instead of measuring anything.
-        #
-        # The exemption is OPT-IN per call, never a relaxed default: a one-expression
-        # task is still refused for every ordinary submit, so "single-alpha
-        # degradation" (an accidental drop to one sim) stays impossible.
+
+
+
+
+
+
+
+
+
         _single_ok = bool(getattr(self, "allow_single_sim", False)) and len(expressions) == 1
         if not (_single_ok or min_size <= len(expressions) <= max_size):
             raise BatchSizeError(
@@ -1081,10 +1081,10 @@ class WQBAdapter:
 
         resp: Any = None
         if not resumed_inflight:
-            # Account-level 429 cooldown (KB 45148494497175): one worker hitting a 429
-            # must quiet ALL of them. Without this the other workers keep hammering and
-            # the platform answer is exactly the measured "unit-time requests more ->
-            # each later request slower" curve.
+
+
+
+
             self._respect_account_cooldown()
             if self._jitter_enabled:
                 from wqb_harness.core.concurrency import request_jitter_delay
@@ -1093,34 +1093,34 @@ class WQBAdapter:
             try:
                 resp = api_start_simulation(self.http, sim_payloads)
             except WQBRateLimitError as exc:
-                # KB 39224259294999: collapse concurrency to the floor on the first 429
-                # and carry first_429_wait into the cross-worker account cooldown.
+
+
                 wait_s = self.concurrency.record_failure_429(retry_count=0)
                 self._sync_pool_limit()
                 self._open_account_cooldown(retry_after_s=wait_s, reason="start_429")
                 raise WQBRateLimitError(
                     f"{exc} (account cooldown opened: {wait_s:.0f}s)"
                 ) from exc
-            # Capture the server quota snapshot BEFORE anything can raise: this is the
-            # only response that carries the remaining-simulations count (KB 44644492783255).
+
+
             self._capture_quota_snapshot(resp)
-            # KB 39224259294999 part 3: react to X-RateLimit-Remaining before sending
-            # more, so we slow down rather than waiting for a 429.
+
+
             from wqb_harness.core.quota import _server_remaining_from_headers
 
             self.concurrency.update_from_response_header(
                 _server_remaining_from_headers(getattr(resp, "headers", None) or {})
             )
             self._sync_pool_limit()
-            # NOTE: a 429 never reaches here - BrainHttp retries it internally and raises
-            # WQBRateLimitError once max_attempts is exhausted (handled above). The header
-            # -bearing cooldown is therefore opened from the exception path only.
+
+
+
             if getattr(resp, "status_code", 0) not in (200, 201):
                 raise RuntimeError(
                     f"Multi-simulation creation failed (HTTP {getattr(resp, 'status_code', 'unknown')})"
                 )
-            # Only a real ACCEPTED response earns a promotion streak; immediately
-            # release the newly earned slot so waiting threads wake up.
+
+
             self.concurrency.record_success()
             self._sync_pool_limit()
 
@@ -1136,7 +1136,7 @@ class WQBAdapter:
                     settings_payload=settings_payload,
                 )
 
-        # Poll parent multi-simulation until children appear
+
         max_wait = float(self.cfg.get("simulation", {}).get("poll_max_wait_seconds", 1800))
         cancel_on_timeout = bool(self.cfg.get("simulation", {}).get("cancel_on_timeout", True))
         try:
@@ -1144,11 +1144,11 @@ class WQBAdapter:
                 self.http, location, max_wait_s=max_wait, abort_event=abort_event
             )
         except WQBPollTimeoutError as exc:
-            # BUGFIX: the parent may have completed ONE POLL after the budget expired.
-            # Measured on EUR: the task sat at progress 0.35 for ~30 min, then reported
-            # COMPLETE with its children and real alphas - while this handler had already
-            # DELETEed the parent, destroying work that had actually landed. Always spend
-            # one cheap read before cancelling; a cancel is irreversible.
+
+
+
+
+
             salvaged = self._salvage_children(location)
             if salvaged:
                 logger.warning(
@@ -1182,12 +1182,12 @@ class WQBAdapter:
             raw = str(ref)
             return raw if raw.startswith("http") else f"{BRAIN_API_URL}/simulations/{raw}"
 
-        # Pull child results concurrently: the old serial loop made one slow child
-        # (and its PnL/yearly poll, each capped at 60s) stall the whole batch. Workers
-        # only do GETs; storage writes and the cancel-sweep stay in the parent thread.
+
+
+
         max_wait = float(self.cfg.get("simulation", {}).get("poll_max_wait_seconds", 1800))
         workers = max(1, int(self.cfg.get("simulation", {}).get("result_fetch_workers", 4)))
-        # BUG-08: children positively drained must not be cancelled by the timeout sweep.
+
         completed_children: set[str] = set()
         _done_lock = threading.Lock()
         child_urls = [_child_url(ref) for ref in children]
@@ -1219,39 +1219,39 @@ class WQBAdapter:
                 detail, expr, shared_settings, pnl_series=pnl, yearly_stats=yearly,
             )
 
-        # Warm BOTH sessions before workers start to avoid concurrent first-use logins.
+
         self._ensure_session()
         try:
             self.http._get_session()
         except AttributeError:
-            pass  # injected/fake http in tests may not expose _get_session
+            pass
 
         ordered_results: list[SimResult | None] = [None] * len(expressions)
         pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="wqb-child-fetch")
         aborted = False
-        # BUG-B: abort_event is a fresh per-batch Event (never self.http._poll_abort).
-        # No clear() of a signal another batch might own.
+
+
         try:
             future_to_idx = {
                 pool.submit(_fetch_one, expr, child_url): idx
                 for idx, (expr, child_url) in enumerate(zip(expressions, child_urls))
             }
-            # as_completed surfaces a failure immediately instead of head-of-line
-            # blocking on child #0 the way pool.map did.
+
+
             for fut in as_completed(future_to_idx):
                 ordered_results[future_to_idx[fut]] = fut.result()
         except WQBPollTimeoutError as exc:
             aborted = True
-            # Release the sibling pollers BEFORE the cancel sweep so the pool can
-            # actually finish. Without this, `raise` unwinds while running workers
-            # are still polling, and concurrent.futures joins them at interpreter
-            # shutdown - the process hangs after the traceback with no way out.
+
+
+
+
             if abort_event is not None:
                 abort_event.set()
-            # Fire DELETEs WITHOUT waiting for slow siblings: the old `with` block
-            # ran shutdown(wait=True) first, delaying BUG-08 slot release by up to
-            # poll_max_wait_seconds. cancel_futures only stops PENDING work; RUNNING
-            # siblings are covered by the sweep below.
+
+
+
+
             pool.shutdown(wait=False, cancel_futures=True)
             with _done_lock:
                 drained_snapshot = set(completed_children)
@@ -1260,7 +1260,7 @@ class WQBAdapter:
                 for target in cancel_targets:
                     try:
                         api_cancel_simulation(self.http, target)
-                    except Exception as cancel_exc:  # never let one failure abort the sweep
+                    except Exception as cancel_exc:
                         logger.warning(
                             "[WQBAdapter] cancel failed for %s during timeout sweep: %s",
                             target,
@@ -1421,8 +1421,8 @@ class WQBAdapter:
                     )
 
                     pnl = self.get_alpha_pnl(alpha_id)
-                    # P0 §2.1: keep only the last 4 years, matching the platform
-                    # SelfCorr window so local SC reproduces platform semantics.
+
+
                     pnl = _trim_pnl_to_4y(pnl)
                     storage.upsert_os_alpha_pnl(
                         alpha_id=alpha_id,
@@ -1451,9 +1451,9 @@ class WQBAdapter:
                 if len(items) < limit or (total > 0 and offset >= total):
                     break
 
-        # Pass 1: default order (newest, offset <= 900 to avoid WQB offset>1000 HTTP 400)
+
         _fetch_pass(None, 900)
-        # Pass 2: ascending dateSubmitted when total > 1000
+
         if total_reported > 1000:
             pass2_max = min(900, max(0, ((total_reported - 1001) // limit) * limit))
             _fetch_pass("dateSubmitted", pass2_max)
@@ -1491,7 +1491,7 @@ class WQBAdapter:
                 self.http, alpha_id, max_wait_s=self._corr_wait_s()
             )
         finally:
-            # FIX(ced11a4-audit): feed the slow-response breaker with real latency.
+
             elapsed = time.monotonic() - t0
             self.prod_corr_lock.record_latency(elapsed, cfg=self.cfg)
         self.prod_corr_lock.update_from_headers(headers)
@@ -1531,9 +1531,9 @@ class WQBAdapter:
         self._ensure_session()
         return parse_pnl_payload(api_get_alpha_daily_pnl(self.http, alpha_id))
 
-    # Audited redline: the team rule is "never auto-blue; everything stays PENDING_REVIEW
-    # until a human approves". The rule used to live only in AGENTS.md, so any caller could
-    # silently blue an alpha. It is now enforced at runtime and needs explicit opt-in.
+
+
+
     ALLOW_COLOR_WRITES = False
 
     def mark_alpha_blue(

@@ -63,13 +63,13 @@ def test_bare_nonce_token_accepted(tmp_path, monkeypatch):
     nonce = tok["nonce"]
     assert len(nonce) == 32 and all(c in "0123456789abcdef" for c in nonce)
     assert verify_token(nonce, d, channel="RA")[0] is True
-    assert verify_token(nonce, d, channel="RA")[0] is False  # replay rejected
+    assert verify_token(nonce, d, channel="RA")[0] is False
 
 
 def test_kb_append_skeletons_not_4kb_limited(tmp_path, monkeypatch):
     """T2.4: promotion needs a signed, submit-enabled health card (no 4KB cap)."""
     from wqb_harness import state_gov as sg
-    from wqb_harness.confirmation_desk import build_health_card  # noqa: F401
+    from wqb_harness.confirmation_desk import build_health_card
 
     dest = tmp_path / "verified_skeletons.md"
     dest.write_text("x" * 5000, encoding="utf-8")
@@ -98,10 +98,10 @@ def test_robustness_cross_sectional_not_rejected(tmp_path):
     from wqb_harness.robustness_audit import audit
     camp = tmp_path / "camp"
     camp.mkdir()
-    # no neighbors for a pure cross-sectional expression; decay keys still present
+
     sharpes = {"decay_1": 2.0, "decay_5": 1.8}
     out = audit("A1", "cap", campaign_dir=camp, orig_sharpe=2.0, variant_sharpes=sharpes)
-    # missing_count may be >0 due to triple, so do not assert PASS; just ensure no crash
+
 
 
 def test_ledger_month_prefix_like(tmp_path):
@@ -154,11 +154,11 @@ def test_web_desc_is_str_and_long_enough():
     for node in ast.walk(tree):
         if isinstance(node, ast.Assign):
             if any(isinstance(t, ast.Name) and t.id == "desc" for t in node.targets):
-                # A single-element parenthesized string parses as Constant.
+
                 assert not isinstance(node.value, ast.Tuple), "desc must not be a tuple"
                 found = True
     assert found, "desc assignment not found"
-    # Reconstruct the literal parts and check length.
+
     parts = [
         "Hypothesis: human-approved WQB Harness candidate from five-dimension review. ",
         "Method: non-compensatory gates (base/end-gate/PC-SC/robust/skeptic) all PASS; ",
@@ -189,12 +189,12 @@ def test_gate_batch_isolation(tmp_path):
     good = _sim("A1", [{"name": "LOW_SHARPE", "result": "PASS"}])
     bad = _sim("A2", [{"name": "LOW_SHARPE", "result": "FAIL"}])
     result = qg.screen([good, bad], channel="RA")
-    assert result["verdict"] == "REJECT"          # batch-level
-    assert "A1" in result["kept"]                 # good alpha still kept
+    assert result["verdict"] == "REJECT"
+    assert "A1" in result["kept"]
     kept = {str(a) for a in result["kept"]}
     rejected = {str(r["alpha_id"]) for r in result["rejected"]}
     assert "A1" in kept and "A2" in rejected
-    # Isolation rule: A1 must resolve PASS, A2 REJECT.
+
     assert ("PASS" if "A1" in kept else ("REJECT" if "A1" in rejected else "UNKNOWN")) == "PASS"
     assert ("PASS" if "A2" in kept else ("REJECT" if "A2" in rejected else "UNKNOWN")) == "REJECT"
 
@@ -223,9 +223,9 @@ def test_screen_missing_data_is_unknown_not_pass(tmp_path):
     dump.write_text(sim.model_dump_json(), encoding="utf-8")
     camp = tmp_path / "camp"
     camp.mkdir()
-    # In-process call: spawning a subprocess on Windows can hit WinError 5 when
-    # the runner has restricted create-process rights, which has nothing to do
-    # with the behaviour under test.
+
+
+
     from wqb_harness import cli as _cli
     _cli.main(["gate", "screen", "--input", str(dump),
                "--channel", "RA", "--campaign", str(camp)])

@@ -21,7 +21,7 @@ from wqb_harness import cli
 class TestRuntimeGuardrails(unittest.TestCase):
     def test_miner_role_blocks_orchestrator_commands(self) -> None:
         with mock.patch.dict(os.environ, {"WQB_AGENT_ROLE": "miner"}):
-            # Orchestrator-only commands must exit 2
+
             self.assertEqual(cli.main(["skeptic", "--alpha-id", "A1", "--campaign", "c"]), 2)
             self.assertEqual(cli.main(["gate", "prodcorr", "--alpha-id", "A1", "--live"]), 2)
             self.assertEqual(
@@ -29,7 +29,7 @@ class TestRuntimeGuardrails(unittest.TestCase):
             )
             self.assertEqual(cli.main(["kb", "sync"]), 2)
             self.assertEqual(cli.main(["daemon", "--dry-run"]), 2)
-            # Miner forgetting --live on `wqb sim` must exit 2
+
             self.assertEqual(
                 cli.main(["sim", "--campaign", "c", "--draft", "d.json"]), 2
             )

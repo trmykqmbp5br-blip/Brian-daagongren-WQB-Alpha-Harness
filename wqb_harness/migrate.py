@@ -14,7 +14,7 @@ from typing import Any
 from wqb_harness.core.ast_corrector import extract_identifiers
 from wqb_harness.core.config import PACKAGE_ROOT, load_settings
 
-# Regions where the platform forces maxTrade=ON (manual §5.2 / config regions).
+
 MAX_TRADE_ON_REGIONS = {"ASI", "MEA"}
 _OFFICIAL_SNAPSHOT = PACKAGE_ROOT / "data" / "sim_options_snapshot.json"
 
@@ -74,12 +74,12 @@ def migrate_settings(
     max_trade = "ON" if region in MAX_TRADE_ON_REGIONS else str(
         rcfg.get("max_trade") or source.get("max_trade") or "OFF"
     ).upper()
-    # Official snapshot first: validate/fallback universe by (region, delay).
+
     snapshot = _load_official_region_options()
     delay = int(source.get("delay", 1))
-    # P2-2: NEVER borrow a D1 row for a D0 request. GLB/ASI/IND have no Delay 0 at
-    # all, and the silent fallback used to hand back "legal=True" with D1 universes,
-    # i.e. a migration plan the platform would reject on submission.
+
+
+
     official = snapshot.get((region, delay))
     if official is None:
         gap["delay"] = {
@@ -100,7 +100,7 @@ def migrate_settings(
             }
             universe = allowed_universes[0]
     else:
-        # No snapshot row (e.g. MEA): fall back to settings.yaml region config.
+
         universe_source = "settings-fallback"
         fallback_universe = str(rcfg.get("universe") or "").upper()
         if fallback_universe and universe != fallback_universe:
@@ -111,7 +111,7 @@ def migrate_settings(
                 "source": "settings",
             }
             universe = fallback_universe
-    # FIX: official snapshot may also restrict neutralization for (region, delay).
+
     allowed_neut = [str(n).upper() for n in (official.get("neutralization") or [])]
     neut_source = "settings"
     if allowed_neut:
@@ -144,8 +144,8 @@ def migrate_expression(
     """Extract fields via AST and report semantic gaps (no silent field rewriting)."""
     _ops, fields = extract_identifiers(expr)
     available = available_fields or set()
-    # FIX: available_fields=set() means "zero fields available", NOT "no filter".
-    # An explicit empty set must report every field as a gap.
+
+
     missing = sorted(f for f in fields if available_fields is not None and f not in available)
     return {
         "expression": expr,

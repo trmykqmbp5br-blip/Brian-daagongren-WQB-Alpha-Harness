@@ -17,7 +17,7 @@ from wqb_harness.pipelines.delta_distiller import (
 def test_delta_gate_accepts_ra_cleared_and_significant_leap_and_rejects_noise() -> None:
     cfg = load_settings()
 
-    # Condition A: RA cleared (1 -> 0) with Sharpe preserved (>= parent - 0.05) -> PASS
+
     ok_a, reason_a = evaluate_delta_gate(
         {
             "parent_sharpe": 1.40,
@@ -34,7 +34,7 @@ def test_delta_gate_accepts_ra_cleared_and_significant_leap_and_rejects_noise() 
     assert ok_a is True
     assert "RA cleared" in reason_a
 
-    # Condition B: Significant leap (+0.30 Sharpe & +3.0 bps Margin) -> PASS
+
     ok_b, reason_b = evaluate_delta_gate(
         {
             "parent_sharpe": 1.00,
@@ -51,7 +51,7 @@ def test_delta_gate_accepts_ra_cleared_and_significant_leap_and_rejects_noise() 
     assert ok_b is True
     assert "Condition B" in reason_b
 
-    # Weak noise (+0.03 Sharpe, no RA clear) -> BLOCKED
+
     ok_noise, _ = evaluate_delta_gate(
         {
             "parent_sharpe": 1.10,
@@ -67,7 +67,7 @@ def test_delta_gate_accepts_ra_cleared_and_significant_leap_and_rejects_noise() 
     )
     assert ok_noise is False
 
-    # Excessive SelfCorr degradation (+0.15 > 0.10) -> BLOCKED even if Sharpe jumped
+
     ok_sc_bad, reason_sc = evaluate_delta_gate(
         {
             "parent_sharpe": 1.00,
@@ -103,7 +103,7 @@ def test_three_consecutive_failures_auto_promote_to_blocker_markdown(tmp_path: P
         "symptom_code": "LOW_MARGIN",
         "tactic_signature": "ts_delta_5",
         "parent_sharpe": 1.10,
-        "child_sharpe": 1.11,  # delta = +0.01 < 0.05 -> fail streak +1
+        "child_sharpe": 1.11,
         "parent_margin_bps": 8.0,
         "child_margin_bps": 7.5,
         "parent_fail_ra_count": 1,
@@ -112,13 +112,13 @@ def test_three_consecutive_failures_auto_promote_to_blocker_markdown(tmp_path: P
         "child_self_corr": 0.2,
     }
 
-    # Fails 1 and 2: not yet promoted
+
     _, _, p1 = distiller.evaluate_and_track_streak(base_fail_run)
     _, _, p2 = distiller.evaluate_and_track_streak(base_fail_run)
     assert p1 is None and p2 is None
     assert kb.load_blockers("USA", symptom="LOW_MARGIN") == []
 
-    # Fail 3: auto-promoted atomically to kb/blockers/USA_blockers.md
+
     _, _, p3 = distiller.evaluate_and_track_streak(base_fail_run)
     assert p3 == "ts_delta_5"
     blocker_file = tmp_path / "kb" / "blockers" / "USA_blockers.md"
@@ -135,7 +135,7 @@ def test_distill_writes_layer1_playbook_and_immediately_retrievable_next_round(t
     exchange = TaskExchange(tasks_dir=tmp_path / "tasks")
     distiller = DeltaDistillerPipeline(storage, kb, exchange)
 
-    # Insert one Delta-Gate-passed run into optimization_runs
+
     run_id = storage.record_optimization_run(
         task_id="opt_test_001",
         region="USA",
@@ -191,7 +191,7 @@ def test_distill_writes_layer1_playbook_and_immediately_retrievable_next_round(t
     assert summary.marked_run_ids == [run_id]
     assert (tmp_path / "kb" / "playbooks" / "USA_fundamental.md").is_file()
 
-    # Verify closed-loop self-proof: next retrieve_for_symptom IMMEDIATELY hits the distilled prescription!
+
     kb_res = kb.retrieve_for_symptom("USA", "fundamental", "LOW_2Y_SHARPE")
     assert kb_res.layer1_hits >= 1
     assert kb_res.prescriptions[0].tactic_signature == "ts_zscore_126+winsorize_std3"

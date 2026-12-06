@@ -31,40 +31,40 @@ from wqb_harness.core.models import SimResult
 
 VALID_CHANNELS = ("RA", "ATOM", "PPA")
 
-# BUGFIX: a QUICK (simulationMode=QUICK) report only carries the generic metrics.
-# The platform omits every region-split / correlation / ladder check, so evaluating
-# the returned list alone turns "not measured" into "passed". The one case that
-# silently leaks a GLB alpha past the funnel is the AMER/EMEA/APAC trio, and GLB
-# has no D0 fallback, so it is required unconditionally on a QUICK report.
+
+
+
+
+
 _GLB_REGION_CHECKS = (
     "LOW_GLB_AMER_SHARPE",
     "LOW_GLB_EMEA_SHARPE",
     "LOW_GLB_APAC_SHARPE",
 )
 
-# The theme/pyramid multipliers are the entire point of a Theme or PPA run, and
-# they are reported ONLY on a FULL report. Without this guard a QUICK theme batch
-# produces a screen verdict that says nothing at all about theme eligibility.
+
+
+
 _THEME_CHECKS = ("MATCHES_THEMES", "MATCHES_PYRAMID")
 
-# V2: checks whose FAIL is a property of the ALPHA, not of the product line it was
-# measured on. These are fatal on every mode and every channel.
-#   * UNITS            - the expression is dimensionally wrong; nothing to repair.
-#   * CONCENTRATED_WEIGHT - a single position IS the alpha.
-#   * LOW_TURNOVER     - a zombie: it does not trade, so it is not a factor.
-# Everything else (LOW_SHARPE / LOW_FITNESS / HIGH_TURNOVER / LOW_SUB_UNIVERSE_SHARPE /
-# LOW_2Y_SHARPE / IS_LADDER_SHARPE / PENDING correlations) is a statement about
-# HEADROOM, and on a QUICK report the platform judges it against RA standards even
-# when the slot is PPA. Those route to the 5-tier state machine instead of dying here.
+
+
+
+
+
+
+
+
+
 STRUCTURAL_UNFIXABLE_CHECKS = frozenset({
     "UNITS",
     "CONCENTRATED_WEIGHT",
     "LOW_TURNOVER",
 })
 
-# The measured threshold behind each structural check. A name in
-# `failed_names` is not enough: CONCENTRATED_WEIGHT escalates from WARNING at 29%
-# exactly like it does at 90%, so a name-only test kills a fixable tilt.
+
+
+
 _CONCENTRATION_FATAL_SHARE = 0.50
 _MIN_TRADING_TURNOVER = 0.01
 
@@ -97,7 +97,7 @@ def _structural_fail_is_fatal(
     if name == "CONCENTRATED_WEIGHT":
         val = _check_value(sim, name)
         if val is None:
-            # Unmeasured: the SAFE reading of a fatal-by-default check is fatal.
+
             return True
         frac = val / 100.0 if val > 1.0 else val
         return frac > _CONCENTRATION_FATAL_SHARE
@@ -115,16 +115,16 @@ def _structural_fail_is_fatal(
 
 _PPA_ELIGIBLE_ID = "POWER_POOL:POWER_POOL_ELIGIBLE"
 _ATOM_ID = "DATA_USAGE:SINGLE_DATA_SET"
-# The platform spells the same classification three ways depending on the
-# endpoint: a POWER_POOL group id, a display NAME ("Power Pool Alpha", which is
-# what the docs and the KB posts quote), and an underscore variant. Matching only
-# the id meant a payload carrying the name read as "not eligible".
+
+
+
+
 _PPA_ELIGIBLE_NAMES = frozenset({
     "POWER POOL ALPHA", "POWER_POOL_ALPHA", "POWERPOOLALPHA",
     "POWER POOL ELIGIBLE", "POWER_POOL_ELIGIBLE",
 })
-# A correlation row is TERMINAL once it carries a verdict. PENDING means the
-# platform has not finished computing it, which is not evidence either way.
+
+
 _PPC_TERMINAL = frozenset({"PASS", "WARNING", "FAIL"})
 
 
@@ -160,9 +160,9 @@ def ppa_eligibility(sim: SimResult) -> dict[str, Any]:
             continue
         if str(chk.get("name") or "").strip().upper() == "POWER_POOL_CORRELATION":
             ppc = str(chk.get("result") or "").strip().upper() or None
-    # The platform's own label is the ONLY proof. Without it, a correlation row
-    # that finished proves merely that the gate was EVALUATED, never that the alpha
-    # is a member - so that reading is UNCONFIRMED, not ELIGIBLE.
+
+
+
     if eligible:
         status = "ELIGIBLE"
     elif ppc is not None and ppc != "FAIL":
@@ -170,7 +170,7 @@ def ppa_eligibility(sim: SimResult) -> dict[str, Any]:
     elif ids:
         status = "NOT_ELIGIBLE"
     else:
-        status = "UNKNOWN"          # platform returned neither fact
+        status = "UNKNOWN"
     reasons: list[str] = []
     if status == "UNKNOWN":
         reasons.append("platform classifications absent: PPA eligibility unproven")
@@ -185,12 +185,12 @@ def ppa_eligibility(sim: SimResult) -> dict[str, Any]:
         reasons.append("POWER_POOL_CORRELATION still PENDING")
     elif ppc == "FAIL":
         reasons.append("POWER_POOL_CORRELATION FAIL")
-    # CONFIRMED is the only state the submission exit may turn green on: the
-    # platform must NAME the alpha a Power Pool member AND the correlation gate
-    # must have reached a terminal, non-failing verdict. Anything less - a label
-    # without a correlation result, a correlation result without a label, or a
-    # still-PENDING gate - is not proof of membership, so it can never unlock the
-    # confirm desk.
+
+
+
+
+
+
     confirmed = bool(eligible and ppc in _PPC_TERMINAL)
     return {
         "status": status,
@@ -212,8 +212,8 @@ def _unverified_required_checks(sim: SimResult, channel: str) -> list[str]:
         for c in (sim.checks or [])
         if isinstance(c, dict)
     }
-    # Only a QUICK report has a defined-but-short check list. A FULL report is
-    # taken at face value: whatever the platform emitted is what was measured.
+
+
     if str(getattr(sim.settings, "simulation_mode", "") or "").upper() != "QUICK":
         return []
     region = str(getattr(sim.settings, "region", "") or "").upper()
@@ -221,7 +221,7 @@ def _unverified_required_checks(sim: SimResult, channel: str) -> list[str]:
     if region == "GLB":
         required.extend(_GLB_REGION_CHECKS)
     if str(channel or "").upper() == "PPA":
-        # Theme eligibility is the deliverable on a PPA slot; never assume it.
+
         required.extend(_THEME_CHECKS)
     return [n for n in required if n not in names]
 
@@ -238,14 +238,14 @@ def screen(
     kept: list[str] = []
     rejected: list[dict[str, Any]] = []
     routed: list[dict[str, Any]] = []
-    # BOUNDARY 1: alphas whose PPA membership is UNCONFIRMED. They keep flowing
-    # (never REJECT here) but are named explicitly so the exit can hold them.
+
+
     pending_review: list[dict[str, Any]] = []
     evidence: list[dict[str, Any]] = []
     missing = 0
-    # A real FAIL is a rejection; a check the mode never measured is merely
-    # unproven. Keeping them apart lets the batch verdict be UNKNOWN (not PASS,
-    # not REJECT) when nothing failed but something was never measured.
+
+
+
     hard_failures = 0
     soft_routes = 0
     for sim in sims:
@@ -256,31 +256,31 @@ def screen(
         fail_cnt, failed_names, diagnostics = evaluate_channel_checks(
             sim.checks or [], cfg, channel
         )
-        # P0 §1.2: income quality gate - zero duplicate rules, pure function.
+
         income = evaluate_income_quality(sim, cfg)
-        # A QUICK report that never measured a mandatory check is UNKNOWN, never PASS.
+
         unverified = _unverified_required_checks(sim, channel)
         mode = str(getattr(sim.settings, "simulation_mode", "") or "").upper()
-        # V2: a QUICK report is graded by the PLATFORM against RA standards even on
-        # a PPA slot, so LOW_SHARPE / LOW_FITNESS / HIGH_TURNOVER there measure the
-        # wrong product line. Treating them as REJECT killed exactly the PPA
-        # candidates the run existed to find. Only a QUICK report gets the softer
-        # reading; a FULL report is still judged strictly below.
+
+
+
+
+
         structural_only = mode == "QUICK"
-        # A structural FAIL is only fatal when its MEASURED value is fatal. The
-        # CONCENTRATED_WEIGHT / LOW_TURNOVER rows reach `failed_names` even as a
-        # WARNING (they are in the channel strict set), so keying on the name alone
-        # rejected a 29% concentration - a normal, fixable PPA tilt - as if it were
-        # a single-position alpha.
+
+
+
+
+
         ppa = ppa_eligibility(sim)
         structural_fails = sorted(
             n for n in failed_names if _structural_fail_is_fatal(sim, n, cfg)
         )
-        # Everything that failed but is NOT structurally fatal is a HEADROOM
-        # statement. Deriving `soft_fails` from the STRUCTURAL set (rather than from
-        # `structural_fails`) made a 29% concentration disappear from BOTH buckets:
-        # the name is structural, but at 29% it is not fatal, so it was neither
-        # rejected nor routed - the alpha silently became a PASS.
+
+
+
+
+
         soft_fails = sorted(n for n in failed_names if n not in structural_fails)
         row = {
             "alpha_id": sim.alpha_id,
@@ -312,8 +312,8 @@ def screen(
                             + income_reasons),
             })
         elif unverified:
-            # Not a rejection: the alpha is simply unproven. Keep it out of `kept`
-            # so no downstream stage can promote it on an absent measurement.
+
+
             rejected.append({
                 "alpha_id": sim.alpha_id,
                 "reasons": ["UNVERIFIED_REQUIRED_CHECKS: " + ", ".join(unverified)],
@@ -321,11 +321,11 @@ def screen(
         elif channel == "PPA" and mode == "FULL" and ppa["status"] not in {
             "ELIGIBLE", "UNCONFIRMED",
         }:
-            # §2.1: on a FULL PPA slot eligibility is the DELIVERABLE. A clean check
-            # list plus a PASS theme row is not evidence - the platform decides with
-            # classifications, and MATCHES_THEMES only says the SHAPE matched.
-            # NOT_ELIGIBLE is a rejection; "never reported" is UNKNOWN (unproven),
-            # which is a different claim and must not be laundered into a PASS.
+
+
+
+
+
             if ppa["status"] == "NOT_ELIGIBLE":
                 hard_failures += 1
                 rejected.append({
@@ -333,19 +333,19 @@ def screen(
                     "reasons": ["PPA_NOT_ELIGIBLE: " + "; ".join(ppa["reasons"])],
                 })
             else:
-                # Unproven eligibility is UNKNOWN, not PASS: the batch verdict must
-                # reflect that there is a fact nobody measured.
+
+
                 missing += 1
                 rejected.append({
                     "alpha_id": sim.alpha_id,
                     "reasons": ["UNVERIFIED_PPA_ELIGIBILITY: " + "; ".join(ppa["reasons"])],
                 })
         elif channel == "PPA" and ppa["status"] == "UNCONFIRMED":
-            # BOUNDARY 1 (operator rule): UNCONFIRMED is neither a rejection nor a
-            # pass. The alpha keeps moving through the funnel - that is the whole
-            # reason the middle state exists - but it is recorded as PENDING_REVIEW
-            # so no reader can mistake "still flowing" for "already cleared". The
-            # hard stop lives at the EXIT (end_gate / confirm desk), not here.
+
+
+
+
+
             kept.append(str(sim.alpha_id))
             pending_review.append({
                 "alpha_id": sim.alpha_id,
@@ -356,8 +356,8 @@ def screen(
             row["ppa_pending_review"] = True
             row["next_action"] = "REFETCH_ALPHA_DETAIL"
         elif soft_fails and structural_only:
-            # QUICK + only soft platform fails: this is a ROUTING question, not a
-            # death sentence. Emit the 5-tier verdict the next round must follow.
+
+
             route = classify_next_round_action(sim, channel=channel, cfg=cfg)
             route["platform_soft_fails"] = soft_fails
             routed.append(route)
@@ -372,10 +372,10 @@ def screen(
             })
         else:
             kept.append(str(sim.alpha_id))
-    # Fail closed: a real rejection dominates; then anything unmeasured is
-    # UNKNOWN. UNKNOWN is never promotable, but it is not the same claim as REJECT.
-    # ROUTE is a distinct third answer: nothing failed, but the QUICK numbers only
-    # sized the opportunity - they did not clear the line for THIS product line.
+
+
+
+
     if hard_failures:
         verdict = "REJECT"
     elif missing:
@@ -390,8 +390,8 @@ def screen(
         "kept": kept,
         "rejected": rejected,
         "routed": routed,
-        # BOUNDARY 1: an alpha listed here passed the check rows but has NOT proven
-        # PPA membership. Downstream must treat it as "keep going, do not certify".
+
+
         "pending_review": pending_review,
         "evidence_rows": evidence,
         "missing_count": missing,
@@ -409,8 +409,8 @@ def prune(
             "kept": [str(s.alpha_id) for s in sims], "evidence_rows": [],
             "missing_count": sum(1 for s in sims if not s.pnl_series),
         }
-    # build_pnl_matrix consumes SimResult objects (it reads .alpha_id/.pnl_series),
-    # not bare PnL dicts.
+
+
     matrix = build_pnl_matrix(sims)
     survivors = multichannel_decay_prune(sims, matrix, cfg)
     kept = {str(s.alpha_id) for s in survivors}
@@ -453,9 +453,9 @@ def prune_multi_campaign(
     pnls = {str(s.alpha_id): s.pnl_series for s in with_pnl}
     by_id = {str(s.alpha_id): s for s in with_pnl}
     reps = cluster_same_batch(pnls, threshold=float(threshold))
-    # cluster_same_batch returns one representative per component. Rebuild the
-    # members from the same correlation matrix so the CHAMPION can be the strongest
-    # member rather than the lexicographically smallest id.
+
+
+
     members_of = _component_members(pnls, threshold=float(threshold), reps=reps)
     kept: list[str] = []
     duplicates: list[dict[str, Any]] = []
@@ -513,14 +513,14 @@ def _component_members(
                     ra, rb = find(a), find(b)
                     if ra != rb:
                         parent[rb] = ra
-    except Exception:  # noqa: BLE001 - no matrix means singleton clusters
+    except Exception:
         pass
     groups: dict[str, list[str]] = {}
     rep_set = set(reps)
     for aid in ids:
         root = find(aid)
         groups.setdefault(root, []).append(aid)
-    # Anchor every group on a known representative when one is inside it.
+
     out: dict[str, list[str]] = {}
     for root, members in groups.items():
         anchor = next((m for m in sorted(members) if m in rep_set), root)
@@ -569,11 +569,11 @@ def _end_segment_health(
         yr = str(row.get("year") or row.get("yr") or row.get("date") or "")[:4]
         if not yr.isdigit():
             continue
-        # V5: a "year" with no measured Sharpe, or one with a zero drawdown and no
-        # Sharpe at all, is a data artefact - the platform returns those rows for
-        # periods it has no history for. Counting them as voting years gave a
-        # 20-day stub the same weight as a full year, which is how a
-        # three-year-old alpha with one real year of data looked "consistent".
+
+
+
+
+
         sharpe_raw = row.get("sharpe")
         drawdown_raw = row.get("drawdown") if "drawdown" in row else row.get("maxDrawdown")
         if sharpe_raw is None:
@@ -593,8 +593,8 @@ def _end_segment_health(
                 pass
         years.append((int(yr), sharpe_val))
     years.sort()
-    # Short-history verdict: fewer than min_valid_years real years cannot support a
-    # submission claim, however good those years look.
+
+
     min_valid_years = int(funnel.get("min_valid_years", 5))
     short_history = bool(years) and len(years) < min_valid_years
     recent = years[-3:]
@@ -606,9 +606,9 @@ def _end_segment_health(
         critical.append(recent_mean)
     if recent_min is not None and recent_min < year_floor:
         critical.append(recent_min)
-    # FIX(ced11a4-audit): never derive staleness from a hardcoded year (2026 -
-    # last_year kills every normal alpha whose IS table ends in 2023/2024).
-    # Instead detect a flat tail: >=stale_days consecutive zero daily deltas.
+
+
+
     stale = False
     flat_tail_days = 0
     pnl = sim.pnl_series or {}
@@ -626,10 +626,10 @@ def _end_segment_health(
         flat_tail_days = max_run
         stale = flat_tail_days >= stale_days
     old_drawdown = [sh for yr, sh in years[:-3] if sh < floor]
-    # §2.2: the real killer is a monotone "big dome" - three consecutive
-    # declining years ending weak - not a single noisy one. The previous rule
-    # killed any year landing in 0.0-1.39, which rejects a genuine Sharpe-2.0
-    # factor on ordinary annual noise (Post 42007074836247).
+
+
+
+
     dome = False
     dome_reason = ""
     dome_min_end = float(funnel.get("end_segment_dome_end_max", 0.50))
@@ -703,8 +703,8 @@ def _investability_collapse(sim: SimResult, cfg: dict[str, Any]) -> dict[str, An
     gross = getattr(sim, "sharpe", None)
     ic_sharpe: float | None = None
     ic_result: str | None = None
-    # The platform's is.investabilityConstrained block is the authoritative
-    # source; older batch records only carried it inside the checks list.
+
+
     ic_block = getattr(sim, "investability_constrained", None)
     if isinstance(ic_block, dict):
         ic_result = str(ic_block.get("result") or "").upper() or None
@@ -727,10 +727,10 @@ def _investability_collapse(sim: SimResult, cfg: dict[str, Any]) -> dict[str, An
                         ic_sharpe = float(chk["value"])
                     except (TypeError, ValueError):
                         ic_sharpe = None
-    # §2.2: RN (risk-neutralised) collapse is its own warning. A factor whose gross
-    # Sharpe survives but whose risk-neutral Sharpe is below 0.50 is likely a style
-    # exposure wearing a signal costume; the blind review and the human desk both
-    # need that fact separately from IC.
+
+
+
+
     rn_sharpe: float | None = None
     rn_block = getattr(sim, "risk_neutralized", None)
     if isinstance(rn_block, dict):
@@ -763,10 +763,10 @@ def _investability_collapse(sim: SimResult, cfg: dict[str, Any]) -> dict[str, An
             + format(float(funnel.get("rn_weak_sharpe", 0.50)), ".2f")
         )
     if ic_sharpe is None or gross is None:
-        # The platform emits the investability block only for some alphas. NO
-        # READING is an exemption here, not a failure and not a pass-by-inference:
-        # end-gate must not block on silence. Only a REAL reading below the
-        # thresholds (handled below) can CLOSE or WARN.
+
+
+
+
         return {
             "verdict": "PASS",
             "status": "IC_NOT_REPORTED",
@@ -779,18 +779,18 @@ def _investability_collapse(sim: SimResult, cfg: dict[str, Any]) -> dict[str, An
     reasons: list[str] = []
     verdict = "PASS"
     retention = (ic_sharpe / float(gross)) if gross and float(gross) > 0 else None
-    # Region-banded retention WARN threshold (Post 45440269692695: 4.55 -> 0.75).
+
     _region = str(getattr(getattr(sim, "settings", None), "region", "") or "").upper()
     _max_trade = str(getattr(getattr(sim, "settings", None), "max_trade", "") or "").upper()
     _high_retention_regions = {"ASI", "JPN", "HKG", "TWN", "KOR"}
     band_warn_ratio = (
         float(funnel.get("ic_collapse_warn_ratio_high", 0.70))
         if _region in _high_retention_regions and _max_trade != "ON"
-        else warn_ratio  # 0.50 for USA / EUR / GLB and everyone else
+        else warn_ratio
     )
     if ic_sharpe < close_floor:
-        # ONLY extreme collapse closes; the platform's dynamic LOW_IC limit is
-        # screen()'s job, not a second hardcoded gate here.
+
+
         verdict = "CLOSE"
         reasons.append(
             "IC_COLLAPSE: investability sharpe " + format(ic_sharpe, ".3f")
@@ -829,9 +829,9 @@ def end_gate(
         overall_sharpe=sim.sharpe,
         cfg=cfg,
     )
-    # SIGNAL_EXPIRED_2Y: a factor whose full-period Sharpe dwarfs its recent
-    # 2Y is a decaying mechanism, not a repair candidate. Mark it so the miner
-    # switches mechanism instead of burning the 16-leg polish budget.
+
+
+
     _overall = float(sim.sharpe or 0.0)
     _recent_vals = []
     for _y in (sim.yearly_stats or []):
@@ -856,30 +856,30 @@ def end_gate(
     if sim.yearly_stats is None:
         missing += 1
     health = _end_segment_health(sim, cfg, channel=channel)
-    # V5: IC / RN collapse. A gross Sharpe that survives only BEFORE the
-    # investability constraint and risk neutralisation is not an alpha - it is a
-    # beta with a story. The measured KB case is Sharpe 4.55 keeping 0.75 after it.
+
+
+
     ic = _investability_collapse(sim, cfg)
-    # BOUNDARY 2 (operator rule): the exit is FAIL-CLOSED on PPA membership.
-    # A QUICK->FULL promotion is where an UNCONFIRMED alpha used to slip through:
-    # screen() deliberately lets it keep flowing, so THIS is the last place that
-    # can refuse to certify it. Confirmation requires the platform to name the
-    # alpha a Power Pool member AND the correlation gate to be terminal.
+
+
+
+
+
     elig = ppa_eligibility(sim)
-    # This gate must be fail-closed ON ITS OWN. The earlier version excused
-    # NOT_ELIGIBLE because "screen() already rejected it" - but `wqb gate end-gate
-    # --channel PPA` is a supported entry point that never runs screen(), so a
-    # factor the platform explicitly refused entry to came back PASS from the exit.
-    # A gate may not depend on another gate having run first.
+
+
+
+
+
     elig_close = False
     elig_unknown = False
     if str(channel or "").upper() == "PPA":
         if elig["status"] == "NOT_ELIGIBLE":
             elig_close = True
         elif not elig["confirmed"]:
-            # UNCONFIRMED / UNKNOWN: membership unproven, so the exit stays dark.
+
             elig_unknown = True
-    # Fail closed: CLOSE dominates; missing yearly stats -> UNKNOWN, never PASS.
+
     verdict = "CLOSE" if (diag.get("recent_2y_decay") or health["reject"]
                           or ic["verdict"] == "CLOSE" or elig_close) \
         else ("UNKNOWN" if (missing or elig_unknown) else "PASS")
@@ -887,27 +887,27 @@ def end_gate(
         "verdict": verdict,
         "recent_2y_decay": bool(diag.get("recent_2y_decay")),
         "end_segment_health": health,
-        # IC_NOT_REPORTED is exempt (non-blocking): the platform does not emit the
-        # investability block for every alpha; only a real low reading closes.
+
+
         "investability": ic,
         "diagnostics": diag,
-        # BOUNDARY 2: the eligibility fact the exit decided on, so the desk and the
-        # skeptic pack quote the SAME truth instead of re-deriving it.
+
+
         "ppa_eligibility": elig,
         "ppa_eligibility_verdict": (
             "CLOSE" if elig_close else ("UNKNOWN" if elig_unknown else "PASS")
         ),
-        # Which fact (if any) actually drove an UNKNOWN: IC_NOT_REPORTED is NOT one
-        # of them. Read these together when an end-gate audit looks stuck.
+
+
         "unknown_sources": [
             name for name, flag in (
                 ("missing_yearly_stats", bool(missing)),
                 ("ppa_unconfirmed", bool(elig_unknown)),
             ) if flag
         ],
-        # P0-2: the skeptic pack reads yearly stats from THIS signed audit. Omitting
-        # them forced every pack to fall back to raw batch JSON (or to no evidence at
-        # all), which is what made the readiness gate deadlock.
+
+
+
         "yearly_stats": [dict(r) for r in (sim.yearly_stats or []) if isinstance(r, dict)],
         "evidence_rows": [diag],
         "missing_count": missing,
@@ -923,7 +923,7 @@ def pc_preflight(
     pc_curves: dict[str, tuple[float, float]] | None = None,
     cfg: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    # FIX(ced11a4-audit): zero-quota PC preflight using cluster + triangle wheels.
+
     cfg = cfg or load_settings()
     funnel = cfg.get("prodcorr_funnel") or {}
     threshold = float(funnel.get("batch_cluster_corr", 0.90))
@@ -989,9 +989,9 @@ def selfcorr(
     limit = self_corr_hard_max(cfg)
     max_corr = float(stats.get("max_corr") or 0.0)
     return {
-        # P1-2: strict inequality everywhere. 0.50 is exactly AT the ceiling, and the
-        # CLI / confirmation desk always treated it as a REJECT; "<=" here made the
-        # same number a PASS, so a candidate could pass one gate and fail the next.
+
+
+
         "verdict": "PASS" if max_corr < limit else "REJECT",
         "max_corr": max_corr,
         "min_corr": stats.get("min_corr"),
@@ -1044,23 +1044,23 @@ def evidence(sim: SimResult, *, self_corr: float | None = None,
              cfg: dict[str, Any] | None = None) -> dict[str, Any]:
     """Explicit evidence completeness (PENDING/missing -> UNKNOWN)."""
     cfg = cfg or load_settings()
-    # BUGFIX: fall back to the correlations the platform already attached to the
-    # alpha (`is.selfCorrelation` / `is.prodCorrelation`). Before this, a submitted
-    # alpha whose SC/PC were present in its own payload still reported UNKNOWN
-    # because only explicit CLI flags were consulted.
+
+
+
+
     result = evaluate_evidence_completeness(
         checks=sim.checks, yearly_stats=sim.yearly_stats,
         self_corr=self_corr if self_corr is not None else getattr(sim, "self_corr", None),
         prod_corr=prod_corr if prod_corr is not None else getattr(sim, "prod_corr", None),
         margin_bps=sim.margin_bps,
     )
-    # BUGFIX: evaluate_evidence_completeness reports `status` (COMPLETE /
-    # NEEDS_EVIDENCE) while the CLI and every sibling gate read `verdict`. Without
-    # this alias `wqb gate evidence` printed "verdict=None" and always exited 1,
-    # even on an alpha whose evidence was complete - an unreadable gate is as bad
-    # as a wrong one, because the operator cannot tell PASS from a broken command.
-    # The two documented states map straight onto the funnel's vocabulary; there is
-    # no third state to invent.
+
+
+
+
+
+
+
     completeness = str(result.get("status") or "").upper()
     verdict = {
         "COMPLETE": "PASS",

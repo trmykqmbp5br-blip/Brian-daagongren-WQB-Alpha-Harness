@@ -23,11 +23,11 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_KB = PACKAGE_ROOT / "kb"
 DEFAULT_EXPORT = PACKAGE_ROOT.parent / "kb_drive_export"
-# v2: full-length notes raised total corpus to ~25.8M chars. Cap lifted from
-# 400k to 560k so forum volumes stay under the NotebookLM 50-source limit.
+
+
 MIN_CHARS = 480_000
 MAX_CHARS = 560_000
-# Leave room for the volume title header so the FINAL file stays <= MAX_CHARS.
+
 HEADER_RESERVE = 500
 CORE_SUBDIRS = ("decision_trees", "playbooks", "blockers")
 FORUM_SUBDIR = Path("memory") / "forum_insights"
@@ -60,8 +60,8 @@ def _pack(documents: list[tuple[str, str]], *, max_chars: int) -> list[list[tupl
     for rel, text in documents:
         n = _doc_size(rel, text)
         if n > budget:
-            # Rule: cut only at document boundaries. An oversized single
-            # document gets its own volume and is reported as a warning.
+
+
             logger.warning("[kb_digest] single document exceeds cap (%d > %d): %s", n, max_chars, rel)
             if groups[-1]:
                 groups.append([]); sizes.append(0)
@@ -103,7 +103,7 @@ def build_volumes(*, kb_dir: Path | None = None, export_dir: Path | None = None,
         groups.append((f"forum_insights_{idx:02d}", part))
 
     target.mkdir(parents=True, exist_ok=True)
-    # Remove stale digest files that are no longer produced (e.g. corpus shrank).
+
     expected = {name + ".md" for name, _ in groups}
     for old in target.glob("*.md"):
         if old.name not in expected:
@@ -114,8 +114,8 @@ def build_volumes(*, kb_dir: Path | None = None, export_dir: Path | None = None,
     for name, items in groups:
         text = _render("WQB KB - " + name, items)
         path = target / (name + ".md")
-        # INCREMENTAL: only write when content actually changed, so Drive sync
-        # and NotebookLM re-index only the affected volume, not the whole KB.
+
+
         if not path.exists() or path.read_text(encoding="utf-8") != text:
             path.write_text(text, encoding="utf-8")
             written += 1

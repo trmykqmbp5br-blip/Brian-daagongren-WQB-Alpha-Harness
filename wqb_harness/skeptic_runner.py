@@ -75,20 +75,20 @@ def _skeptic_cfg(cfg: dict[str, Any] | None) -> dict[str, Any]:
 def _client(cfg_section: dict[str, Any], *, override: Any | None = None) -> Any:
     """Build a FRESH client. ``override`` exists only for tests / mock runs."""
     if override is not None:
-        # A MockLLMClient replays a canned answer, so the reviewer echo of the pack
-        # hash must be stamped by the RUNNER: the point of R3 is that the verdict is
-        # produced by this process against THIS pack, not typed by a human.
+
+
+
         try:
             override._skeptic_echo_pack_hash = True
-        except Exception:  # noqa: BLE001 - override may be any duck-typed client
+        except Exception:
             pass
         return override
     from wqb_harness.core.llm_client import LLMConfigError, create_llm_client
 
     full = dict(cfg_section.get("cfg") or {})
     llm_block = dict(full.get("llm") or {})
-    # The reviewer must never inherit the producer settings beyond the transport:
-    # a hard timeout and the retry count are overridden from skeptic_llm.
+
+
     llm_block["timeout_seconds"] = float(cfg_section.get("timeout_s", 60))
     llm_block["max_retries"] = int(cfg_section.get("max_retries", 2))
     full["llm"] = llm_block
@@ -131,7 +131,7 @@ def run_skeptic(
             "pack_bytes": 0,
         }
     pack_bytes = len(json.dumps(pack).encode("utf-8"))
-    if pack_bytes > PACK_LIMIT_BYTES:  # defensive: pack_skeptic already enforces it
+    if pack_bytes > PACK_LIMIT_BYTES:
         return {
             "ok": False, "verdict": "REJECT", "code": "PACK_TOO_LARGE",
             "reasons": [f"reviewer pack is {pack_bytes}B > {PACK_LIMIT_BYTES}B"],
@@ -151,17 +151,17 @@ def run_skeptic(
             _VerdictModel,
         )
         verdict_doc = raw.model_dump()
-    except Exception as exc:  # noqa: BLE001 - every backend failure fails CLOSED
+    except Exception as exc:
         return {
             "ok": False, "verdict": "REJECT", "code": BACKEND_UNAVAILABLE,
             "reasons": [f"{BACKEND_UNAVAILABLE}: {exc}"], "saved": None,
             "pack_bytes": pack_bytes,
         }
-    # The reviewer must echo the pack hash. In auto mode (fresh LLM inside this
-    # process) the RUNNER stamps it: a canned answer cannot know THIS pack's hash,
-    # so the stamp proves the review ran here. In subagent mode the reviewer is a
-    # separate process that received the Zero-IS pack via --pack-only and MUST echo
-    # pack_sha256 verbatim; stamping it here would let a stale/fabricated JSON pass.
+
+
+
+
+
     verdict_doc = dict(verdict_doc or {})
     _subagent = str(reviewer_mode or "auto").strip().lower() == "subagent"
     if not _subagent:
@@ -171,12 +171,12 @@ def run_skeptic(
     )
     result["pack_sha256"] = pack.get("pack_sha256")
     if _subagent:
-        # Ledger trail only: which transport delivered the reviewer's verdict.
-        # The signature is still minted here by validate_verdict + save_verdict.
+
+
         result["review_transport"] = "harness_subagent"
     saved: str | None = None
-    # In subagent mode a rejected verdict (wrong pack hash / vague risks) must
-    # never be minted into a signed file: no HMAC receipt for a failed review.
+
+
     _should_save = save and (not _subagent or str(result.get("verdict", "")).upper() == "PASS")
     if _should_save:
         saved = str(save_verdict(alpha_id, result, campaign_dir=camp))

@@ -75,13 +75,13 @@ def _seed_n(storage: StorageManager, n: int, dataset_id: str = "fundamental6") -
 
 
 def test_budget_tracker_stops_gracefully_at_max_sims_8(tmp_path: Path) -> None:
-    # Any positive sim budget is legal; only non-positive values are rejected.
+
     assert SimBudgetTracker(6).max_sims == 6
     with pytest.raises(ValueError):
         SimBudgetTracker(0)
 
     storage = StorageManager(db_path=tmp_path / "state.db")
-    _seed_n(storage, 12)  # 12 seeds, unrestricted would be 2x10-sim batches
+    _seed_n(storage, 12)
 
     adapter = _MockSimAdapter(tmp_path)
     pipeline = TieredEnhancerPipeline(adapter, storage)
@@ -89,7 +89,7 @@ def test_budget_tracker_stops_gracefully_at_max_sims_8(tmp_path: Path) -> None:
 
     summary = pipeline.run("USA", 1, "TOP3000", "fundamental6", budget=budget)
 
-    # max_sims=8 -> one 8-expression batch (budget-sized), no third call
+
     assert len(adapter.batches_submitted) == 1
     assert len(adapter.batches_submitted[0][0]) == 8
     assert summary.sims_spent == 8
@@ -104,7 +104,7 @@ def test_tier2_filters_same_axis_double_neutralization_without_spending_quota(tm
     templates = {
         "tier1_templates": ["rank({x})"],
         "tier2_templates": [
-            "group_neutralize(winsorize({x}, std=4), subindustry)",  # same axis as SUBINDUSTRY -> MUST SKIP
+            "group_neutralize(winsorize({x}, std=4), subindustry)",
             "winsorize({x}, std=4)",
         ],
         "tier3_templates": [],
@@ -130,7 +130,7 @@ def test_early_stopping_skips_tier3_when_promising_target_reached(tmp_path: Path
 
     cfg = load_settings()
     cfg["phase2"]["target_promising_count"] = 4
-    # T06: mock PnLs are 120 business days; lower overlap gate so scoring applies.
+
     cfg["portfolio_objective"]["min_overlap_days"] = 10
     cfg["portfolio_objective"]["min_delta_for_promising"] = -2.0
 
@@ -141,7 +141,7 @@ def test_early_stopping_skips_tier3_when_promising_target_reached(tmp_path: Path
         "tier3_alt_neutralizations_by_region": {"USA": ["STATISTICAL"]},
     }
 
-    # Tier 0 scores 0.8 (below promising), Tier 1 scores 1.5 (all 4 hit promising bar -> early stop!)
+
     adapter = _MockSimAdapter(
         tmp_path,
         sharpe_fn=lambda expr, idx: 1.5 if expr.startswith("rank(") else 0.8,
@@ -157,18 +157,18 @@ def test_early_stopping_skips_tier3_when_promising_target_reached(tmp_path: Path
 
 def test_resume_after_budget_interruption_skips_already_simulated_md5(tmp_path: Path) -> None:
     storage = StorageManager(db_path=tmp_path / "state.db")
-    _seed_n(storage, 8)  # 2 batches of 4
+    _seed_n(storage, 8)
 
     adapter = _MockSimAdapter(tmp_path, sharpe_fn=lambda expr, idx: 0.7)
     templates = {"tier1_templates": [], "tier2_templates": [], "tier3_templates": []}
 
-    # Run 1: budget=4 -> simulates seeds 1..4
+
     p1 = TieredEnhancerPipeline(adapter, storage, templates=templates)
     s1 = p1.run("USA", 1, "TOP3000", "fundamental6", budget=SimBudgetTracker(4))
     assert s1.sims_spent == 4
     first_batch_exprs = set(adapter.batches_submitted[0][0])
 
-    # Run 2: resume with budget=4 -> skips seeds 1..4, simulates ONLY seeds 5..8
+
     p2 = TieredEnhancerPipeline(adapter, storage, templates=templates)
     s2 = p2.run("USA", 1, "TOP3000", "fundamental6", budget=SimBudgetTracker(4))
     assert s2.sims_spent == 4

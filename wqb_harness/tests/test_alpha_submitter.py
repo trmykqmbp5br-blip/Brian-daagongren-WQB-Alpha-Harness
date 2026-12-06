@@ -31,7 +31,7 @@ def test_preflight_blocks_quick_ra_fail_pc_and_over20_ops(tmp_path: Path) -> Non
     st = _mkdb(tmp_path)
     _seed_fields(st, [("f1", "MATRIX", "ds1"), ("f2", "MATRIX", "ds1")])
 
-    # 1. QUICK_CANDIDATE blocked
+
     q_set = SimSettings(region="DEU", universe="TOP500", delay=1, neutralization="INDUSTRY", decay=6, truncation=0.03, simulation_mode="QUICK")
     st.record_sim_result(
         SimResult(alpha_id="Q1", expression="rank(f1)", settings=q_set, sharpe=2.0, fitness=1.5, margin_bps=25.0),
@@ -40,7 +40,7 @@ def test_preflight_blocks_quick_ra_fail_pc_and_over20_ops(tmp_path: Path) -> Non
     ok_q, errs_q, _ = sub.preflight_check_alpha(st, "Q1", cfg=CFG)
     assert not ok_q and any("QUICK mode" in e for e in errs_q)
 
-    # 2. fail_ra_count > 0 blocked
+
     f_set = SimSettings(region="DEU", universe="TOP500", delay=1, neutralization="INDUSTRY", decay=6, truncation=0.03, simulation_mode="FULL")
     st.record_sim_result(
         SimResult(alpha_id="RA_FAIL", expression="rank(f1)", settings=f_set, sharpe=2.0, fitness=1.5, margin_bps=25.0),
@@ -49,16 +49,16 @@ def test_preflight_blocks_quick_ra_fail_pc_and_over20_ops(tmp_path: Path) -> Non
     ok_ra, errs_ra, _ = sub.preflight_check_alpha(st, "RA_FAIL", cfg=CFG)
     assert not ok_ra and any("fail_ra_count" in e for e in errs_ra)
 
-    # 3. prod_corr >= 0.70 or None blocked
+
     _seed_alpha(st, "PC_HIGH", "rank(f1)", sharpe=2.0, prod_corr=0.72, pnl=_pnl(seed=1))
     ok_pc, errs_pc, _ = sub.preflight_check_alpha(st, "PC_HIGH", cfg=CFG)
     assert not ok_pc and any("prod_corr" in e for e in errs_pc)
 
-    # 4. >= configured total-operator cap blocked
+
     cap = int(CFG["expression_gate"]["max_total_operators"])
     heavy_expr = "add(" + ", ".join(
         f"rank(ts_mean(f{i}, 5))" for i in range(1, cap // 2 + 2)
-    ) + ")"  # 2*N + 1 calls > cap
+    ) + ")"
     _seed_alpha(st, "OP23", heavy_expr, sharpe=2.0, prod_corr=0.45, pnl=_pnl(seed=2))
     ok_op, errs_op, _ = sub.preflight_check_alpha(st, "OP23", cfg=CFG)
     assert not ok_op and any("total operator count" in e for e in errs_op)
@@ -70,7 +70,7 @@ def test_authorized_submit_verifies_active_and_records_90d_ban(tmp_path: Path, m
     _seed_fields(st, [("f1", "MATRIX", "ds1"), ("f2", "MATRIX", "ds1")])
     _seed_alpha(st, "OK_ALPHA", "add(rank(f1), rank(f2))", sharpe=2.1, prod_corr=0.50, pnl=_pnl(seed=3))
 
-    # Dry-run CLI preflight succeeds
+
     rc_dry = harness_main(["submit-alpha", "--dry-run", "--db-path", str(db), "--alpha-ids", "OK_ALPHA"])
     assert rc_dry == 0
 
@@ -91,7 +91,7 @@ def test_authorized_submit_verifies_active_and_records_90d_ban(tmp_path: Path, m
     assert out.platform_status == "ACTIVE"
     assert set(out.recorded_fields) == {"f1", "f2"}
 
-    # DB status updated to APPROVED and 90-day field ban now blocks f1/f2
+
     with st._connect() as conn:
         status = conn.execute("SELECT status FROM alphas_record WHERE alpha_id = 'OK_ALPHA'").fetchone()[0]
     assert status == "APPROVED"

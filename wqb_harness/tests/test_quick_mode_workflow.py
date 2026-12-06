@@ -54,7 +54,7 @@ def test_record_results_isolates_quick_status_and_excludes_from_pc_and_ranker(tm
     assert statuses["Q_CAND"] == "QUICK_CANDIDATE"
     assert statuses["Q_LOW"] == "QUICK_SIMULATED"
 
-    # Excluded from prodcorr_daemon & payout_ranker
+
     pc_res = pcd.run_daemon(region="DEU", dry_run=True, db_path=db, max_checks=5, once=True)
     assert pc_res["checked"] == 0
     rank_res = pr.rank_payout(st, region="DEU", cfg=CFG, top_n=8)
@@ -90,7 +90,7 @@ def test_wave_executor_quick_unlimited_quota_and_full_in_place_upgrade(tmp_path:
     seen_modes: list[str] = []
     monkeypatch.setattr(we, "make_storage_and_adapter", lambda cfg, dry_run, db_path=None: (st, _MockAdapter(seen_modes)))
 
-    # 1. QUICK mode runs even with daily_sim_limit=0 (unlimited daily quota)
+
     zero_quota_cfg = {**CFG, "quota": {**CFG.get("quota", {}), "daily_sim_limit": 0}}
     batch_quick = [{
         "dataset_id": "ds1",
@@ -105,7 +105,7 @@ def test_wave_executor_quick_unlimited_quota_and_full_in_place_upgrade(tmp_path:
         st_q = {r[0] for r in conn.execute("SELECT status FROM alphas_record").fetchall()}
     assert st_q == {"QUICK_CANDIDATE"}
 
-    # 2. FULL mode allows re-running the same MD5s and upgrades them in-place to PENDING_REVIEW
+
     live_quota_cfg = {**CFG, "quota": {**CFG.get("quota", {}), "daily_sim_limit": 100}}
     batch_full = [{
         "dataset_id": "ds1",
@@ -133,13 +133,13 @@ def test_promote_quick_strict_vs_ppa_and_selfcorr_dedup(tmp_path: Path) -> None:
     q_set = SimSettings(region="DEU", universe="TOP500", delay=1, neutralization="INDUSTRY", decay=6, truncation=0.03, simulation_mode="QUICK")
     f_set = SimSettings(region="DEU", universe="TOP500", delay=1, neutralization="INDUSTRY", decay=6, truncation=0.03, simulation_mode="FULL")
 
-    # Seed 1 existing FULL alpha with pnl seed=99
+
     pc.record_results(st, [
         SimResult(alpha_id="FULL_EXIST", expression="rank(f6)", settings=f_set, sharpe=2.0, fitness=1.5, margin_bps=25.0,
                   checks=[{"name": "LOW_SHARPE", "result": "PASS"}], pnl_series=_pnl(seed=99))
     ], dataset_id="ds1", cfg=CFG)
 
-    # Seed 4 RA-passing QUICK_CANDIDATEs + 1 duplicate of FULL_EXIST + 1 PPA-only QUICK_CANDIDATE (Sharpe=1.35, FAIL)
+
     quick_results = [
         SimResult(alpha_id="Q1", expression="rank(f1)", settings=q_set, sharpe=1.8, fitness=1.2, margin_bps=25.0,
                   checks=[{"name": "LOW_SHARPE", "result": "PASS"}], pnl_series=_pnl(seed=1)),
@@ -158,12 +158,12 @@ def test_promote_quick_strict_vs_ppa_and_selfcorr_dedup(tmp_path: Path) -> None:
 
     strict = qp.promote_quick_candidates(st, region="DEU", delay=1, allow_ppa=False, cfg=CFG)
     assert strict["summary"]["batches"] == 1
-    assert strict["summary"]["filtered_out"]["existing_corr"] == 1  # Q_DUP dropped
+    assert strict["summary"]["filtered_out"]["existing_corr"] == 1
     assert strict["batches"][0]["settings"]["simulation_mode"] == "FULL"
     assert "Q_PPA" not in strict["batches"][0]["source_alpha_ids"]
 
     ppa = qp.promote_quick_candidates(st, region="DEU", delay=1, allow_ppa=True, cfg=CFG)
-    assert ppa["summary"]["kept_candidates"] == 5  # Q1..Q4 + Q_PPA
+    assert ppa["summary"]["kept_candidates"] == 5
 
 
 def test_cli_compile_spec_quick_and_promote_quick_dry_run(tmp_path: Path) -> None:

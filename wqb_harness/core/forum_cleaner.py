@@ -17,10 +17,10 @@ from typing import Any
 
 try:
     from bs4 import BeautifulSoup, NavigableString, Tag
-except ImportError:  # pragma: no cover
-    BeautifulSoup = None  # type: ignore[assignment]
-    NavigableString = None  # type: ignore[assignment]
-    Tag = None  # type: ignore[assignment]
+except ImportError:
+    BeautifulSoup = None
+    NavigableString = None
+    Tag = None
 
 _WATER_PATTERNS: re.Pattern[str] = re.compile(
     r"^(?:感谢(?:楼主|分享|大佬)?|谢谢(?:分享|大佬)?|顶+|沙发|前排|学习了?|收藏了?|mark|thanks?(?:\s+for\s+sharing)?|great\s+post|nice\s+share|upvoted?|支持|牛+|666+|\+1|👍+|\s*)+[!！.。~～]*$",
@@ -39,8 +39,8 @@ _SYMPTOM_HINT_MAP: dict[str, tuple[str, ...]] = {
     "LOW_MARGIN": ("low_margin", "margin", "bps", "万分之"),
 }
 
-# Platform fundamentals + five core themes that must NOT be dropped just because a
-# post has no FastExpr code or few votes. These tags feed KB Layer 2 retrieval.
+
+
 _CONCEPT_HINT_MAP: dict[str, tuple[str, ...]] = {
     "OSMOSIS": ("osmosis", "osmotic", "daily os", "combined osmosis", "渗透"),
     "VALUE_FACTOR": ("value factor", " vf ", "vf=", "vf =", "价值因子"),
@@ -106,17 +106,17 @@ def _bs4_node_to_markdown(node: Any) -> str:
         if name in {"script", "style", "nav", "footer", "noscript"}:
             return ""
         if name in {"h1", "h2", "h3", "h4", "h5", "h6"}:
-            level = min(int(name[1]) + 1, 6)  # h1 -> ##
+            level = min(int(name[1]) + 1, 6)
             return "\n\n" + "#" * level + " " + inner.strip() + "\n\n"
         if name == "pre":
-            # Zendesk wraps code lines in nested <p>/<div>; get_text("\n") keeps
-            # each line on its own line instead of gluing them together.
+
+
             code_text = n.get_text("\n")
             return "\n\n```\n" + code_text.strip("\n") + "\n```\n\n"
         if name == "code":
             if n.parent and getattr(n.parent, "name", "") == "pre":
                 return inner
-            return "`" + n.get_text().strip() + "`"  # inline, NO newlines
+            return "`" + n.get_text().strip() + "`"
         if name == "table":
             return _bs4_table_to_markdown(n)
         if name == "li":
@@ -127,10 +127,10 @@ def _bs4_node_to_markdown(node: Any) -> str:
             return "\n"
         if name in {"ul", "ol"}:
             return "\n" + inner.rstrip() + "\n"
-        return inner  # inline tags — never force a newline
+        return inner
 
     text = render(node)
-    # Collapse whitespace only OUTSIDE fenced code blocks so code indentation survives.
+
     parts = text.split("```")
     for i in range(0, len(parts), 2):
         parts[i] = re.sub(r"[ \t]+", " ", parts[i])
@@ -168,7 +168,7 @@ def _filter_and_normalize_lines(text: str) -> str:
             lines.append(raw_line.rstrip())
             continue
         if in_fence:
-            lines.append(raw_line.rstrip())  # never water-filter code lines
+            lines.append(raw_line.rstrip())
             continue
         line = re.sub(r"[ \t]+", " ", raw_line).strip()
         if not line:
@@ -187,13 +187,13 @@ def strip_html_to_text(raw_html_or_text: str) -> str:
         return ""
     text = raw_html_or_text
     if not ("<" in text and ">" in text):
-        # Plain text still needs the same water-line filtering as the HTML path.
+
         return _filter_and_normalize_lines(text)
-    if BeautifulSoup is None:  # pragma: no cover
+    if BeautifulSoup is None:
         return re.sub(r"<[^>]+>", " ", text).strip()
 
-    try:  # optional markdownify path
-        from markdownify import markdownify as _markdownify  # type: ignore
+    try:
+        from markdownify import markdownify as _markdownify
         soup_check = BeautifulSoup(text, "html.parser")
         if soup_check.find(["table", "pre", "h1", "h2", "h3", "h4"]):
             md = _markdownify(text, heading_style="ATX", bullets="-",
@@ -319,12 +319,12 @@ def clean_forum_post_deterministic(
 
     fingerprint = compute_content_fingerprint(clean_b)
 
-    # Hard floor from settings.yaml (cleaner_min_body_chars, default 25).
+
     if len(combined) < min_body_chars and not code_matches and not detected_concepts:
         return CleanedPostResult(keep=False, clean_title=clean_t, clean_body=combined,
                                  drop_reason="body_too_short_or_water", content_fingerprint=fingerprint)
-    # Short/no-signal posts with no code/tags and only trivial votes are chatter.
-    # long_post_keep_chars protects substantive long-form posts from this rule.
+
+
     if (len(combined) < long_post_keep_chars and not code_matches
             and not detected_symptoms and not detected_concepts
             and int(vote_count) <= min_votes_without_code):

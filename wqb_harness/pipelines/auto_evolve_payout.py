@@ -599,7 +599,7 @@ def evolve(
         else:
             existing_md5s = {str(r[0]) for r in conn.execute("SELECT md5_hash FROM alphas_record").fetchall()}
 
-    # Group by (rule, dataset_id, settings_signature) so every batch has a real rule label (no mixed_evolve)
+
     buckets: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
     skipped_existing = 0
     for c in raw_cands:
@@ -616,8 +616,8 @@ def evolve(
     batches: list[dict[str, Any]] = []
     rule_counts: dict[str, int] = {}
 
-    # Pack region-sized chunks per (rule, dataset, settings) first, then round-robin
-    # across rules (ordered by historical win-rate from rule_usage telemetry).
+
+
     min_batch_size = batch_bounds(full_cfg, region)[0]
     candidate_batches_by_rule: dict[str, list[dict[str, Any]]] = {}
     leftover_by_rule_settings: dict[tuple[str, str], list[dict[str, Any]]] = {}
@@ -646,8 +646,8 @@ def evolve(
         )
 
     for (rule, _ssig), items in leftover_by_rule_settings.items():
-        # Merge the sub-minimum leftovers of the same rule across datasets/settings into
-        # legal batches instead of discarding them (only shapes that share settings).
+
+
         by_settings: dict[str, list[dict[str, Any]]] = {}
         for it in items:
             by_settings.setdefault(settings_signature(it["settings"]), []).append(it)
@@ -695,8 +695,8 @@ def evolve(
                 next_queues.append(q)
         rule_queues = next_queues
 
-    # If still zero full batches but >=4 items across same settings (e.g., tiny unit test DB),
-    # group by settings keeping the primary rule label (never 'mixed_evolve').
+
+
     if not batches:
         by_settings: dict[str, list[dict[str, Any]]] = {}
         for items in leftover_by_rule_settings.values():
@@ -780,9 +780,9 @@ def evolve_to_file(
     return result
 
 
-# ---------------------------------------------------------------------------
-# Station 2 Embedded AI Contract: prepare-evolve / ingest-evolve
-# ---------------------------------------------------------------------------
+
+
+
 from pydantic import BaseModel, Field, model_validator
 from wqb_harness.pipelines.symptom_optimizer import OptimizationSlot, build_failure_attribution, diagnose_alpha_symptoms
 
@@ -856,7 +856,7 @@ def prepare_evolve_task(
     mode = _resolve_sim_mode(full_cfg, sim_mode)
     region_cfg = get_region_config(full_cfg, reg_u)
 
-    # 1. Deterministic Rule A
+
     rule_a = rule_a_reverse(storage, region=reg_u, delay=dly, cfg=full_cfg, weapons_cfg=wcfg, sim_mode=mode)
     rule_a_payload = [
         {
@@ -869,7 +869,7 @@ def prepare_evolve_task(
         for c in rule_a
     ]
 
-    # 2. Low-corr Rule B pairs (plus ATOM escape cross-dataset pairs if triggered)
+
     escaped_datasets = detect_atom_escape_datasets(storage, region=reg_u, delay=dly)
     rule_b = rule_b_ortho_pairs(
         storage, region=reg_u, delay=dly, exclude_datasets=exclude_datasets,
@@ -899,7 +899,7 @@ def prepare_evolve_task(
         for idx, c in enumerate(rule_b[:12], 1)
     ]
 
-    # 3. High-Sharpe mothers + KB prescriptions & blockers (attribution-first, dead-filtered, 1-round cap)
+
     opt_cfg = full_cfg.get("symptom_optimizer") or {}
     min_parent_sharpe = float(opt_cfg.get("min_parent_sharpe", 1.20))
     max_evolve_rounds = int(opt_cfg.get("evolve_max_rounds_per_parent", 1))
@@ -1038,9 +1038,9 @@ def prepare_evolve_task(
             }
         )
 
-    # 3b. QUICK light-surgery mothers: when FULL mothers are insufficient, let
-    # Station 2 repair promising QUICK bare signals directly (1 cheap QUICK round)
-    # before promotion. Hard structural faults stay excluded.
+
+
+
     if allow_quick_parents and len(mothers_payload) < int(max_parents):
         with storage._connect() as conn:
             qrows = conn.execute(
@@ -1205,9 +1205,9 @@ def prepare_evolve_task(
             "delay": dly,
             "sim_mode": mode,
             "atom_escape_datasets": escaped_datasets,
-            # kb/rules handbooks (PPA/ATOM, expression hygiene, discipline, region
-            # specifics) so the evolve stage works from the same detail layer as the
-            # hypothesis stage instead of a truncated AGENTS.md.
+
+
+
             "kb_pyramid": kb_store.build_pyramid_context(
                 region=reg_u,
                 delay=dly,
@@ -1269,7 +1269,7 @@ def ingest_evolve_task(
     reg_u = str(ctx["region"]).upper()
     dly = int(ctx.get("delay", 1))
     mode = _resolve_sim_mode(full_cfg, sim_mode or ctx.get("sim_mode"))
-    # Caller explicitly forcing FULL overrides QUICK light-surgery routing.
+
     explicit_full = str(sim_mode or "").strip().upper() == "FULL"
     gc = gate_config_from_cfg(full_cfg)
 
@@ -1279,7 +1279,7 @@ def ingest_evolve_task(
     batches: list[dict[str, Any]] = []
     rule_counts: dict[str, int] = {}
 
-    # 1. Rule A + approved Rule B packed into region-sized buckets
+
     ab_items: list[dict[str, Any]] = []
     for item_a in envelope.payload.get("rule_a_candidates", []):
         ab_items.append(
@@ -1314,8 +1314,8 @@ def ingest_evolve_task(
             }
         )
 
-    # Bug 1 fix: ``min_batch_size`` lived only in build_evolve_wave, so this function
-    # raised NameError the moment a single Rule A/B candidate existed. Scope it here.
+
+
     min_batch_size = batch_bounds(full_cfg, reg_u)[0]
     ab_buckets: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for it in ab_items:
@@ -1354,8 +1354,8 @@ def ingest_evolve_task(
             )
             rule_counts[r_label] = rule_counts.get(r_label, 0) + 1
 
-    # 2. Rule C: each mother's slot set (3+1 or 6+2) forms 1 sealed batch with
-    # optimization_meta_per_item. Business slots are independent of the transport batch size.
+
+
     mothers_by_id = {str(m["alpha_id"]): m for m in envelope.payload.get("mothers", [])}
     for presc in parsed.parent_prescriptions:
         if len(batches) >= int(max_batches):
@@ -1366,8 +1366,8 @@ def ingest_evolve_task(
         allowed_pids = set(mother.get("allowed_prescription_ids") or [])
         blocked_sigs = {str(x).strip().lower() for x in (mother.get("blocked_tactic_signatures") or [])}
 
-        # Validate the mother-declared slot split (fallback to config for historical
-        # envelopes, never a hard-coded 3+1).
+
+
         if "expected_convergent_slots" in mother and "expected_exploration_slots" in mother:
             exp_conv = int(mother["expected_convergent_slots"])
             exp_exp = int(mother["expected_exploration_slots"])
@@ -1383,8 +1383,8 @@ def ingest_evolve_task(
         for k, v in (presc.shared_settings_override or {}).items():
             if k in {"neutralization", "decay", "truncation", "max_trade"} and v is not None:
                 s_dict[k] = v
-        # QUICK light-surgery mothers stay in QUICK (cheap validation) unless the
-        # caller explicitly forced FULL.
+
+
         eff_mode = mode if (explicit_full or str(mother.get("parent_source") or "FULL").upper() != "QUICK") else "QUICK"
         s_dict["simulation_mode"] = eff_mode
         s_obj = settings_from_dict(s_dict)
@@ -1464,11 +1464,11 @@ def ingest_evolve_task(
             )
 
         r_label = f"C_ai_{mother.get('primary_symptom', 'opt')}"
-        # Bug 3 fix: one mother's slot set is a BUSINESS unit (3+1 / 6+2), not a
-        # transport unit. GLB caps a task at 5 expressions, so a GLB 6+2 (8 slots)
-        # used to emit an 8-expression batch that load_wave_batches and the adapter
-        # both reject. Split at the region size and keep the three parallel lists in
-        # lock-step.
+
+
+
+
+
         c_min, c_default, c_max = batch_bounds(full_cfg, s_obj.region)
         c_size = max(c_min, min(c_default, c_max))
         c_groups, c_tail = chunk_expressions(
@@ -1494,8 +1494,8 @@ def ingest_evolve_task(
                 )
             )
             rule_counts[r_label] = rule_counts.get(r_label, 0) + 1
-        # Account for the QUICK surgery round IMMEDIATELY so the same seed is not
-        # re-selected before record_results lands its optimization_runs rows.
+
+
         if str(mother.get("parent_source") or "FULL").upper() == "QUICK" and not explicit_full:
             try:
                 _qm = mother.get("metrics") or {}

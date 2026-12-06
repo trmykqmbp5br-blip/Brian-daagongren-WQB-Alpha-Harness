@@ -67,8 +67,8 @@ def _run(args):
 def test_kb_search_fails_closed_on_empty_layer2(tmp_path, monkeypatch):
     """An empty index must NOT look like 'no relevant posts'."""
     cfg, _store = _sandbox(tmp_path)
-    # Point the real CLI at an empty sandbox DB via env is not supported, so
-    # exercise the guard through the parser entry point directly.
+
+
     from wqb_harness.core import kb_store as kbmod
     monkeypatch.setattr(kbmod.KBStore, "kb_status", lambda self: {
         "layer1_count": 6, "layer2_items": 0, "ready_for_search": False,
@@ -94,7 +94,7 @@ def test_kb_sync_requires_source_dir():
 def test_kb_parser_exposes_status_and_sync():
     from wqb_harness.cli import build_parser
     p = build_parser()
-    # parse the new subcommands to prove they are registered
+
     assert p.parse_args(["kb", "status"]).kb_cmd == "status"
     assert p.parse_args(["kb", "sync", "--source-dir", "x"]).kb_cmd == "sync"
 
@@ -104,7 +104,7 @@ def test_kb_status_accepts_json_flag():
     from wqb_harness.cli import build_parser
     args = build_parser().parse_args(["kb", "status", "--json"])
     assert args.kb_cmd == "status" and args.json is True
-    # Default form still parses with json=False.
+
     assert build_parser().parse_args(["kb", "status"]).json is False
 
 
@@ -117,7 +117,7 @@ def test_sibling_invalidation_is_unconditional():
     """
     src = Path("wqb_harness/web/server.py").read_text(encoding="utf-8")
     assert "if sync_ok:" not in src, "invalidation must not be gated on sync_ok"
-    # The call itself must remain present exactly once in the approve flow.
+
     assert src.count("ctx.invalidate_sibling_selfcorr(") == 1
 
 
@@ -131,7 +131,7 @@ def test_invalidate_works_even_when_called_after_sync_failure(tmp_path):
     for aid in ("A1", "A2"):
         (audits / f"selfcorr_{aid}.json").write_text('{"max_corr": 0.1}', encoding="utf-8")
     ctx = HarnessAppContext(config=load_settings())
-    # Simulate the sync-failure branch: nothing was synced, invalidation still runs.
+
     done = ctx.invalidate_sibling_selfcorr(camp=camp, alpha_id="A1", region="USA")
     assert done == ["A2"]
     assert not (audits / "selfcorr_A2.json").exists()
@@ -159,11 +159,11 @@ def test_markdown_frontmatter_import_preserves_identity(tmp_path):
         row = conn.execute(
             "SELECT item_id, title, vote_count, source_type FROM community_items"
         ).fetchone()
-    assert row["item_id"] == "10263359151383"   # real platform id, not an md5
+    assert row["item_id"] == "10263359151383"
     assert row["title"].startswith("[BRAIN TIPS] densify")
     assert row["vote_count"] == 7
     assert row["source_type"] == "forum"
-    # The frontmatter block must NOT leak into the searchable body.
+
     with store._connect_fts() as conn:
         body = conn.execute("SELECT qa_summary FROM community_items").fetchone()[0]
     assert not body.startswith("---")
@@ -206,20 +206,20 @@ def test_cleaning_pipeline_still_available():
     assert is_water_comment("谢谢分享") is True
 
 
-# --- weekly refresh (control-plane, replaces the dead planner path) ----------
+
 
 def test_weekly_due_slot_is_monday_beijing():
     from datetime import datetime, timezone
     from wqb_harness.kb_weekly import last_due_slot, is_due
 
-    # Wednesday 2026-12-09 10:00 Beijing -> most recent slot is Mon 12-07 02:00.
-    now = datetime(2026, 12, 9, 2, 0, tzinfo=timezone.utc)  # 10:00 Beijing
+
+    now = datetime(2026, 12, 9, 2, 0, tzinfo=timezone.utc)
     slot = last_due_slot(now=now, weekday=0, hour=2)
     bj = slot.astimezone(timezone(timedelta(hours=8)))
     assert bj.weekday() == 0 and bj.hour == 2
     assert is_due(now=now, last_run=None, weekday=0, hour=2) is True
     assert is_due(now=now, last_run=slot, weekday=0, hour=2) is False
-    # One week stale -> due again.
+
     assert is_due(now=now, last_run=slot - timedelta(days=8), weekday=0, hour=2) is True
 
 
@@ -227,10 +227,10 @@ def test_weekly_not_due_before_monday_slot():
     from datetime import datetime, timezone
     from wqb_harness.kb_weekly import is_due
 
-    # Monday 2026-12-07 01:00 Beijing -> this week slot (02:00) not reached yet;
-    # last served slot is Monday 11-30 02:00.
-    now = datetime(2026, 12, 6, 17, 0, tzinfo=timezone.utc)  # 01:00 Beijing Mon
-    last_week = datetime(2026, 11, 29, 18, 0, tzinfo=timezone.utc)  # 02:00 BJ Mon
+
+
+    now = datetime(2026, 12, 6, 17, 0, tzinfo=timezone.utc)
+    last_week = datetime(2026, 11, 29, 18, 0, tzinfo=timezone.utc)
     assert is_due(now=now, last_run=last_week, weekday=0, hour=2) is False
 
 
@@ -245,7 +245,7 @@ def test_weekly_run_is_idempotent(tmp_path):
     cfg["daemon"].update({"kb_sync_weekly_enabled": True,
                           "kb_sync_weekday": 0, "kb_sync_hour": 2})
     storage = StorageManager(db_path=tmp_path / "state.db", config=cfg)
-    now = datetime(2026, 12, 7, 3, 0, tzinfo=timezone.utc)  # Mon 11:00 Beijing
+    now = datetime(2026, 12, 7, 3, 0, tzinfo=timezone.utc)
 
     calls = {"n": 0}
 
@@ -267,7 +267,7 @@ def test_weekly_run_is_idempotent(tmp_path):
         assert second["ok"] is True and second["due"] is False
     finally:
         _kb_sync.KBSyncManager = orig
-    # The schedule must prevent a second network round in the same slot.
+
     assert calls["n"] == 1
 
 
@@ -288,9 +288,9 @@ def test_kb_sync_never_invokes_its_own_launcher():
     itself (`wqb auth login`), hanging the daemon forever."""
     from wqb_harness.core.kb_sync import KBSyncManager
 
-    # Resolution must never return this project's own `wqb` shim. When the
-    # external wqb-cli is installed it is pinned by distribution and run through
-    # THIS interpreter, so the shim collision cannot matter.
+
+
+
     resolved = KBSyncManager._resolve_cli_binary("wqb")
     if resolved is not None:
         argv = resolved if isinstance(resolved, list) else [resolved]

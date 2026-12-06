@@ -128,9 +128,9 @@ def _index_row(camp: Path, alpha_id: str) -> dict[str, str]:
             return row
     return {}
 
-# Bug 2 fix: the module used ``logger.warning(...)`` in the auto-auth and dataset
-# catalogue failure paths without ever defining a logger, so any such failure turned
-# into a second NameError and the endpoint returned 500 instead of a diagnostic.
+
+
+
 logger = logging.getLogger("wqb_harness.web_server")
 from wqb_harness.pipelines.account_radar import AccountRadarPipeline
 
@@ -160,9 +160,9 @@ class JobRegistry:
         self._lock = threading.Lock()
         self._jobs: dict[str, dict[str, Any]] = {}
         self._procs: dict[str, subprocess.Popen[str]] = {}
-        # Reader threads must be tracked: they hold the child pipe and call
-        # proc.wait(). A thread still alive after the child exits keeps a handle
-        # on the venv python.exe, so a later CreateProcess fails with WinError 5.
+
+
+
         self._readers: dict[str, threading.Thread] = {}
         self._project_root = project_root or PACKAGE_ROOT.parent
 
@@ -205,7 +205,7 @@ class JobRegistry:
                     clean = line.rstrip()
                     if clean.strip():
                         lines.append(clean)
-                        # Keep only the last 2000 lines in memory.
+
                         if len(lines) > 2000:
                             lines.pop(0)
             except Exception:
@@ -249,7 +249,7 @@ class JobRegistry:
                         proc.kill()
                         proc.wait(timeout=5)
                 else:
-                    proc.wait(timeout=5)  # reap an already-finished child
+                    proc.wait(timeout=5)
             except Exception:
                 pass
             finally:
@@ -258,9 +258,9 @@ class JobRegistry:
                         proc.stdout.close()
                 except Exception:
                     pass
-        # Join the reader threads AFTER the children are reaped: a live reader still
-        # sits in `for line in proc.stdout`, holding the pipe. Joining before the
-        # kill would deadlock, so this ordering matters.
+
+
+
         for th in readers:
             try:
                 th.join(timeout=5)
@@ -365,8 +365,8 @@ class HarnessAppContext:
                 side.unlink()
                 done.append(other)
             except OSError:
-                # Fall back to a marker so a read-only/unlinkable file cannot
-                # keep serving a stale PASS.
+
+
                 try:
                     side.write_text(_json.dumps({
                         "max_corr": None,
@@ -406,14 +406,14 @@ class HarnessAppContext:
                 pyramid = 0.0
             g = groups.setdefault(cat_id, {"label": cat_name, "rank": -1.0, "id": "", "count": 0})
             g["count"] += 1
-            # Prefer a category's widely-used dataset (userCount), then pyramid multiplier.
+
             try:
                 users = float(row.get("userCount") or 0.0)
             except (TypeError, ValueError):
                 users = 0.0
             rank = users + pyramid * 10.0
             if did == "fundamental6":
-                rank += 1_000_000.0  # preserve the well-known default for Fundamental
+                rank += 1_000_000.0
             if rank > g["rank"]:
                 g["rank"] = rank
                 g["id"] = did
@@ -425,7 +425,7 @@ class HarnessAppContext:
             ]
             return out
 
-        # fallback: config targets only (no fabricated dataset ids)
+
         ids: list[str] = []
         for target in self.cfg.get("radar", {}).get("candidate_targets", []) + self.cfg.get("daemon", {}).get("default_targets", []):
             parts = str(target).strip().split("/")
@@ -522,7 +522,7 @@ class HarnessAppContext:
 def make_handler(ctx: HarnessAppContext) -> type[BaseHTTPRequestHandler]:
     class HarnessRequestHandler(BaseHTTPRequestHandler):
         def log_message(self, fmt: str, *args: Any) -> None:
-            return  # Keep console clean
+            return
 
         def _send_json(self, payload: Any, status: int = 200) -> None:
             body = json.dumps(payload, ensure_ascii=False, default=str).encode("utf-8")
@@ -599,7 +599,7 @@ def make_handler(ctx: HarnessAppContext) -> type[BaseHTTPRequestHandler]:
                     return
 
                 if path == "/api/overview":
-                    # Auto-connect once using configured credentials (user_config.json / env).
+
                     if not ctx._auth_attempted:
                         ctx.adapter_for(dry_run=False)
                     reg = (qs.get("region") or ["USA"])[0]
@@ -671,8 +671,8 @@ def make_handler(ctx: HarnessAppContext) -> type[BaseHTTPRequestHandler]:
                     return
 
                 if path == "/api/review/card":
-                    # Read-only six-dimension health card. campaign must be under
-                    # REPO_ROOT/campaigns (no path traversal).
+
+
                     from wqb_harness.confirmation_desk import build_health_card
 
                     aid = str((qs.get("alpha_id") or [""])[0]).strip()
@@ -701,13 +701,13 @@ def make_handler(ctx: HarnessAppContext) -> type[BaseHTTPRequestHandler]:
                             if cand.is_dir() and camp_root in cand.parents:
                                 safe_campaign_dir = str(cand)
                         if not safe_campaign_dir:
-                            # alphas_record has no campaign column: discover the
-                            # campaign from compact index rows under campaigns_root.
+
+
                             aid = str(r.get("alpha_id") or "")
                             if aid and camp_root.is_dir():
                                 for idx in camp_root.glob("*/alpha-index.tsv"):
                                     try:
-                                        # FIX: exact alpha_id column match, not substring.
+
                                         lines = idx.read_text(encoding="utf-8-sig").splitlines()
                                         if lines:
                                             header = lines[0].split("\t")
@@ -747,10 +747,10 @@ def make_handler(ctx: HarnessAppContext) -> type[BaseHTTPRequestHandler]:
                             "review": r.get("review_json"),
                             "url": "https://platform.worldquantbrain.com/alpha/" + str(r.get("alpha_id")),
                         })
-                    # P0-1 dual-source fallback: a candidate whose five-dimension
-                    # card is green on disk must be visible even when no ledger row
-                    # was ever projected (older campaigns, crash mid-batch). Only a
-                    # NON-dry run scans the disk: a rehearsal never invents work.
+
+
+
+
                     if not dry and camp_root.is_dir():
                         seen = {str(it.get("alpha_id") or "") for it in items}
                         from wqb_harness.confirmation_desk import build_health_card
@@ -762,7 +762,7 @@ def make_handler(ctx: HarnessAppContext) -> type[BaseHTTPRequestHandler]:
                                 continue
                             try:
                                 card = build_health_card(aid, camp_dir)
-                            except Exception:  # noqa: BLE001 - one bad campaign must not break the list
+                            except Exception:
                                 continue
                             if not card.get("submit_enabled"):
                                 continue
@@ -808,7 +808,7 @@ def make_handler(ctx: HarnessAppContext) -> type[BaseHTTPRequestHandler]:
             parsed = urlparse(self.path)
             path = parsed.path
 
-            # Loopback Host safety guard
+
             host_hdr = (self.headers.get("Host") or "").split(":")[0]
             if host_hdr not in {"127.0.0.1", "localhost"}:
                 self._send_json({"error": "Loopback access only"}, status=403)
@@ -1005,8 +1005,8 @@ def make_handler(ctx: HarnessAppContext) -> type[BaseHTTPRequestHandler]:
                         if not aid or decision not in {"APPROVED", "REJECTED_BY_USER"}:
                             results.append({"alpha_id": aid, "ok": False, "error": "invalid item"})
                             continue
-                        # Fail closed: recompute the five-dimension card server-side
-                        # for any approve/submit action; never trust the front-end.
+
+
                         if decision == "APPROVED":
                             from wqb_harness.confirmation_desk import build_health_card
 
@@ -1026,22 +1026,22 @@ def make_handler(ctx: HarnessAppContext) -> type[BaseHTTPRequestHandler]:
                                     "dimensions": card["dimensions"],
                                 }, status=400)
                                 return
-                        # P0-1: before the submit preflight runs, reconcile
-                        # alphas_record with the SIGNED audit files on disk. This
-                        # keeps allow_untracked=False honest (the row must exist) while
-                        # removing the double-ledger split that made every live submit
-                        # fail on a "stale or missing" prod_corr.
+
+
+
+
+
                         if decision == "APPROVED":
                             try:
                                 _sync_ledger_from_disk(storage, aid, cand)
-                            except Exception as exc:  # noqa: BLE001
+                            except Exception as exc:
                                 logger.warning("[review] ledger sync failed for %s: %s", aid, exc)
                         try:
                             if decision == "APPROVED" and not dry_run:
                                 adapter = ctx.adapter_for(dry_run=False)
-                                # FIX(ced11a4-audit): Web approval is the single submit exit.
-                                # Call the sole authorized submitter with stage readback;
-                                # never auto-submit on dry_run or without a green card.
+
+
+
                                 from wqb_harness.pipelines.alpha_submitter import submit_authorized_alphas
                                 from wqb_harness.core.brain_api import get_simulation_result_json
                                 detail = {}
@@ -1052,15 +1052,15 @@ def make_handler(ctx: HarnessAppContext) -> type[BaseHTTPRequestHandler]:
                                 ids = {str((c or {}).get("id", "")) for c in (detail.get("classifications") or [])
                                        if isinstance(c, dict)}
                                 classes = {aid: ids} if ids else {}
-                                # P0-2: region lives under settings.region in the
-                                # raw /alphas/{id} payload, not at the top level.
+
+
                                 raw_region = ((detail.get("settings") or {}).get("region")
                                               or detail.get("region") or "")
                                 reg_of = {aid: str(raw_region or "USA").upper()}
                                 region = reg_of[aid]
-                                # P2-3: the platform caps the description at 300
-                                # chars and expects the AQP three-part shape
-                                # (Idea / Rationale / Implementation).
+
+
+
                                 from wqb_harness.confirmation_desk import build_health_card as _bhc
 
                                 _card = _bhc(aid, cand)
@@ -1076,7 +1076,7 @@ def make_handler(ctx: HarnessAppContext) -> type[BaseHTTPRequestHandler]:
                                     f"PC={_pc_val}; SC={_sc_val}. "
                                     f"Implementation: {_expr_brief}"
                                 )[:295]
-                                # A caller-supplied description wins when it fits.
+
                                 _custom = str(item.get("description") or "").strip()
                                 if _custom:
                                     desc = _custom[:295]
@@ -1094,12 +1094,12 @@ def make_handler(ctx: HarnessAppContext) -> type[BaseHTTPRequestHandler]:
                                 try:
                                     adapter.sync_os_alphas(region, storage)
                                 except Exception as exc:
-                                    # Never swallow silently: stale local_corr is a real risk.
+
                                     logger.warning("[review] OS sync failed for %s: %s", aid, exc)
-                                # Invalidate UNCONDITIONALLY: stage==OS was already verified,
-                                # so the alpha IS in the production pool even if the sync
-                                # call blipped. A sync failure must never leave siblings
-                                # holding a pre-submission green light.
+
+
+
+
                                 ctx.invalidate_sibling_selfcorr(
                                     camp=cand, alpha_id=aid, region=region,
                                 )
@@ -1127,7 +1127,7 @@ def make_handler(ctx: HarnessAppContext) -> type[BaseHTTPRequestHandler]:
                     storage = ctx.storage_for(dry_run=dry_run)
                     if not dry_run:
                         adapter = ctx.adapter_for(dry_run=False)
-                        # Explicit human action from the console = the authorization.
+
                         adapter.mark_alpha_blue(aid, desc, i_authorize_color_write=True)
                     storage.update_alpha_audit_result(alpha_id=aid, status="BLUE")
                     self._send_json({"ok": True, "alpha_id": aid, "status": "BLUE", "dry_run": dry_run})

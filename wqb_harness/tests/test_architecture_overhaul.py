@@ -37,9 +37,9 @@ from wqb_harness.pipelines.settings_sweep import (
 from wqb_harness.tests.test_payout_workflow import CFG, _mkdb, _pnl, _seed_alpha, _seed_fields
 
 
-# ---------------------------------------------------------------------------
-# 1. ZX39697 OP Lossless Compressor & PPA Route Meter
-# ---------------------------------------------------------------------------
+
+
+
 
 def test_op_compressor_strips_monotonic_and_folds_arithmetic() -> None:
     res = compress_expression("rank(zscore(add(f1, reverse(f2))))", delay=1)
@@ -58,7 +58,7 @@ def test_op_compressor_if_else_not_and_max_min_clamp() -> None:
 
 
 def test_op_compressor_preserves_ppa_8_cap_on_add_to_double_subtract() -> None:
-    # Already 8 PPA calls with add + subtract: MUST NOT turn add into subtract(a, subtract(0, b)) (would become 9!)
+
     expr = "winsorize(add(subtract(ts_mean(f1, 5), ts_mean(f2, 5)), rank(ts_std_dev(ts_delta(f3, 1), 10))), std=3)"
     m_before = measure_expression_complexity(expr, delay=1)
     assert m_before.ppa_calls == 8
@@ -81,14 +81,14 @@ def test_ppa_forced_route_detection_lesson_61() -> None:
     assert m_ra.ppa_forced_route is False
 
 
-# ---------------------------------------------------------------------------
-# 2. Portfolio Mean Pairwise Corr (rho_bar) & Value Factor Diversity
-# ---------------------------------------------------------------------------
+
+
+
 
 def test_mean_pairwise_corr_and_candidate_impact() -> None:
     p1 = _pnl(n=100, seed=1)
     p2 = _pnl(n=100, seed=2)
-    p3_copy = dict(p1)  # identical to p1 -> pushes rho_bar up!
+    p3_copy = dict(p1)
     p4_ortho = _pnl(n=100, seed=99)
 
     base_pnls = {"A1": p1, "A2": p2}
@@ -126,9 +126,9 @@ def test_value_factor_diversity_and_evidence_completeness() -> None:
     assert comp["investability_sharpe"] == pytest.approx(1.45)
 
 
-# ---------------------------------------------------------------------------
-# 3. Daemon Jobs (No Stubs), AutoTaskRunner Schema Fix & Audit Safety
-# ---------------------------------------------------------------------------
+
+
+
 
 def test_jobs_handlers_execute_real_pipelines(tmp_path: Path) -> None:
     cfg = load_settings()
@@ -158,7 +158,7 @@ def test_auto_task_runner_supports_symptom_optimization_and_distill(tmp_path: Pa
     cfg = load_settings()
     ex = TaskExchange(tasks_dir=tmp_path / "tasks", config=cfg)
 
-    # symptom_optimization must validate OptimizationBatchResponse (not FinalReviewResponse!)
+
     opt_res_path = tmp_path / "opt_res.json"
     opt_task = tmp_path / "tasks" / "opt_task_demo.json"
     opt_task.parent.mkdir(parents=True, exist_ok=True)
@@ -258,9 +258,9 @@ def test_cli_ingest_audit_never_auto_blues(tmp_path: Path) -> None:
     assert rep.items[0].status == "PENDING_REVIEW"
 
 
-# ---------------------------------------------------------------------------
-# 4. Library Selector, Controlled Stepwise Sweep & ATOM Locks
-# ---------------------------------------------------------------------------
+
+
+
 
 def test_library_selector_ranks_rich_healthy_above_dead(tmp_path: Path) -> None:
     st = _mkdb(tmp_path)
@@ -294,8 +294,8 @@ def test_settings_sweep_stage1_dedup_and_single_axis_batches(tmp_path: Path) -> 
     _seed_fields(st, [("f1", "MATRIX", "ds1"), ("f2", "MATRIX", "ds1"), ("f3", "MATRIX", "ds1"), ("f4", "MATRIX", "ds1")])
     shared_pnl = _pnl(n=80, seed=11)
     _seed_alpha(st, "P1", "rank(f1)", sharpe=1.20, dataset="ds1", pnl=shared_pnl)
-    _seed_alpha(st, "P1_DUP", "rank(f2)", sharpe=1.10, dataset="ds1", pnl=shared_pnl)  # corr=1.0 -> dropped!
-    _seed_alpha(st, "P2_NEG", "rank(f3)", sharpe=-1.15, dataset="ds1", pnl=_pnl(n=80, seed=99))  # negative -> auto reverse!
+    _seed_alpha(st, "P1_DUP", "rank(f2)", sharpe=1.10, dataset="ds1", pnl=shared_pnl)
+    _seed_alpha(st, "P2_NEG", "rank(f3)", sharpe=-1.15, dataset="ds1", pnl=_pnl(n=80, seed=99))
 
     reps = select_stage1_representatives(st, region="DEU", delay=1, dataset_id="ds1", max_pair_corr=0.50)
     rep_ids = [r["alpha_id"] for r in reps]
@@ -304,8 +304,8 @@ def test_settings_sweep_stage1_dedup_and_single_axis_batches(tmp_path: Path) -> 
     neg_rep = next(r for r in reps if r["alpha_id"] == "P2_NEG")
     assert neg_rep["needs_reverse"] is True
 
-    # Build controlled decay sweep across 2 reps * 4 decays = 8 -> 2 batches (all sharing settings!)
-    # Need enough prototypes per decay value; test with 4 distinct prototypes
+
+
     _seed_alpha(st, "P3", "rank(f4)", sharpe=1.05, dataset="ds1", pnl=_pnl(n=80, seed=200))
     _seed_alpha(st, "P4", "zscore(f1)", sharpe=1.02, dataset="ds1", pnl=_pnl(n=80, seed=300))
     res = build_stepwise_sweep_wave(st, region="DEU", delay=1, dataset_id="ds1", axis="decay", cfg=CFG)
@@ -333,11 +333,11 @@ def test_atom_single_dataset_lock_enforced_in_compiler_and_evolve(tmp_path: Path
     with pytest.raises(hc.SpecValidationError, match="ATOM single-dataset lock"):
         hc.compile_spec(mixed_spec, storage=st, cfg=CFG)
 
-    # Explicit unlock succeeds
+
     unlocked = hc.compile_spec({**mixed_spec, "allow_cross_dataset": True}, storage=st, cfg=CFG)
     assert unlocked["summary"]["total_batches"] == 1
 
-    # Rule B under ATOM lock keeps intra-dataset pairs only (never mixes ds_a with ds_b)
+
     _seed_alpha(st, "A1", "rank(f1)", sharpe=1.10, dataset="ds_a", pnl=_pnl(seed=1))
     _seed_alpha(st, "A2", "rank(f2)", sharpe=1.05, dataset="ds_a", pnl=_pnl(seed=50))
     _seed_alpha(st, "B1", "rank(f3)", sharpe=1.20, dataset="ds_b", pnl=_pnl(seed=99))

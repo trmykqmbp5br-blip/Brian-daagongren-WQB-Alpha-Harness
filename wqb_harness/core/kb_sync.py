@@ -57,7 +57,7 @@ class KBSyncManager:
         kb_cfg = self.cfg.get("knowledge_base", {})
         self.wqb_cli_command = str(kb_cfg.get("wqb_cli_command", "wqb"))
         self.external_sqlite_path = PACKAGE_ROOT / str(kb_cfg.get("external_sqlite_path", "kb/external/community.db"))
-        # v2 KB cleaning knobs (all from single source of truth settings.yaml)
+
         self.forum_note_max_chars = int(kb_cfg.get("forum_note_max_chars", 20000))
         self.markdown_import_max_chars = int(kb_cfg.get("markdown_import_max_chars", 20000))
         self.cleaner_min_votes_without_code = int(kb_cfg.get("cleaner_min_votes_without_code", 1))
@@ -90,9 +90,9 @@ class KBSyncManager:
         hung forever. Any candidate that is our own launcher is rejected so the
         caller falls back to the documented "not found" guidance instead.
         """
-        # Both this project (wqb-harness) and the external tool (wqb-cli) declare a
-        # `wqb` console script, so whichever was installed last owns the shim. Never
-        # trust the shim; resolve the external tool by its DISTRIBUTION instead.
+
+
+
         try:
             import importlib.metadata as _md
 
@@ -102,14 +102,14 @@ class KBSyncManager:
                     continue
                 for ep in dist.entry_points:
                     if ep.group == "console_scripts":
-                        # Run the external tool through THIS interpreter so the
-                        # `wqb` shim collision cannot matter.
+
+
                         module = ep.value.split(":")[0].rsplit(".", 1)[0]
                         return [sys.executable, "-m", module]
         except Exception:
             pass
 
-        # Fall back to a genuinely different binary named like the command.
+
         for cand in (shutil.which(cmd),):
             if cand and "wqb-cli" in Path(cand).name.lower():
                 return cand
@@ -144,7 +144,7 @@ class KBSyncManager:
                    "ts": datetime.now(timezone.utc).isoformat()}
             with self.cleaner_exclusion_log.open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
-        except Exception as exc:  # never fail the whole clean because of logging
+        except Exception as exc:
             logger.warning("[KBSync] exclusion log write failed: %s", exc)
 
     def sync(self, *, source_dir: str | Path | None = None, auto_clean: bool = False,
@@ -172,13 +172,13 @@ class KBSyncManager:
             return {"mode": "wqb_cli", "wqb_cli_found": False, "imported_items": 0,
                     "message": guide, "kb_stats": self.kb_store.get_stats()}
 
-        # cli_path may be a bare path or an argv list (external tool resolved by dist).
+
         _base = cli_path if isinstance(cli_path, list) else [cli_path]
         cli_auth = self._ensure_cli_auth(cli_path)
         self.external_sqlite_path.parent.mkdir(parents=True, exist_ok=True)
         cmd_results: list[dict[str, Any]] = []
-        # Timeout guard: the external CLI can hang on auth/network, which would
-        # block the daemon round forever. Treat a timeout as a failed attempt.
+
+
         _cli_timeout = float((self.cfg.get("knowledge_base") or {}).get("sync_cli_timeout_s", 600))
         try:
             proc_sync = self._runner(
@@ -187,7 +187,7 @@ class KBSyncManager:
                 timeout=_cli_timeout,
             )
         except TypeError:
-            # A test-supplied runner may not accept timeout=.
+
             proc_sync = self._runner(
                 _base + ["sqlitecom", "sync", "--sqlite", str(self.external_sqlite_path)],
                 capture_output=True, text=True, encoding="utf-8", check=False,
@@ -250,8 +250,8 @@ class KBSyncManager:
         kept_fingerprints: set[str] = set()
         seen_item_ids: set[str] = set()
         if not force_reclean:
-            # Incremental mode: rows only contains is_cleaned=0, so preload fingerprints
-            # of historically kept posts from a separate query to dedup new items against them.
+
+
             with self.kb_store._connect_fts() as conn:
                 hist_rows = conn.execute(
                     "SELECT item_id, qa_summary FROM community_items WHERE is_cleaned = 1"
@@ -262,15 +262,15 @@ class KBSyncManager:
                 if fp and fp not in kept_fingerprints:
                     kept_fingerprints.add(fp)
                     seen_item_ids.add(str(hd.get("item_id") or ""))
-        # force_reclean=True: kept_fingerprints stays empty here; the main loop
-        # populates it item-by-item (first occurrence wins).
+
+
 
         from wqb_harness.core.memory_graph import _slugify
         for row in rows:
             d = dict(row)
             iid = str(d["item_id"])
-            # 补充施工 §3: curated comments from the full forum SQLite are now
-            # actually consumed by forum_cleaner (water filter + [精选评论]).
+
+
             _comments = self.kb_store.get_community_comments(iid)
             res = clean_forum_post_deterministic(
                 title=str(d.get("title") or ""),
@@ -342,7 +342,7 @@ class KBSyncManager:
                 )
                 memory_compiled_cnt += 1
 
-        # Clean up notes whose posts are no longer kept (force_reclean only).
+
         if force_reclean:
             for note_path in removed_note_paths:
                 if note_path.is_file():
@@ -435,8 +435,8 @@ class KBSyncManager:
             return 0
         meta, body = self._split_frontmatter(content)
         if meta:
-            # Frontmatter export: keep the REAL item_id / votes / tags so the
-            # Layer 2 row stays traceable back to the platform post.
+
+
             raw_id = str(meta.get("item_id") or "").strip()
             item_id = raw_id or hashlib.md5(
                 f"md:{path.name}".encode("utf-8")).hexdigest()[:12]
@@ -470,8 +470,8 @@ class KBSyncManager:
         with sqlite3.connect(str(path)) as conn:
             conn.row_factory = sqlite3.Row
             tables = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()]
-            # 补充施工 §3: aggregate forum_comments by post_id so the deterministic
-            # cleaner can apply is_water_comment() + [精选评论] stitching.
+
+
             comments_by_post: dict[str, list[str]] = {}
             if "forum_comments" in tables:
                 _ccols = {r[1].lower() for r in conn.execute("PRAGMA table_info(forum_comments)").fetchall()}
@@ -521,9 +521,9 @@ class KBSyncManager:
                 dest.executemany(sql, batch)
         return imported
 
-    # ------------------------------------------------------------------
-    # Zero-Key Community Post Cleaning Bridge
-    # ------------------------------------------------------------------
+
+
+
 
     def prepare_clean_task(self, exchange: TaskExchange, *, limit: int = 20) -> Path | None:
         raw_items = self.kb_store.fetch_uncleaned_community_items(limit=limit)

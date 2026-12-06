@@ -87,12 +87,12 @@ def evaluate_delta_gate(
         else (float(c_mg) - float(p_mg) if c_mg is not None and p_mg is not None else None)
     )
 
-    # Condition A: RA cleared with negligible Sharpe loss
+
     ra_cleared = p_ra is not None and int(p_ra) > 0 and c_ra is not None and int(c_ra) == 0
     if ra_cleared and c_sh is not None and p_sh is not None and float(c_sh) >= float(p_sh) - 0.05 - 1e-9:
         return True, f"Condition A (RA cleared {p_ra}->0, child_sharpe={float(c_sh):.3f})"
 
-    # Condition B: Significant Sharpe & Margin leap without RA regression
+
     ra_not_worse = p_ra is None or c_ra is None or int(c_ra) <= int(p_ra)
     if (
         d_sharpe is not None
@@ -152,11 +152,11 @@ class DeltaDistillerPipeline:
             else (float(c_sh) - float(p_sh) if c_sh is not None and p_sh is not None else None)
         )
 
-        # Ignore weak parent failures so poor base signals do not falsely blacklist good operators
+
         if p_sh is not None and float(p_sh) < min_parent_sh:
             return passed, reason, None
 
-        # Negative fail streak increments when neither RA cleared nor delta_sharpe >= 0.05
+
         is_failure = (not ra_cleared) and (d_sharpe is None or d_sharpe < 0.05)
         parent_aid = str(run_record.get("parent_alpha_id") or "")
         evidence_str = (
@@ -348,7 +348,7 @@ class DeltaDistillerPipeline:
             if str(written_path) not in written_files:
                 written_files.append(str(written_path))
 
-            # Compile basic-memory Wiki note & promote to core Decision Tree if >= min_parents reproduced
+
             min_parents_dt = int(self.cfg.get("delta_distiller", {}).get("distill_min_distinct_parents", 2))
             pos_parents = max(
                 1,

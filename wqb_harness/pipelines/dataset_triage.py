@@ -28,8 +28,8 @@ from typing import Any
 from wqb_harness.core.config import load_settings
 from wqb_harness.core.storage import StorageManager
 
-# A dataset is only flagged "needs a look" once it has both breadth and depth of
-# evidence. Below this the numbers are not a signal, they are noise.
+
+
 DEFAULT_MIN_SIMS = 200
 DEFAULT_MIN_DAYS = 3
 

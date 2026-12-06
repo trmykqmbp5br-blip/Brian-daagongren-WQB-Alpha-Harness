@@ -21,6 +21,6 @@ def test_unified_cli_never_calls_submit_authorized_alphas():
     """The only submission outlet is the Web confirmation desk."""
     cli = (ROOT / "wqb_harness" / "cli.py").read_text(encoding="utf-8")
     assert "submit_authorized_alphas" not in cli
-    # Legacy harness_cli may call it only behind explicit human authorization.
+
     legacy = (ROOT / "wqb_harness" / "pipelines" / "harness_cli.py").read_text(encoding="utf-8")
     assert "i_authorize_submit" in legacy

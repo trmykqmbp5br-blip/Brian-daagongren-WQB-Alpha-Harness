@@ -12,7 +12,7 @@ def test_daemon_dry_run_never_launches(tmp_path):
     assert plan["ok"] is True
     assert plan["mode"] == "DRY_RUN"
     assert plan["launched"] is False
-    assert plan["inventory"] == "UNKNOWN"  # no fabricated all-clear
+    assert plan["inventory"] == "UNKNOWN"
     assert plan["caps"] == {"regular": 4, "super": 1}
     assert "3+1" in plan["goal"] or "3+1" in build_goal(plan["gaps"])
 
@@ -30,7 +30,7 @@ def test_stop_file_circuit_breaker(tmp_path):
 def test_confirmation_desk_disabled_without_skeptic_pass(tmp_path):
     camp = tmp_path / "camp"
     (camp / "audits").mkdir(parents=True)
-    # No skeptic verdict file -> UNKNOWN -> submit disabled
+
     card = build_health_card("A1", camp)
     assert card["submit_enabled"] is False
     assert card["dimensions"]["skeptic"]["status"] == "UNKNOWN"
@@ -66,9 +66,9 @@ def test_confirmation_desk_enabled_only_when_all_pass(tmp_path):
     save_verdict("A1", signed, campaign_dir=camp)
     card = build_health_card("A1", camp)
     assert card["submit_enabled"] is True, card["dimensions"]
-    # This fixture is an RA alpha, so the PPA membership dimension is
-    # NOT_APPLICABLE - there is nothing to confirm off the PPA lane. Every OTHER
-    # dimension must still be an affirmative PASS.
+
+
+
     assert card["dimensions"]["ppa"]["status"] == "NOT_APPLICABLE"
     assert all(
         d["status"] in {"PASS", "PROCEED"}

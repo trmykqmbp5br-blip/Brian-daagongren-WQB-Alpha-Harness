@@ -86,7 +86,7 @@ class BaseLLMClient(ABC):
             if override_model:
                 profile["model"] = override_model
 
-        # Hard architectural invariant: bare_signal_instant MUST disable thinking/reasoning
+
         if profile_name == "bare_signal_instant":
             profile["enable_thinking"] = False
             profile["thinking_budget"] = 0
@@ -285,7 +285,7 @@ class GeminiLLMClient(BaseLLMClient):
         resp.raise_for_status()
         data = resp.json()
         parts = data["candidates"][0]["content"]["parts"]
-        # Skip thought parts if returned; concatenate text parts
+
         text_parts = [str(p.get("text", "")) for p in parts if not p.get("thought")]
         return "".join(text_parts)
 

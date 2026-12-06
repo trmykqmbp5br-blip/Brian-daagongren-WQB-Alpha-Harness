@@ -11,7 +11,7 @@ from wqb_harness.core.storage import StorageManager
 def test_logging_rotating(tmp_path: Path) -> None:
     root = configure(tmp_path / "logs")
     assert (tmp_path / "logs" / "harness.log").exists()
-    # calling twice must not duplicate handlers
+
     before = len(root.handlers)
     configure(tmp_path / "logs")
     assert len(root.handlers) == before

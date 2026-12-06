@@ -140,8 +140,8 @@ def _memory_block(campaign_dir: str | Path | None) -> dict[str, Any]:
                 rows = [dict(zip(header, line.split("\t"))) for line in lines[1:]]
         except OSError:
             rows = []
-    # L7: the exploration targets are CHANNEL-specific - a PPA campaign must never
-    # be told to fill "4-5f/*" buckets that its own hard limit (fields <= 3) forbids.
+
+
     from wqb_harness.core.config import load_settings as _ls
 
     _cfg = _ls()
@@ -187,7 +187,7 @@ def _stale_block() -> dict[str, Any]:
                 age = 0
             if age >= limit_days:
                 oldest = (f"datafields_cache={age}d old", age)
-    except Exception:  # noqa: BLE001 - a freshness hint must never break a briefing
+    except Exception:
         oldest = None
     if oldest is None:
         return {}
@@ -236,9 +236,9 @@ def _budget_mix(campaign_dir) -> dict[str, Any]:
             repair += 1
         elif mode:
             other += 1
-        # Rows written before the lineage column existed have an EMPTY mode. They
-        # are unattributable, not "rescue work" - counting them as rescue made a
-        # fresh track look 97% over-polished.
+
+
+
     total = explore + repair + other
     if not total:
         return {}
@@ -281,8 +281,8 @@ def _rotation_check(campaign_dir) -> list[str]:
     if not lines:
         return []
     header = lines[0].split("\t")
-    # Without the routing column there is no verdict to read, and "no candidate
-    # above repair" would be a fabricated claim about a legacy ledger.
+
+
     if "next_action" not in header:
         return []
     rows = [dict(zip(header, ln.split("\t"))) for ln in lines[1:]]
@@ -299,14 +299,14 @@ def _rotation_check(campaign_dir) -> list[str]:
     if high_pc >= 3:
         alerts.append(f"prod_corr>0.75 on {high_pc} representatives -> change library")
 
-    # L2 (revision 3) - TWO defects in the old bare row-count trigger:
-    #  1. it counted EVERY row, including TECH_FAIL (the simulator never ran) and
-    #     DROP_HARD (a structural rejection: units / concentration / turnover).
-    #     Those are not evidence about a direction, so a run of timeouts could
-    #     "exhaust" a healthy library;
-    #  2. it asked only "are there 48 rows", never "how much of the space was
-    #     actually covered". 120 legs down ONE operator family is not exhaustion,
-    #     it is one road with a wall at the end.
+
+
+
+
+
+
+
+
     from wqb_harness.core.dead_claim import coverage, evidential_rows, missing_dimensions
     from wqb_harness.core.dead_claim import MIN_EVIDENCE_ROWS
 
@@ -326,9 +326,9 @@ def _rotation_check(campaign_dir) -> list[str]:
                 )
             )
         else:
-            # The operator asked to rotate before the space was covered. Say what is
-            # still untried instead of agreeing - that IS the difference between a
-            # justified rotation and giving up early.
+
+
+
             alerts.append(
                 "NOT_READY_FOR_EXHAUSTION "
                 + "; ".join(gaps)
@@ -356,8 +356,8 @@ def _near_gate_repair_active(camp, cfg, batches) -> bool:
     rows = read_index_rows(camp)
     if not rows:
         return False
-    # Any parent that ever reached the repair tier is a live candidate; count how
-    # many repair BATCHES it has spent and compare against the cap.
+
+
     productive_parents = {
         str(r.get("alpha_id") or "")
         for r in rows
@@ -454,22 +454,22 @@ def _stall_brake(campaign_dir) -> list[str]:
     batches = batch_progress(camp)
     if not batches:
         return []
-    # Every reason to stop must be measured, not assumed. A ledger whose rows carry
-    # no routing verdict yet (the index was never refreshed) looks like an endless
-    # dry spell, so refusing to judge is the only honest answer here.
+
+
+
     if not any(item["actions"] for item in batches):
         return []
     cfg = load_settings()
     esc = cfg.get("escape_ladder") or {}
     warn_n = int(esc.get("stall_warn_batches", 3))
     pivot_n = int(esc.get("stall_pivot_batches", 5))
-    # L2 (per-axis): the counter is PER AXIS, not campaign-global. A miner that
-    # honestly pivots from a frozen axis A to a fresh axis B must get a fresh
-    # 5-batch allowance on B -- otherwise the global streak (6) keeps firing and
-    # freezes B on its very first bad batch, emptying the campaign before the
-    # L3 coverage gate (3 themes + 2 neutralisations) can ever be met.
-    # Walk trailing batches counting only those sharing the SAME not-yet-frozen
-    # axis as the newest batch; a productive batch or an axis change resets it.
+
+
+
+
+
+
+
     from collections import Counter
 
     from wqb_harness.core.axis import axis_key, axis_signature
@@ -502,9 +502,9 @@ def _stall_brake(campaign_dir) -> list[str]:
     streak = 0
     target_key: str | None = None
     if not newest["productive"]:
-        # Pick the MAJORITY axis of the newest batch, excluding already-frozen
-        # ones. Alphabetical order used to select a minority/legacy axis when a
-        # batch mixed axes or carried one stale frozen leg.
+
+
+
         newest_counts = _batch_axis_counts(newest)
         live = [(axis, n) for axis, n in newest_counts.items() if axis not in frozen_keys]
         target_key = max(live, key=lambda pair: pair[1])[0] if live else None
@@ -513,20 +513,20 @@ def _stall_brake(campaign_dir) -> list[str]:
                 if item["productive"]:
                     break
                 if target_key not in _batch_keys(item):
-                    break  # pivot to another axis -> fresh allowance
+                    break
                 streak += 1
-    # L2: a near-gate repair in progress is NOT a stall. If the trailing batches
-    # spent their legs on a parent that already produced NEXT_ROUND_REPAIR and
-    # still has rounds left, the axis is being worked, not abandoned - counting
-    # those as "no progress" would freeze the one axis that is closest to paying.
+
+
+
+
     if _near_gate_repair_active(camp, cfg, batches):
         return []
 
     alerts: list[str] = []
     if streak >= pivot_n:
-        # Write the freeze while we are here: the briefing is where the counter
-        # fires, so leaving the ledger to some later command would mean the hard
-        # gate in precheck almost never had anything to read.
+
+
+
         _frozen = _freeze_current_axis(camp, batches, streak, pivot_n, target_key)
         alerts.append(
             f"FORCE_PIVOT {streak} batches with no NEXT_ROUND_REPAIR or better "
@@ -582,7 +582,7 @@ def _pending_drafts(campaign_dir) -> list[str]:
     had run - or simply never noticed it. Listing them here costs one glob and
     turns a silent orphan into an explicit next command.
     """
-    from wqb_harness.brief import resolve_campaign as _rc  # self-import safe: read-only
+    from wqb_harness.brief import resolve_campaign as _rc
 
     camp, _ambiguous = _rc(campaign_dir)
     if camp is None or not Path(camp).is_dir():
@@ -590,9 +590,9 @@ def _pending_drafts(campaign_dir) -> list[str]:
     drafts = sorted(Path(camp).glob("batch_draft_*.json"))
     if not drafts:
         return []
-    # A draft counts as consumed only when some batch record NAMES it. Falling
-    # back to matching the file name pattern is wrong: batches are numbered
-    # globally (batch_007_results.json), so "draft b7" and "batch 7" are unrelated.
+
+
+
     consumed: set[str] = set()
     batch_exprs: list[set[str]] = []
     for res_file in Path(camp).glob("batches/batch_*_results.json"):
@@ -613,8 +613,8 @@ def _pending_drafts(campaign_dir) -> list[str]:
     for draft in drafts:
         if draft.name in consumed:
             continue
-        # Legacy batches wrote no draft_file. For those, a draft is consumed when
-        # every expression it declares already appears in one batch record.
+
+
         try:
             doc = json.loads(draft.read_text(encoding="utf-8-sig"))
         except (OSError, ValueError):
@@ -680,7 +680,7 @@ def build_brief(*, campaign_dir=None, region: str = "USA") -> dict[str, Any]:
         "next_actions": _next_action_tally(campaign_dir),
         "budget_mix": _budget_mix(campaign_dir),
         "rotation": _rotation_check(campaign_dir),
-        # V2 §2.2: the anti-spin brake that makes a 400-leg budget safe.
+
         "stall": _stall_brake(campaign_dir),
         "action_queue": _action_queue_block(campaign_dir),
         "next": "按 wqb-research / wqb-generator 直接推进，无需阅读 .py 源码",
@@ -700,8 +700,8 @@ def render_brief(brief: dict[str, Any], *, region: str = "USA") -> list[str]:
         + " atom_recovery=" + str(slots.get("atom_recovery")),
         brief["kb"],
     ]
-    # R5: zero-network staleness hint (local cache + KB), printed only when it is
-    # actually stale so the normal briefing stays a 6-line answer.
+
+
     stale = brief.get("stale") or {}
     if stale.get("line"):
         lines.append(stale["line"])
@@ -735,9 +735,9 @@ def render_brief(brief: dict[str, Any], *, region: str = "USA") -> list[str]:
     gaps = memory.get("empty_buckets") or []
     if gaps:
         lines.append("explore_gaps=" + ", ".join(str(g) for g in gaps[:3]))
-    # V2: the routing tally. Without it the operator sees raw Sharpes and has to
-    # re-derive which of the five tiers each candidate belongs to - which is exactly
-    # how four modules ended up disagreeing about the same seed.
+
+
+
     gate_tally = brief.get("next_actions") or {}
     if gate_tally:
         lines.append(
@@ -757,14 +757,14 @@ def render_brief(brief: dict[str, Any], *, region: str = "USA") -> list[str]:
         )
     for alert in (brief.get("rotation") or []):
         lines.append("rotate_library=" + str(alert))
-    # V2 §2.2: STALL_WARN / FORCE_PIVOT. Printed next to the rotation red line
-    # because it answers the same operator question - "is this track still alive?"
+
+
     for alert in (brief.get("stall") or []):
         lines.append("stall=" + str(alert))
     cooldown = memory.get("cooldown_buckets") or []
     if cooldown:
         lines.append("cooldown_buckets=" + ", ".join(str(c) for c in cooldown))
-    # L3: strongly negative alphas are leads to FLIP, never recommendations.
+
     flips = memory.get("flip_candidates") or []
     if flips:
         lines.append(

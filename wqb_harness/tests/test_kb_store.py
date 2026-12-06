@@ -32,7 +32,7 @@ def test_global_general_baseline_has_6_prescriptions_parsed_losslessly() -> None
 def test_layer1_priority_layer2_fts5_fallback_ranking_exploration_cap_and_blockers(tmp_path: Path) -> None:
     kb = KBStore(kb_dir=tmp_path / "kb")
 
-    # Add 1 Layer 1 entry (< layer2_fallback_min_layer1=2) -> MUST trigger Layer 2 FTS5 fallback
+
     kb.append_playbook_entry(
         PlaybookEntry(
             prescription_id="P-USA-001",
@@ -46,7 +46,7 @@ def test_layer1_priority_layer2_fts5_fallback_ranking_exploration_cap_and_blocke
             boundary="Avoid slow annual ratios",
         )
     )
-    # Add a matching Blocker rule
+
     kb.upsert_blocker_rule(
         BlockerRule(
             region="USA",
@@ -59,7 +59,7 @@ def test_layer1_priority_layer2_fts5_fallback_ranking_exploration_cap_and_blocke
         )
     )
 
-    # Seed 8 Layer 2 community posts matching LOW_MARGIN with varying votes and dates
+
     for i in range(1, 9):
         kb.upsert_community_item(
             item_id=f"post_{i}",
@@ -77,16 +77,16 @@ def test_layer1_priority_layer2_fts5_fallback_ranking_exploration_cap_and_blocke
     res = kb.retrieve_for_symptom("USA", "fundamental", "LOW_MARGIN", rng_seed=42)
     assert res.layer1_hits == 1
     assert res.layer2_hits >= 1
-    # Total prescriptions strictly capped at max_total_prescriptions_in_task (5)
+
     assert len(res.prescriptions) == 5
-    # First entry is Layer 1, second entry is the highest-vote newest Layer 2 post (post_1)
+
     assert res.prescriptions[0].prescription_id == "P-USA-001"
     assert res.prescriptions[1].prescription_id == "L2-post_1"
-    # Blockers always attached
+
     assert len(res.blockers) == 1
     assert res.blockers[0].tactic_signature == "ts_delta_5"
 
-    # Verify direct Layer 2 search includes random exploration sampling beyond top_core
+
     l2_all, explore_cnt = kb.search_layer2(
         "LOW_MARGIN", top_core=5, random_explore=2, rng_seed=42, now=datetime(2026, 11, 30, tzinfo=timezone.utc)
     )
@@ -99,12 +99,12 @@ def test_wqb_cli_missing_degrades_gracefully_and_local_import_plus_zero_key_clea
     kb = KBStore(kb_dir=tmp_path / "kb")
     syncer = KBSyncManager(kb, which_fn=lambda _cmd: None)
 
-    # 1. Missing wqb_cli must NOT crash
+
     res = syncer.sync()
     assert res["wqb_cli_found"] is False
     assert "pip install wqb-cli" in res["message"]
 
-    # 2. Local JSON + Markdown import builds FTS5 index
+
     corpus_dir = tmp_path / "corpus"
     corpus_dir.mkdir()
     (corpus_dir / "forum.json").write_text(
@@ -129,7 +129,7 @@ def test_wqb_cli_missing_degrades_gracefully_and_local_import_plus_zero_key_clea
     imp_res = syncer.sync(source_dir=corpus_dir)
     assert imp_res["imported_items"] == 2
 
-    # 3. Zero-Key cleaning bridge
+
     exchange = TaskExchange(tasks_dir=tmp_path / "tasks")
     task_path = syncer.prepare_clean_task(exchange, limit=10)
     assert task_path is not None

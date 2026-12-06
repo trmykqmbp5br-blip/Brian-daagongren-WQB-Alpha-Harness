@@ -16,9 +16,9 @@ from wqb_harness.core.ast_corrector import (
 def test_alias_and_ts_window_keyword_repair() -> None:
     expr = "ts_decay_exponential(ts_delta(a - b, d=5), d=10)"
     repaired, repairs = repair_expression(expr)
-    # The registry is the single source of truth for operator availability.
-    # This account's live registry lacks ts_decay_exp_window, so the alias
-    # self-heals onto the ts_decay_linear fallback instead.
+
+
+
     assert repaired in {
         "ts_decay_exp_window(ts_delta(a - b, 5), 10)",
         "ts_decay_linear(ts_delta(a - b, 5), 10)",
@@ -63,7 +63,7 @@ def test_vector_field_expansion_skips_already_wrapped() -> None:
         "rank(ts_mean(vec_max(v_sentiment), 5) - close)",
     ]
 
-    # Already wrapped vector field should NOT be double-wrapped
+
     already = expand_vector_fields(
         "rank(vec_avg(v_sentiment))",
         vector_fields={"v_sentiment"},
@@ -105,10 +105,10 @@ def test_fastexpr_ternary_logic_and_multistatement_local_vars() -> None:
     assert "?" in repaired and "&&" in repaired
 
     ops, fields = extract_identifiers(repaired)
-    # P1-5: comparison / boolean operators are counted too (they were previously
-    # invisible, which under-reported operator diversity for ternary expressions).
-    # BUG: the comparison must map onto a REAL registry name ("greater"), not the
-    # synthetic token "compare" that made every trade_when gate look hallucinated.
+
+
+
+
     assert ops == {"rank", "ts_mean", "greater", "and"}
-    # Local variables x and y must NOT be flagged as fields
+
     assert fields == {"close", "volume"}

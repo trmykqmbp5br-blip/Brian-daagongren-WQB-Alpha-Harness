@@ -38,13 +38,13 @@ def _pnl(base: float, *, seed: int = 0) -> dict[str, float]:
     return out
 
 
-# --- S3-2: cross-campaign topology flooding -----------------------------
+
 
 def test_two_campaigns_share_the_dataset_topology_budget(tmp_path):
     """S3-2: 2 legs in each of two campaigns = 4 shared reuses -> blocked."""
     fp = tmp_path / "fp.sqlite"
-    # Only the reuse ceiling is under test here: the batch-shape rules (bucket
-    # share / theme count) are relaxed so a single-expression probe batch is legal.
+
+
     cfg = {"expression_gate": {
         "precheck_explore_max_skeleton_reuse": 2,
         "precheck_explore_max_bucket_share": 1.0,
@@ -58,9 +58,9 @@ def test_two_campaigns_share_the_dataset_topology_budget(tmp_path):
         (camp / "batches").mkdir(parents=True, exist_ok=True)
 
     def _draft(second_field: str) -> dict:
-        # SAME TOPOLOGY (ts_corr($F1, $F2, __NUM__)), different field names. Each
-        # leg is a new MD5 and a new STRUCTURAL skeleton, so every per-campaign
-        # guard passes - while the shared counter correctly sees one idea repeated.
+
+
+
         return {
             "batch": [{
                 "expression": f"ts_corr(close, {second_field}, 60)",
@@ -70,7 +70,7 @@ def test_two_campaigns_share_the_dataset_topology_budget(tmp_path):
                          "dataset_id": "fundamental6"},
         }
 
-    # Two sims recorded through campaign A fill the shared budget (limit = 2).
+
     for second_field in ("volume", "vwap"):
         report = precheck_batch(
             _draft(second_field), channel="RA", cfg=cfg, fingerprint_db=fp,
@@ -79,8 +79,8 @@ def test_two_campaigns_share_the_dataset_topology_budget(tmp_path):
         assert report.ok is True, [i.errors for i in report.items]
     usage = dataset_topology_usage("fundamental6", fingerprint_db=fp)
     assert sum(usage.values()) == 2
-    # Campaign B is a DIFFERENT directory but the SAME dataset: the 4th reuse
-    # must be rejected, which is precisely what a per-campaign limit cannot see.
+
+
     blocked = precheck_batch(
         _draft("high"), channel="RA", cfg=cfg, fingerprint_db=fp, mode="explore",
         campaign_dir=camp_b, sim_mode="FULL",
@@ -105,13 +105,13 @@ def test_topology_counts_are_scoped_per_dataset(tmp_path):
             persist=True, sim_mode="FULL",
         )
     usage = dataset_topology_usage("pv1_only", fingerprint_db=fp)
-    assert sum(usage.values()) == 1  # one topology, counted once per batch leg
+    assert sum(usage.values()) == 1
     assert usage, usage
     assert dataset_topology_usage("other_lib", fingerprint_db=fp) == {}
     assert topo(expr)
 
 
-# --- S3-1: chunk concurrency -------------------------------------------
+
 
 def test_parallel_chunks_never_exceed_the_account_ceiling(tmp_path):
     """S3-1: the pool is bounded by SimSlotSemaphore, not by its worker count."""
@@ -215,7 +215,7 @@ def test_chunk_parallelism_is_configured_not_hardcoded():
     assert int(sim.get("chunk_parallelism", 1)) >= 1
 
 
-# --- S3-3: the 300s ProdCorr lock ---------------------------------------
+
 
 def test_busy_lock_returns_immediately_with_a_retry_hint(tmp_path):
     """S3-3: a miner must not park for 300s on a lock another process owns."""
@@ -230,7 +230,7 @@ def test_busy_lock_returns_immediately_with_a_retry_hint(tmp_path):
     elapsed = time.monotonic() - t0
     assert elapsed < 2.0, elapsed
     assert exc.value.retry_after_s > 0
-    # Surrendering must NOT consume the slot for the process that will use it.
+
     assert lock.reserve()[0] > 0
 
 
@@ -277,7 +277,7 @@ def test_gate_prodcorr_exits_75_when_busy(tmp_path, monkeypatch, capsys):
     assert "PRODCORR_LOCK_BUSY" in captured.err
 
 
-# --- S3: cross-campaign prune ------------------------------------------
+
 
 def test_multi_campaign_prune_keeps_one_champion_per_cluster():
     """The orchestrator collapses twins BEFORE spending any ProdCorr quota."""
@@ -290,7 +290,7 @@ def test_multi_campaign_prune_keeps_one_champion_per_cluster():
                       sharpe=1.10, pnl_series=_pnl(-0.008, seed=4))
     out = prune_multi_campaign([same_a, same_b, other])
     assert out["verdict"] == "PASS"
-    # A and B are the same series; the STRONGER one is the champion.
+
     assert "B" in out["kept"] and "A" not in out["kept"]
     assert out["duplicates"][0]["duplicate_of"] == "B"
     assert "C" in out["kept"]
@@ -302,7 +302,7 @@ def test_multi_campaign_prune_is_unknown_with_one_series():
                     sharpe=1.3, pnl_series=_pnl(0.01))
     out = prune_multi_campaign([one])
     assert out["verdict"] == "UNKNOWN"
-    assert out["kept"] == ["A"]  # never silently drops the only candidate
+    assert out["kept"] == ["A"]
 
 
 def test_gate_prune_accepts_multiple_campaigns(tmp_path, capsys):
