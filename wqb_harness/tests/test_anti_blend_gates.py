@@ -44,6 +44,17 @@ def test_scale_mismatch_alone():
     assert any("SCALE_MISMATCH_IN_ADD" in e for e in errors), errors
 
 
+def test_cross_dataset_all_rank_blend_is_hard_blocked():
+    """Uniform rank scales must not hide a four-dataset casserole."""
+    errors = _audit("add(add(rank(est_a), rank(fnd_b)), add(rank(mdl_c), rank(nws_d)))")
+    assert any("ADD_BLEND_OVERFLOW" in e for e in errors), errors
+
+
+def test_same_dataset_all_rank_basket_is_allowed():
+    """The cross-dataset fix must not reject a same-dataset rank basket."""
+    assert _audit("add(add(rank(est_a), rank(est_b)), add(rank(est_c), rank(est_d)))") == []
+
+
 def test_cross_freq_short_corr_alone():
     errors = _audit("ts_corr(returns, fnd6_piy, 63)")
     assert any("CROSS_FREQ_SHORT_CORR" in e for e in errors), errors

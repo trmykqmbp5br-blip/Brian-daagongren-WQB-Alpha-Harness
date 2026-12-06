@@ -557,7 +557,18 @@ def _exhaustion_from_index(campaign_dir: str | Path) -> dict[str, Any]:
                         if ds:
                             datasets.add(str(ds))
                         else:
-                            dataset_prefixes.add(key.split("_")[0] if "_" in key else key)
+                            # Without a catalogue, WQB price/volume primitives
+                            # (close/open/high/low/volume/vwap/returns/...) all
+                            # belong to pv1 on the platform. Collapse them to one
+                            # canonical family so disk-derived stats stay
+                            # deterministic on a fresh CI box (no local cache).
+                            prefix = key.split("_")[0] if "_" in key else key
+                            if prefix in {
+                                "close", "open", "high", "low", "volume", "vwap",
+                                "returns", "adv", "cap", "sharesout", "price",
+                            }:
+                                prefix = "pv"
+                            dataset_prefixes.add(prefix)
         except OSError:
             pass
     if datasets:

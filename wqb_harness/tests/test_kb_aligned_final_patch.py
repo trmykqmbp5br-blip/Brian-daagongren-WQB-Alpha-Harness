@@ -1110,6 +1110,102 @@ def test_v10_force_pivot_freezes_the_axis_and_precheck_blocks_it(tmp_path):
     assert not any("axis FROZEN" in e for e in report2.batch_errors), report2.batch_errors
 
 
+def test_sim_atomic_batch_claim_and_write_lock(tmp_path):
+    """Batch numbers are O_EXCL-claimed (deleted files never reused)."""
+    import json
+    from wqb_harness.sim_runner import _campaign_write_lock, _claim_batch_no
+
+    batches = tmp_path / "batches"
+    assert _claim_batch_no(batches) == 1
+    assert _claim_batch_no(batches) == 2
+    # A genuinely completed batch 1 coexists with the IN_FLIGHT claim for it.
+    (batches / "batch_001_results.json").write_text("{}", encoding="utf-8")
+    assert _claim_batch_no(batches) == 3
+    # Claim files record the atomic IN_FLIGHT state written before any POST.
+    claim = json.loads((batches / "batch_003_claim.json").read_text(encoding="utf-8"))
+    assert claim == {"status": "IN_FLIGHT", "batch": 3}
+    # Deleting an old result must NOT make its number reusable.
+    (batches / "batch_002_claim.json").unlink()
+    assert _claim_batch_no(batches) == 4
+    # The lock is held only around budget/index writes; verify clean
+    # acquire/release for sequential (non-nested) use.
+    with _campaign_write_lock(tmp_path):
+        pass
+    with _campaign_write_lock(tmp_path):
+        pass
+
+
+def test_selfcorr_empty_region_verified_vs_unknown():
+    """A verified-empty region gets PASS/0.0; an unsynced book stays UNKNOWN."""
+    from wqb_harness.quality_gate import selfcorr
+
+    cand = _sim()
+    pnls = {"OS1": _healthy_pnls(400)}
+    # No candidate PnL -> always UNKNOWN, even when the book is verified empty.
+    no_pnl = _sim(pnl_series={})
+    assert selfcorr(no_pnl, {}, region_book_verified_empty=True)["verdict"] == "UNKNOWN"
+
+    # Empty book WITHOUT proof -> fail-closed UNKNOWN.
+    unknown = selfcorr(cand, {})
+    assert unknown["verdict"] == "UNKNOWN"
+
+    # Verified empty book -> deterministic PASS / 0.0 (empty correlation pool).
+    passed = selfcorr(cand, {}, region_book_verified_empty=True)
+    assert passed["verdict"] == "PASS"
+    assert passed["max_corr"] == 0.0
+    assert passed["min_corr"] == 0.0
+    assert passed.get("source") == "local_empty_region_book"
+    assert passed["missing_count"] == 0
+
+    # A real OS book still takes the normal vectorized path.
+    assert selfcorr(cand, pnls)["verdict"] in {"PASS", "REJECT"}
+
+
+def test_v10_stall_streak_is_per_axis_not_campaign_global(tmp_path):
+    """Pivoting to a fresh axis must give it a fresh 5-batch allowance.
+
+    Regression: axis A stalls 5 batches and gets frozen; the miner pivots to
+    axis B and its FIRST bad batch used to inherit the global streak (=6) and
+    get frozen too, emptying the campaign before L3 coverage was possible.
+    """
+    from wqb_harness.brief import _stall_brake
+    from wqb_harness.core.axis_freeze import read_frozen
+
+    camp = tmp_path / "c"
+    camp.mkdir()
+    # Axis A: 5 stalled batches, all rank(ts_delta(close,...)) / SUBINDUSTRY.
+    rows = [
+        {"alpha_id": f"A{i}", "expression": "rank(ts_delta(close,5))",
+         "neutralization": "SUBINDUSTRY", "next_action": "DROP_WEAK",
+         "mode": "explore", "batch": str(i)}
+        for i in range(1, 6)
+    ]
+    _ledger_at(camp, rows)
+    alerts = _stall_brake(camp)
+    assert any("FORCE_PIVOT" in a for a in alerts), alerts
+    assert len(read_frozen(camp)) == 1
+
+    # Miner honestly pivots to axis B (different field family AND skeleton) and
+    # has ONE unproductive batch. It must NOT be frozen -- new axis, streak 0.
+    rows.append({"alpha_id": "B1", "expression": "rank(ts_corr(volume, returns, 20))",
+                 "neutralization": "INDUSTRY", "next_action": "DROP_WEAK",
+                 "mode": "explore", "batch": "6"})
+    _ledger_at(camp, rows)
+    alerts = _stall_brake(camp)
+    assert not any("FORCE_PIVOT" in a for a in alerts), alerts
+    assert len(read_frozen(camp)) == 1, "fresh axis must not be frozen on batch 1"
+
+    # Only after 5 stalled batches on axis B does it freeze too.
+    for i in range(7, 11):
+        rows.append({"alpha_id": f"B{i}", "expression": "rank(ts_corr(volume, returns, 20))",
+                     "neutralization": "INDUSTRY", "next_action": "DROP_WEAK",
+                     "mode": "explore", "batch": str(i)})
+    _ledger_at(camp, rows)
+    alerts = _stall_brake(camp)
+    assert any("FORCE_PIVOT" in a for a in alerts), alerts
+    assert len(read_frozen(camp)) == 2, "axis B freezes only after its own 5 stalls"
+
+
 def test_v10_near_gate_repair_is_exempt_from_the_stall(tmp_path):
     """A live repair round is not a stall - freezing it would kill the best seed."""
     from wqb_harness.brief import _stall_brake

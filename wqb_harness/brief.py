@@ -379,12 +379,13 @@ def _near_gate_repair_active(camp, cfg, batches) -> bool:
     return False
 
 
-def _freeze_current_axis(camp, batches, streak: int, pivot_n: int) -> str:
-    """Freeze the axis the stalled batches were working; return its label.
+def _freeze_current_axis(camp, batches, streak: int, pivot_n: int,
+                        target_key: str | None = None) -> str:
+    """Freeze the stalled axis; return its label.
 
-    "The current axis" is the most common signature among the rows of the stalled
-    trailing batches. Reading it from the rows (rather than from the last
-    expression an agent remembers) keeps the freeze honest.
+    When ``target_key`` is supplied (the per-axis streak's axis), freeze exactly
+    that axis. Otherwise fall back to the most common signature among the rows
+    of the trailing batches (legacy callers).
     """
     from collections import Counter
 
@@ -409,7 +410,12 @@ def _freeze_current_axis(camp, batches, streak: int, pivot_n: int) -> str:
         raw_sigs.setdefault(key, sig)
     if not sigs:
         return ""
-    key, _count = sigs.most_common(1)[0]
+    if target_key is not None:
+        key = target_key
+        if key not in raw_sigs:
+            return ""
+    else:
+        key, _count = sigs.most_common(1)[0]
     out = freeze_axis(
         camp,
         raw_sigs[key],
@@ -457,13 +463,48 @@ def _stall_brake(campaign_dir) -> list[str]:
     esc = cfg.get("escape_ladder") or {}
     warn_n = int(esc.get("stall_warn_batches", 3))
     pivot_n = int(esc.get("stall_pivot_batches", 5))
-    # Counting every history batch would nag about a track that already pivoted
-    # once. Only the CURRENT dry spell matters, so count the trailing run.
+    # L2 (per-axis): the counter is PER AXIS, not campaign-global. A miner that
+    # honestly pivots from a frozen axis A to a fresh axis B must get a fresh
+    # 5-batch allowance on B -- otherwise the global streak (6) keeps firing and
+    # freezes B on its very first bad batch, emptying the campaign before the
+    # L3 coverage gate (3 themes + 2 neutralisations) can ever be met.
+    # Walk trailing batches counting only those sharing the SAME not-yet-frozen
+    # axis as the newest batch; a productive batch or an axis change resets it.
+    from wqb_harness.core.axis import axis_key, axis_signature
+    from wqb_harness.core.axis_freeze import read_frozen
+    from wqb_harness.ledger_digest import read_index_rows
+
+    all_rows = read_index_rows(camp)
+    by_batch: dict[str, list[dict[str, str]]] = {}
+    for row in all_rows:
+        bk = str(row.get("batch") or "").strip() or "legacy:" + (
+            str(row.get("mode") or "").strip().lower() or "?")
+        by_batch.setdefault(bk, []).append(row)
+    frozen_keys = {str(a.get("key") or "") for a in read_frozen(camp)}
+
+    def _batch_keys(item: dict[str, Any]) -> set[str]:
+        keys: set[str] = set()
+        for row in by_batch.get(str(item["batch"]), []):
+            expr = str(row.get("expression") or "")
+            if not expr:
+                continue
+            sig = axis_signature(expr, {"neutralization": row.get("neutralization")})
+            keys.add(axis_key(sig))
+        return keys
+
+    newest = batches[-1]
     streak = 0
-    for item in reversed(batches):
-        if item["productive"]:
-            break
-        streak += 1
+    target_key: str | None = None
+    if not newest["productive"]:
+        newest_keys = _batch_keys(newest)
+        target_key = sorted(newest_keys)[0] if newest_keys else None
+        if target_key is not None and target_key not in frozen_keys:
+            for item in reversed(batches):
+                if item["productive"]:
+                    break
+                if target_key not in _batch_keys(item):
+                    break  # pivot to another axis -> fresh allowance
+                streak += 1
     # L2: a near-gate repair in progress is NOT a stall. If the trailing batches
     # spent their legs on a parent that already produced NEXT_ROUND_REPAIR and
     # still has rounds left, the axis is being worked, not abandoned - counting
@@ -476,7 +517,7 @@ def _stall_brake(campaign_dir) -> list[str]:
         # Write the freeze while we are here: the briefing is where the counter
         # fires, so leaving the ledger to some later command would mean the hard
         # gate in precheck almost never had anything to read.
-        _frozen = _freeze_current_axis(camp, batches, streak, pivot_n)
+        _frozen = _freeze_current_axis(camp, batches, streak, pivot_n, target_key)
         alerts.append(
             f"FORCE_PIVOT {streak} batches with no NEXT_ROUND_REPAIR or better "
             f"(>= {pivot_n}); change field family / operator skeleton before "

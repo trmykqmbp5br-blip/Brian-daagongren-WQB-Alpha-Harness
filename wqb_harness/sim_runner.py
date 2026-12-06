@@ -7,6 +7,9 @@ module never submits an alpha and never auto-authorizes anything.
 """
 import json
 import os
+import re
+import time
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +24,64 @@ from wqb_harness.ledger_digest import refresh_index
 # P1 §3.2: single-track hard budget. Stored in CURRENT.json["extra"]["budget"]
 # so the snapshot SHA256 (and all existing state governance) stays authoritative.
 TRACK_BUDGET_EXHAUSTED = "TRACK_BUDGET_EXHAUSTED"
+
+
+@contextmanager
+def _campaign_write_lock(camp: Path):
+    """Millisecond-level exclusive directory lock; NEVER held during network I/O."""
+    camp.mkdir(parents=True, exist_ok=True)
+    fh = (camp / ".campaign_write.lock").open("a+b")
+    try:
+        if os.name == "nt":
+            import msvcrt
+            fh.seek(0, os.SEEK_END)
+            if fh.tell() == 0:
+                fh.write(b"\x00"); fh.flush()
+            while True:
+                try:
+                    fh.seek(0); msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1); break
+                except OSError:
+                    time.sleep(0.05)
+            try:
+                yield
+            finally:
+                fh.seek(0); msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+        else:  # pragma: no cover - POSIX path
+            import fcntl
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+    finally:
+        fh.close()
+
+
+def _locked_refresh_index(camp: Path) -> dict[str, Any]:
+    with _campaign_write_lock(camp):
+        return refresh_index(camp)
+
+
+def _claim_batch_no(batches_dir: Path) -> int:
+    """Atomically claim a unique batch number; a deleted batch is never reused."""
+    batches_dir.mkdir(parents=True, exist_ok=True)
+    used: list[int] = []
+    for pattern in ("batch_*_results.json", "batch_*_claim.json"):
+        for path in batches_dir.glob(pattern):
+            m = re.match(r"batch_(\d+)_(?:results|claim)\.json$", path.name)
+            if m:
+                used.append(int(m.group(1)))
+    n = max(used, default=0) + 1
+    while True:
+        claim = batches_dir / f"batch_{n:03d}_claim.json"
+        try:
+            fd = os.open(claim, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+        except FileExistsError:
+            n += 1
+            continue
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump({"status": "IN_FLIGHT", "batch": n}, fh)
+        return n
 
 
 def _current_path(camp: Path) -> Path:
@@ -297,7 +358,7 @@ def _run_chunks_parallel(
         return {"ok": False, "stage": "slot", "errors": failures}
     with lock:
         persist([], partial=False)
-    index = refresh_index(camp)
+    index = _locked_refresh_index(camp)
     return {
         "ok": True,
         # The pool is decided by the caller and forwarded so a parallel AUDIT run
@@ -644,7 +705,7 @@ def run_sim(
     # already spent by the time a later chunk can time out, so refusing to persist
     # the finished work threw away paid-for results (and their fingerprints/legs).
     all_results: list[SimResult] = []
-    batch_no = len(list(batches_dir.glob("batch_*_results.json"))) + 1
+    batch_no = _claim_batch_no(batches_dir)  # atomic O_EXCL placeholder
     raw_path = batches_dir / f"batch_{batch_no:03d}_results.json"
     _dataset_id = str((draft.get("settings") or {}).get("dataset_id") or "") or None
     _parent_alpha_id = str(draft.get("parent_alpha_id") or "")
@@ -702,7 +763,8 @@ def run_sim(
                 history_storage, chunk_results, camp=camp, channel=channel,
                 dataset_id=_dataset_id,
             )
-        budget_now = _read_budget(camp)
+        with _campaign_write_lock(camp):
+            budget_now = _read_budget(camp)
         if budget_now:
             # L7: charge the pool this run is ACTUALLY drawing on.
             _used_key = "audit_used_legs" if _pool == "audit" else "used_legs"
@@ -723,9 +785,11 @@ def run_sim(
                     int(_by_parent.get(_parent_alpha_id, 0) or 0) + len(chunk_results)
                 )
                 budget_now[_account_key] = _by_parent
-            _write_budget(camp, budget_now)
+            with _campaign_write_lock(camp):
+                _write_budget(camp, budget_now)
         try:
-            refresh_index(camp)
+            with _campaign_write_lock(camp):
+                refresh_index(camp)
         except Exception:  # noqa: BLE001 - a stale index must not lose the batch
             pass
 
@@ -751,7 +815,7 @@ def run_sim(
             # Fail closed: no slot means no submission, never a silent queue-jump.
             if all_results:
                 _persist_chunk([], partial=True)
-                _done = refresh_index(camp)
+                _done = _locked_refresh_index(camp)
                 return {
                     "ok": False, "stage": "slot", "partial_saved": True,
                     "completed_chunks": _idx, "saved_count": len(all_results),
@@ -764,7 +828,7 @@ def run_sim(
             # Token rejected at submit time -> fail closed before any quota burn.
             if all_results:
                 _persist_chunk([], partial=True)
-                _done = refresh_index(camp)
+                _done = _locked_refresh_index(camp)
                 return {
                     "ok": False, "stage": "precheck_token", "partial_saved": True,
                     "completed_chunks": _idx, "saved_count": len(all_results),
@@ -784,7 +848,7 @@ def run_sim(
     # Sharpe/Fitness. Pure file -> file; no PnL enters the conversation.
     # (P0-5: fingerprints / used_legs / alphas_record are already advanced per
     # chunk inside _persist_chunk, so nothing is repeated here.)
-    index = refresh_index(camp)
+    index = _locked_refresh_index(camp)
 
     return {
         "ok": True,
