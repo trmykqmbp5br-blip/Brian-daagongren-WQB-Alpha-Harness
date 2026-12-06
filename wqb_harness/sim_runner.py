@@ -547,6 +547,32 @@ def run_sim(
             _reject["polish_cap"] = _cap
             _reject["prior_polish_legs"] = _prior
             return _reject
+    # Requirement 3: for a LIVE backtest the operator whitelist must reflect the
+    # CURRENT account BEFORE precheck validates any expression. WQBAdapter
+    # re-fetches GET /operators when the registry is older than 7 days and
+    # writes it atomically; `wqb state sync-operators` forces it sooner.
+    # Fail-closed: a refresh error must not let a stale whitelist through.
+    if live:
+        try:
+            from wqb_harness.core.auth import create_session_cached
+            from wqb_harness.core.wqb_adapter import WQBAdapter
+
+            _reg_adapter = WQBAdapter(
+                config=cfg, storage=history_storage,
+                session=create_session_cached(cfg),
+            )
+            _refresh = getattr(_reg_adapter, "get_operators", None)
+            if callable(_refresh):
+                _refresh()
+        except Exception as exc:  # noqa: BLE001
+            return {
+                "ok": False, "stage": "operators_sync",
+                "errors": [
+                    "live backtest requires a current operator whitelist; "
+                    "run 'wqb state sync-operators' and retry: " + str(exc)
+                ],
+            }
+
     settings = _settings_from_draft(draft, cfg)
     if sim_mode is not None:
         # The batch mode decides which checks the platform even reports, so this

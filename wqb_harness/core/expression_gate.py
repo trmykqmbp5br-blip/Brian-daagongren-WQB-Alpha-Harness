@@ -61,6 +61,20 @@ _MATRIX_NUMERIC_OPS = frozenset({
     "rank", "zscore", "normalize", "scale", "winsorize", "quantile",
 })
 
+# A vec_* op maps VECTOR -> MATRIX. Its arguments must stay in vector space:
+# only these element-wise scalar functions are allowed to pass the vec context
+# through (e.g. vec_avg(abs(v))). Any other call resets it to False.
+_VECTOR_ELEMENTWISE_OPS = frozenset({"abs", "log", "sqrt", "sign"})
+_EVENT_EXPR_OPS = frozenset({
+    "is_nan", "is_invalid", "is_nil",
+})
+# Matrix-producing / Matrix-only ops that must never appear INSIDE a vec_* call.
+# ts_backfill(vec_max(field), d) is the correct order; vec_max(ts_...) is not.
+_NON_VECTOR_IN_VEC_OPS = frozenset({
+    "rank", "group_rank", "zscore", "group_zscore", "winsorize", "scale",
+    "quantile", "trade_when", "normalize", "reverse", "hump",
+}) | _EVENT_EXPR_OPS
+
 
 @dataclass
 class GateConfig:
@@ -710,6 +724,84 @@ def _check_group_type_in_matrix_op(expr: str) -> list[str]:
     return sorted(set(errors))
 
 
+def _check_vector_scope(expr: str) -> list[str]:
+    """Pure-AST vector/matrix boundary guards (no datafields_cache needed).
+
+    1) NON_VECTOR_OP_INSIDE_VEC: a vec_* call must not contain a Matrix op.
+       vec_* maps VECTOR -> MATRIX, so ts_*/group_*/rank/zscore/winsorize/
+       scale/quantile/trade_when inside it are structurally impossible.
+    2) EVENT_INPUT_IN_TS_BACKFILL: ts_backfill's first argument must be a
+       numeric expression, not a comparison / logic / is_nan event node.
+    """
+    try:
+        from wqb_harness.core.ast_corrector import _parse_fastexpr
+        tree, _ = _parse_fastexpr(expr)
+    except Exception:  # noqa: BLE001 - syntax errors are reported upstream
+        return []
+
+    errors: list[str] = []
+
+    def _op_name(node: ast.AST) -> str:
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            return str(node.func.id).lower()
+        return ""
+
+    def _vec_depth(node: ast.AST, depth: int) -> None:
+        """Walk with a vec_* depth counter (element-wise ops keep the depth)."""
+        if isinstance(node, ast.Call):
+            fn = _op_name(node)
+            inside = depth > 0
+            if inside and (
+                fn.startswith("ts_")
+                or fn.startswith("group_")
+                or fn in _NON_VECTOR_IN_VEC_OPS
+            ):
+                errors.append(
+                    "NON_VECTOR_OP_INSIDE_VEC: '" + fn
+                    + "' inside vec_* produces/accepts MATRIX; use "
+                    + "ts_backfill(vec_max(field), d) order instead"
+                )
+            child_depth = depth + 1 if fn.startswith("vec_") else (
+                depth if fn in _VECTOR_ELEMENTWISE_OPS else 0
+            )
+            for arg in node.args:
+                _vec_depth(arg, child_depth)
+            for kw in node.keywords:
+                _vec_depth(kw.value, child_depth)
+            return
+        if isinstance(node, (ast.Compare, ast.BoolOp)) and depth > 0:
+            errors.append(
+                "NON_VECTOR_OP_INSIDE_VEC: comparison/logic op inside vec_* "
+                "is event/Matrix typed; mask before vec_* instead"
+            )
+        for child in ast.iter_child_nodes(node):
+            _vec_depth(child, depth)
+
+    _vec_depth(tree, 0)
+
+    def _is_event_expr(node: ast.AST) -> bool:
+        return isinstance(node, (ast.Compare, ast.BoolOp)) or (
+            isinstance(node, ast.Call) and _op_name(node) in _EVENT_EXPR_OPS
+        )
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and _op_name(node) == "ts_backfill":
+            first = node.args[0] if node.args else None
+            if first is None:
+                for kw in node.keywords:
+                    if kw.arg in {"x", "input", "field", "d", "data"}:
+                        first = kw.value
+                        break
+            if first is not None and _is_event_expr(first):
+                errors.append(
+                    "EVENT_INPUT_IN_TS_BACKFILL: ts_backfill does not support "
+                    "event inputs (comparison/logic/is_nan); compute a numeric "
+                    "signal first"
+                )
+
+    return sorted(set(errors))
+
+
 def _normalize_lesson61_mode(value: "str | bool") -> str:
     """Map the public switch onto hard / warn / off (bool kept for back-compat)."""
     if isinstance(value, bool):
@@ -782,6 +874,11 @@ def check_expression(
 
     # KB 44174743998999: real Group values must not enter Matrix-only operands.
     errors.extend(_check_group_type_in_matrix_op(expr))
+
+    # Pure-AST vector/matrix boundary guards: independent of datafields_cache,
+    # so a cache miss can never let a structurally invalid vec_*/ts_backfill
+    # expression through to the simulator.
+    errors.extend(_check_vector_scope(expr))
 
     repaired_for_fields = expr
     if gc.validate_ast:
@@ -1025,7 +1122,14 @@ def _cached_field_types(
 
 
 def _find_bare_vector_fields(expr: str, vector_fields: set[str]) -> set[str]:
-    """Return vector field IDs that appear outside a direct/enclosing ``vec_*`` call."""
+    """Return vector field IDs that appear outside a valid ``vec_*`` context.
+
+    Only ``vec_*`` itself opens a vector context. Element-wise scalar ops
+    (abs/log/sqrt/sign) and BinOp/UnaryOp pass the context through; every
+    other call (ts_*, group_*, rank, ...) resets it to False. This prevents
+    ``in_vec`` from leaking through a matrix-producing op such as
+    ``rank(vec_avg(f))`` -> ``ts_delta(..., 5)``.
+    """
     if not vector_fields:
         return set()
     try:
@@ -1039,7 +1143,12 @@ def _find_bare_vector_fields(expr: str, vector_fields: set[str]) -> set[str]:
     def _walk(node: ast.AST, in_vec: bool) -> None:
         if isinstance(node, ast.Call):
             fn = node.func.id if isinstance(node.func, ast.Name) else ""
-            child_in_vec = in_vec or fn.startswith("vec_")
+            if fn.startswith("vec_"):
+                child_in_vec = True
+            elif fn in _VECTOR_ELEMENTWISE_OPS:
+                child_in_vec = in_vec
+            else:
+                child_in_vec = False
             for arg in node.args:
                 _walk(arg, child_in_vec)
             for kw in node.keywords:
@@ -1049,6 +1158,8 @@ def _find_bare_vector_fields(expr: str, vector_fields: set[str]) -> set[str]:
             if not in_vec:
                 bare.add(node.id)
             return
+        # BinOp / UnaryOp and all other structural nodes pass the current
+        # context through unchanged.
         for child in ast.iter_child_nodes(node):
             _walk(child, in_vec)
 
