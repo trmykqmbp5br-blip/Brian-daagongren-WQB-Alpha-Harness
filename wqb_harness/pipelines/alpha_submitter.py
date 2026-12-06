@@ -24,7 +24,7 @@ from wqb_harness.core.brain_api import (
     submit_alpha_request,
 )
 from wqb_harness.core.config import load_settings
-from wqb_harness.core.corr_policy import is_prod_corr_fresh, pc_hard_max, self_corr_hard_max
+from wqb_harness.core.corr_policy import is_prod_corr_fresh, pc_hard_max, ppac_hard_max, self_corr_hard_max
 from wqb_harness.core.expression_gate import check_expression, gate_config_from_cfg
 from wqb_harness.core.gates import evaluate_genius_net_impact
 from wqb_harness.core.quota import QuotaGuard
@@ -70,7 +70,8 @@ def preflight_check_alpha(
         row = conn.execute(
             """
             SELECT expression, region, delay, universe, status, fail_ra_count, prod_corr,
-                   checks_json, review_json, slot_type, turnover, margin, self_corr, prod_corr_at
+                   checks_json, review_json, slot_type, turnover, margin, self_corr, prod_corr_at,
+                   power_pool_corr
             FROM alphas_record
             WHERE alpha_id = ?
             LIMIT 1
@@ -85,7 +86,7 @@ def preflight_check_alpha(
 
     (
         expr, region, delay, univ, status, fail_cnt, pc, checks_raw, review_raw,
-        slot_type, turnover_raw, margin_raw, self_corr_raw, pc_at,
+        slot_type, turnover_raw, margin_raw, self_corr_raw, pc_at, ppac_raw,
     ) = row
     row_dict = {
         "expression": str(expr or ""),
@@ -101,6 +102,7 @@ def preflight_check_alpha(
 
         "prod_corr_at": pc_at,
         "prod_corr_fresh": is_prod_corr_fresh(pc, pc_at, full_cfg),
+        "power_pool_corr": ppac_raw,
         "review_json": review_raw,
         "slot_type": str(slot_type or "RA").upper(),
     }
@@ -153,6 +155,13 @@ def preflight_check_alpha(
         )
     elif not skip_pc_check and float(pc) >= pc_ceiling:
         errors.append(f"prod_corr={float(pc):.4f} >= pc_hard_max {pc_ceiling:.2f}")
+    eff_slot = "PPA" if allow_ppa_route else row_dict["slot_type"]
+    if not skip_pc_check and eff_slot == "PPA" and ppac_raw is not None:
+        ppac_ceiling = ppac_hard_max(full_cfg)
+        if float(ppac_raw) >= ppac_ceiling:
+            errors.append(
+                f"power_pool_corr={float(ppac_raw):.4f} >= ppac_hard_max {ppac_ceiling:.2f}"
+            )
 
     if checks_raw and not skip_local_checks:
         try:
@@ -174,7 +183,6 @@ def preflight_check_alpha(
 
 
 
-        eff_slot = "PPA" if allow_ppa_route else row_dict["slot_type"]
         gr = check_expression(
             row_dict["expression"],
             storage=storage,
@@ -233,8 +241,8 @@ def preflight_check_alpha(
 
 
             region=str(row_dict.get("region") or "USA"),
-            channel=str(row_dict.get("channel") or "RA"),
-            cfg=cfg,
+            channel=eff_slot,
+            cfg=full_cfg,
         )
         row_dict["genius_net_impact"] = genius_res
         if not genius_res.get("passed", True):
@@ -435,6 +443,24 @@ def submit_authorized_alphas(
                         )
                         outcomes.append(outcome)
                         continue
+                    if not _classes:
+                        _live_cs = {
+                            str((c or {}).get("id", ""))
+                            for c in (live_detail.get("classifications") or [])
+                            if isinstance(c, dict)
+                        } - {""}
+                        _live_reg = (
+                            str((live_detail.get("settings") or {}).get("region") or "")
+                            or str((row_dict or {}).get("region") or "UNK")
+                        ).upper()
+                        _month_now = (quota_day or "")[:7]
+                        if _live_cs and pure_ppa_cap_blocked(
+                            {aid_s: _live_cs}, full_cfg, storage=storage,
+                            month=_month_now, region_by_alpha={aid_s: _live_reg},
+                        ):
+                            outcome.errors.append("pure PPA >=10: blocked")
+                            outcomes.append(outcome)
+                            continue
             except Exception as exc:
                 logger.debug("[submit-alpha] live pre-recheck warning for %s: %s", aid_s, exc)
 

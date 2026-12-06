@@ -977,20 +977,24 @@ def _cli_sync_os(args: object) -> int:
     adapter = WQBAdapter(config=cfg, session=session)
     storage = StorageManager(config=cfg)
     counts: dict[str, int] = {}
+    total_counts: dict[str, int] = {}
     errors: list[str] = []
     for region in regions:
         reg = str(region).strip().upper()
         if not reg:
             continue
         try:
-            counts[reg] = int(adapter.sync_os_alphas(
+            synced = int(adapter.sync_os_alphas(
                 reg, storage, stale_days=stale_days, force_refresh=force,
             ) or 0)
+            counts[reg] = synced
+            try:
+                total_counts[reg] = len(storage.get_os_alpha_ids(reg))
+            except Exception:
+                total_counts[reg] = synced
         except Exception as exc:
             errors.append(f"{reg}: {exc}")
             print(f"sync-os WARN {reg}: {exc}", file=sys.stderr)
-
-
 
     watermark = REPO_ROOT / ".state" / "os_sync_state.json"
     now_iso = datetime.now(timezone.utc).isoformat()
@@ -1000,10 +1004,12 @@ def _cli_sync_os(args: object) -> int:
             prior = json.loads(watermark.read_text(encoding="utf-8-sig")) or {}
         entries = prior.get("regions") if isinstance(prior.get("regions"), dict) else {}
         for reg, count in counts.items():
+            total_os = int(total_counts.get(reg, count))
             entries[reg] = {
                 "synced_at": now_iso,
-                "os_count": count,
-                "verified_empty": count == 0,
+                "os_count": total_os,
+                "synced_count": count,
+                "verified_empty": total_os == 0,
             }
         atomic_write_text(watermark, json.dumps(
             {"updated_at": now_iso, "regions": entries},

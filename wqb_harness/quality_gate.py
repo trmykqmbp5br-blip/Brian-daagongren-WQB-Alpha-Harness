@@ -126,6 +126,7 @@ _PPA_ELIGIBLE_NAMES = frozenset({
 
 
 _PPC_TERMINAL = frozenset({"PASS", "WARNING", "FAIL"})
+_PPC_PASS = frozenset({"PASS", "WARNING"})
 
 
 def _classification_names(sim: SimResult) -> set[str]:
@@ -163,9 +164,11 @@ def ppa_eligibility(sim: SimResult) -> dict[str, Any]:
 
 
 
-    if eligible:
+    if ppc == "FAIL":
+        status = "FAIL"
+    elif eligible:
         status = "ELIGIBLE"
-    elif ppc is not None and ppc != "FAIL":
+    elif ppc is not None:
         status = "UNCONFIRMED"
     elif ids:
         status = "NOT_ELIGIBLE"
@@ -191,7 +194,7 @@ def ppa_eligibility(sim: SimResult) -> dict[str, Any]:
 
 
 
-    confirmed = bool(eligible and ppc in _PPC_TERMINAL)
+    confirmed = bool(eligible and ppc in _PPC_PASS)
     return {
         "status": status,
         "eligible": eligible,
@@ -321,43 +324,20 @@ def screen(
         elif channel == "PPA" and mode == "FULL" and ppa["status"] not in {
             "ELIGIBLE", "UNCONFIRMED",
         }:
-
-
-
-
-
-            if ppa["status"] == "NOT_ELIGIBLE":
+            if ppa["status"] in {"NOT_ELIGIBLE", "FAIL"}:
                 hard_failures += 1
+                code = "PPA_CORR_FAIL" if ppa["status"] == "FAIL" else "PPA_NOT_ELIGIBLE"
                 rejected.append({
                     "alpha_id": sim.alpha_id,
-                    "reasons": ["PPA_NOT_ELIGIBLE: " + "; ".join(ppa["reasons"])],
+                    "reasons": [f"{code}: " + "; ".join(ppa["reasons"])],
                 })
             else:
-
-
                 missing += 1
                 rejected.append({
                     "alpha_id": sim.alpha_id,
                     "reasons": ["UNVERIFIED_PPA_ELIGIBILITY: " + "; ".join(ppa["reasons"])],
                 })
-        elif channel == "PPA" and ppa["status"] == "UNCONFIRMED":
-
-
-
-
-
-            kept.append(str(sim.alpha_id))
-            pending_review.append({
-                "alpha_id": sim.alpha_id,
-                "status": "UNCONFIRMED",
-                "reasons": list(ppa["reasons"]),
-                "next_action": "REFETCH_ALPHA_DETAIL",
-            })
-            row["ppa_pending_review"] = True
-            row["next_action"] = "REFETCH_ALPHA_DETAIL"
         elif soft_fails and structural_only:
-
-
             route = classify_next_round_action(sim, channel=channel, cfg=cfg)
             route["platform_soft_fails"] = soft_fails
             routed.append(route)
@@ -370,6 +350,16 @@ def screen(
                 "alpha_id": sim.alpha_id,
                 "reasons": soft_fails,
             })
+        elif channel == "PPA" and ppa["status"] == "UNCONFIRMED":
+            kept.append(str(sim.alpha_id))
+            pending_review.append({
+                "alpha_id": sim.alpha_id,
+                "status": "UNCONFIRMED",
+                "reasons": list(ppa["reasons"]),
+                "next_action": "REFETCH_ALPHA_DETAIL",
+            })
+            row["ppa_pending_review"] = True
+            row["next_action"] = "REFETCH_ALPHA_DETAIL"
         else:
             kept.append(str(sim.alpha_id))
 
@@ -833,13 +823,32 @@ def end_gate(
 
 
     _overall = float(sim.sharpe or 0.0)
-    _recent_vals = []
+    _dated_years: list[tuple[int, float]] = []
+    _fallback_vals: list[float] = []
     for _y in (sim.yearly_stats or []):
         if not isinstance(_y, dict):
             continue
         _v = _y.get("sharpe")
-        if isinstance(_v, (int, float)) and not isinstance(_v, bool):
-            _recent_vals.append(float(_v))
+        if not isinstance(_v, (int, float)) or isinstance(_v, bool):
+            continue
+        _sh_f = float(_v)
+        _dd_raw = _y.get("drawdown") if "drawdown" in _y else _y.get("maxDrawdown")
+        if _dd_raw is not None:
+            try:
+                if float(_dd_raw) == 0.0 and abs(_sh_f) < 1e-9:
+                    continue
+            except (TypeError, ValueError):
+                pass
+        _yr_s = str(_y.get("year") or _y.get("yr") or _y.get("date") or "")[:4]
+        if _yr_s.isdigit():
+            _dated_years.append((int(_yr_s), _sh_f))
+        else:
+            _fallback_vals.append(_sh_f)
+    if _dated_years:
+        _dated_years.sort(key=lambda pair: pair[0])
+        _recent_vals = [sh for _, sh in _dated_years]
+    else:
+        _recent_vals = _fallback_vals
     _recent_2y = (sum(_recent_vals[-2:]) / len(_recent_vals[-2:])) if _recent_vals[-2:] else None
     _expired = (
         (_overall > 0 and _recent_2y is not None and _recent_2y > 0
@@ -874,10 +883,12 @@ def end_gate(
     elig_close = False
     elig_unknown = False
     if str(channel or "").upper() == "PPA":
-        if elig["status"] == "NOT_ELIGIBLE":
+        if (
+            elig["status"] in {"NOT_ELIGIBLE", "FAIL"}
+            or str(elig.get("power_pool_correlation") or "").upper() == "FAIL"
+        ):
             elig_close = True
         elif not elig["confirmed"]:
-
             elig_unknown = True
 
     verdict = "CLOSE" if (diag.get("recent_2y_decay") or health["reject"]
@@ -987,6 +998,16 @@ def selfcorr(
         pnl_is_cumulative=True,
     )
     limit = self_corr_hard_max(cfg)
+    if stats.get("max_alpha_id") is None:
+        return {
+            "verdict": "UNKNOWN",
+            "reason": "no valid overlapping PnL correlation with OS book",
+            "max_corr": None,
+            "min_corr": None,
+            "limit": limit,
+            "evidence_rows": [stats],
+            "missing_count": 1,
+        }
     max_corr = float(stats.get("max_corr") or 0.0)
     return {
 

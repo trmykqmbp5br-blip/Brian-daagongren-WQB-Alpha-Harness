@@ -187,11 +187,13 @@ def _end_gate_dimension(    row: dict[str, str], alpha_id: str, campaign_dir: Pa
                 campaign_dir / "audits" / f"ppa_eligibility_{alpha_id}.json"
             )
             if side is not None:
-                if bool(side.get("confirmed")):
+                _ppc_fail = str(side.get("power_pool_correlation") or "").upper() == "FAIL"
+                _side_st = str(side.get("status") or "").upper()
+                if _ppc_fail or _side_st in {"NOT_ELIGIBLE", "FAIL"}:
+                    status = "REJECT"
+                elif bool(side.get("confirmed")):
                     status = "PASS"
                     evidence["ppa_refreshed_confirmed"] = True
-                elif str(side.get("status") or "").upper() == "NOT_ELIGIBLE":
-                    status = "REJECT"
     return {"status": status, "evidence": evidence}
 
 
@@ -236,13 +238,12 @@ def _ppa_dimension(
         }
     status = str(side.get("status") or "UNKNOWN").upper()
     confirmed = bool(side.get("confirmed"))
-    if confirmed:
-        state = "PASS"
-    elif status == "NOT_ELIGIBLE":
+    ppc_fail = str(side.get("power_pool_correlation") or "").upper() == "FAIL"
+    if ppc_fail or status in {"NOT_ELIGIBLE", "FAIL"}:
         state = "REJECT"
+    elif confirmed:
+        state = "PASS"
     else:
-
-
         state = "UNKNOWN"
     evidence: dict[str, Any] = {
         "channel": channel,
@@ -358,7 +359,23 @@ def _next_cmd(
     for dim in DIMENSIONS:
         if dim == "pc_sc":
             _ev = dims[dim].get("evidence") or {}
-            if _ev.get("needs_measurement") and str(dims[dim].get("status", "")).upper() != "PASS":
+            _pc_m = _as_number(_ev.get("prod_corr"))
+            _ppac_m = _as_number(_ev.get("power_pool_corr"))
+            _sc_m = _as_number(_ev.get("local_sc"))
+            _pc_lim = _as_number(_ev.get("pc_limit"))
+            _ppac_lim = _as_number(_ev.get("ppac_limit"))
+            _sc_lim = _as_number(_ev.get("sc_limit"))
+            _ch_m = str(_ev.get("channel") or "RA").upper()
+            _hard_corr_fail = (
+                (_pc_m is not None and _pc_lim is not None and _pc_m >= _pc_lim)
+                or (_ch_m == "PPA" and _ppac_m is not None and _ppac_lim is not None and _ppac_m >= _ppac_lim)
+                or (_sc_m is not None and _sc_lim is not None and _sc_m >= _sc_lim)
+            )
+            if (
+                not _hard_corr_fail
+                and _ev.get("needs_measurement")
+                and str(dims[dim].get("status", "")).upper() != "PASS"
+            ):
                 continue
         if str(dims[dim].get("status", "")).upper() in {"REJECT", "CLOSE", "FAIL"}:
             return "STOP_REJECTED"
@@ -417,9 +434,9 @@ def _next_cmd(
         )
 
 
+    if dims["ppa"]["status"] == "PENDING_REVIEW":
+        return "HUMAN_REVIEW_PENDING"
     if dims["ppa"]["status"] not in _NEUTRAL_OPTIONAL:
-
-
         return (
             f"uv run wqb review --refresh-ppa --live --alpha-id {alpha_id} "
             f"--campaign {d}"
@@ -501,8 +518,11 @@ def refresh_ppa_eligibility(
         out.update({"status": "UNKNOWN", "confirmed": False,
                     "error": f"{type(exc).__name__}: {exc}"})
         return out
+    _region = str(
+        (detail.get("settings") or {}).get("region") or detail.get("region") or ""
+    ).upper()
     payload = {**elig, "alpha_id": alpha_id, "channel": "PPA",
-               "refreshed": True}
+               "region": _region, "refreshed": True}
     for _k in ("check_triggered", "check_trigger_error"):
         if _k in out:
             payload[_k] = out[_k]

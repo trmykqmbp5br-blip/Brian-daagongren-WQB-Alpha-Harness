@@ -36,13 +36,18 @@ def _flip_variants(expr: str) -> set[str]:
     raw = str(expr or "").strip()
     if not raw:
         return set()
-    return {
+    variants = {
         _norm_expr(f"-({raw})"),
         _norm_expr(f"-{raw}"),
         _norm_expr(f"-1*({raw})"),
         _norm_expr(f"multiply(-1,{raw})"),
         _norm_expr(f"reverse({raw})"),
     }
+    if raw.startswith("-(") and raw.endswith(")"):
+        variants.add(_norm_expr(raw[2:-1]))
+    elif raw.startswith("-"):
+        variants.add(_norm_expr(raw[1:]))
+    return variants
 
 
 def _batch_sim_modes(campaign_dir: Path) -> dict[str, str]:
@@ -123,6 +128,12 @@ def build_action_queue(
     sim_modes = _batch_sim_modes(camp)
     audits_by_id = _existing_audits(camp)
     all_norm_exprs = {_norm_expr(r.get("expression", "")) for r in rows if r.get("expression")}
+    full_norm_exprs = {
+        _norm_expr(r.get("expression", ""))
+        for r in rows
+        if r.get("expression")
+        and sim_modes.get(str(r.get("alpha_id") or "").strip(), "") == "FULL"
+    }
 
 
     by_id: dict[str, dict[str, str]] = {}
@@ -161,8 +172,9 @@ def build_action_queue(
 
         if sh >= min_promote_sharpe:
             if sim_mode == "QUICK":
-                promote.append(item)
-            else:
+                if _norm_expr(expr) not in full_norm_exprs:
+                    promote.append(item)
+            elif sim_mode == "FULL":
                 missing_steps = [
                     step for step in ("end_gate", "selfcorr", "robust")
                     if step not in done_audits

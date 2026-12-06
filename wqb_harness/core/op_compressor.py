@@ -45,7 +45,7 @@ _EXEMPT_BACKFILL_OPS: frozenset[str] = frozenset({"ts_backfill", "group_backfill
 _GROUP_FIELD_NAMES: frozenset[str] = frozenset(
     {"market", "sector", "industry", "subindustry", "country", "exchange"}
 )
-_MONOTONIC_WRAPPERS: frozenset[str] = frozenset({"rank", "group_rank", "ts_rank", "quantile"})
+_MONOTONIC_WRAPPERS: frozenset[str] = frozenset({"rank", "group_rank", "quantile"})
 _REDUNDANT_INNER_SCALE_OPS: frozenset[str] = frozenset({"rank", "zscore", "scale", "normalize"})
 
 

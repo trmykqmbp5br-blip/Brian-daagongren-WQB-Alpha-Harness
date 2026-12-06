@@ -189,46 +189,38 @@ def _enforce_track_budget(
     used_key = "audit_used_legs" if use_audit else "used_legs"
     default_for_pool = reserve_cap if use_audit else default_cap
 
-    budget = _read_budget(camp)
-    existing = int(budget.get(cap_key, 0) or 0)
-    requested = int(max_legs) if max_legs is not None else default_for_pool
-    if requested <= 0:
-        requested = default_for_pool
+    with _campaign_write_lock(camp):
+        budget = _read_budget(camp)
+        existing = int(budget.get(cap_key, 0) or 0)
+        requested = int(max_legs) if max_legs is not None else default_for_pool
+        if requested <= 0:
+            requested = default_for_pool
 
-    if existing > 0:
+        if existing > 0:
+            if max_legs is not None and requested > existing:
+                return {
+                    "ok": False, "stage": "budget", "code": "BUDGET_ESCALATION_FORBIDDEN",
+                    "used_legs": int(budget.get(used_key, 0) or 0),
+                    "max_legs": existing, "requested_max_legs": requested,
+                    "pool": "audit" if use_audit else "discovery",
+                }
+            effective = existing
+        else:
+            effective = min(requested, default_for_pool)
+        budget[cap_key] = effective
 
+        if not use_audit:
+            budget["max_legs"] = effective
+        budget.setdefault("max_polish_legs_per_seed", default_polish)
+        budget.setdefault("used_legs", 0)
+        budget.setdefault("audit_used_legs", 0)
+        budget.setdefault("audit_max_legs", reserve_cap)
+        budget.setdefault("probe_legs", 0)
+        budget.setdefault("max_probe_legs", default_probe_cap)
 
-        if max_legs is not None and requested > existing:
-            return {
-                "ok": False, "stage": "budget", "code": "BUDGET_ESCALATION_FORBIDDEN",
-                "used_legs": int(budget.get(used_key, 0) or 0),
-                "max_legs": existing, "requested_max_legs": requested,
-                "pool": "audit" if use_audit else "discovery",
-            }
-
-
-
-
-
-
-
-        effective = existing
-    else:
-        effective = min(requested, default_for_pool)
-    budget[cap_key] = effective
-
-    if not use_audit:
-        budget["max_legs"] = effective
-    budget.setdefault("max_polish_legs_per_seed", default_polish)
-    budget.setdefault("used_legs", 0)
-    budget.setdefault("audit_used_legs", 0)
-    budget.setdefault("audit_max_legs", reserve_cap)
-    budget.setdefault("probe_legs", 0)
-    budget.setdefault("max_probe_legs", default_probe_cap)
-
-    if not dry_run:
-        _write_budget(camp, budget)
-    used = int(budget.get(used_key, 0) or 0)
+        if not dry_run:
+            _write_budget(camp, budget)
+        used = int(budget.get(used_key, 0) or 0)
 
 
 
@@ -435,6 +427,7 @@ def build_precheck_kwargs(
     mode: str | None = None,
     sim_mode_override: str | None = None,
     skip_history: bool = False,
+    channel: str = "RA",
 ) -> dict[str, Any]:
     """The ONE set of facts a precheck runs under (section 6.3).
 
@@ -453,7 +446,7 @@ def build_precheck_kwargs(
     """
     cfg = cfg if cfg is not None else load_settings()
 
-    settings = _settings_from_draft(draft, cfg)
+    settings = _settings_from_draft(draft, cfg, channel=channel)
     wanted_mode = settings.simulation_mode
     _override = str(sim_mode_override or "").strip().upper()
     if _override in {"QUICK", "FULL"}:
@@ -502,6 +495,7 @@ def run_sim(
     precheck_token: str | dict[str, Any] | None = None,
     token_channel: str = "RA",
     token_mode: str = "explore",
+    parent_alpha_id: str | None = None,
 ) -> dict[str, Any]:
     """Run one campaign batch end-to-end and return a compact summary.
 
@@ -536,6 +530,10 @@ def run_sim(
     batches_dir = camp / "batches"
     batches_dir.mkdir(parents=True, exist_ok=True)
     draft = json.loads(Path(draft_path).read_text(encoding="utf-8-sig"))
+    if parent_alpha_id and not draft.get("parent_alpha_id"):
+        draft["parent_alpha_id"] = str(parent_alpha_id)
+    if str(mode).strip().lower() == "probe" and str(draft.get("parent_alpha_id") or ""):
+        mode = "diagnose"
     expressions = _draft_expressions(draft)
 
 
@@ -589,11 +587,10 @@ def run_sim(
             or _sim_cfg.get(_cap_budget_key)
             or 8
         )
-        _prior = 0
-        if _parent_id:
-            _budget_doc = _read_budget(camp)
-            _by_parent = _budget_doc.get(_key) or {}
-            _prior = int(_by_parent.get(_parent_id, 0) or 0)
+        _parent_key = _parent_id or "__anonymous__"
+        _budget_doc = _read_budget(camp)
+        _by_parent = _budget_doc.get(_key) or {}
+        _prior = int(_by_parent.get(_parent_key, 0) or 0)
         if _prior + len(expressions) > _cap:
             _reject = {
                 "ok": False, "stage": "budget", "code": _code,
@@ -673,10 +670,7 @@ def run_sim(
 
     _pc = build_precheck_kwargs(
         draft, db=db, cfg=cfg, history_storage=history_storage, live=live,
-
-
-
-        mode=mode, sim_mode_override=sim_mode,
+        mode=mode, sim_mode_override=sim_mode, channel=channel,
     )
     report = precheck_batch(
         draft, channel=channel, cfg=cfg, allow_ppa_dual=allow_ppa_dual,
@@ -773,23 +767,29 @@ def run_sim(
     _slot_timeout_s = float((cfg.get("expression_gate") or {}).get("sim_slot_timeout_s", 120.0))
     _slots_needed = 2 if settings.region.upper() == "GLB" else 1
 
+    import threading as _threading
+
     _token_consumed = False
+    _token_lock = _threading.Lock()
 
     def _consume_token() -> None:
         """FIX(#1/#5): consume the one-time precheck token only after ALL gates
         (budget/pack/slot) have passed and the real submit is about to run.
         """
         nonlocal _token_consumed
-        if precheck_token is None or not live or _token_consumed:
+        if precheck_token is None or not live:
             return
-        from wqb_harness.core.precheck_token import verify_token
-        _ok, _reason = verify_token(
-            precheck_token, str(draft_path), channel=token_channel,
-            mode=token_mode, consume=True,
-        )
-        if not _ok:
-            raise RuntimeError(f"precheck token rejected at submit time: {_reason}")
-        _token_consumed = True
+        with _token_lock:
+            if _token_consumed:
+                return
+            from wqb_harness.core.precheck_token import verify_token
+            _ok, _reason = verify_token(
+                precheck_token, str(draft_path), channel=token_channel,
+                mode=token_mode, consume=True,
+            )
+            if not _ok:
+                raise RuntimeError(f"precheck token rejected at submit time: {_reason}")
+            _token_consumed = True
 
     def _submit_chunk(chunk: list[str]) -> list[SimResult]:
         """Submit one chunk under ``_slots_needed`` semaphore slot(s).
@@ -866,6 +866,7 @@ def run_sim(
                             item.md5, item.repaired_expression or item.expression,
                             fingerprint_db=fingerprint_db, settings=settings,
                             sim_mode=settings.simulation_mode,
+                            dataset_id=_dataset_id,
                         )
                     except Exception:
                         pass
@@ -877,33 +878,26 @@ def run_sim(
             )
         with _campaign_write_lock(camp):
             budget_now = _read_budget(camp)
-        if budget_now:
-
-            _used_key = "audit_used_legs" if _pool == "audit" else "used_legs"
-            budget_now[_used_key] = (
-                int(budget_now.get(_used_key, 0) or 0) + len(chunk_results)
-            )
-
-
-            if str(mode).strip().lower() == "probe" and not str(draft.get("parent_alpha_id") or ""):
-                budget_now["probe_legs"] = (
-                    int(budget_now.get("probe_legs", 0) or 0) + len(chunk_results)
+            if budget_now:
+                _used_key = "audit_used_legs" if _pool == "audit" else "used_legs"
+                budget_now[_used_key] = (
+                    int(budget_now.get(_used_key, 0) or 0) + len(chunk_results)
                 )
-
-
-
-
-            _account_key = {
-                "repair": "polish_legs_by_parent",
-                "diagnose": "diagnose_legs_by_parent",
-            }.get(str(mode))
-            if _account_key and _parent_alpha_id:
-                _by_parent = dict(budget_now.get(_account_key) or {})
-                _by_parent[_parent_alpha_id] = (
-                    int(_by_parent.get(_parent_alpha_id, 0) or 0) + len(chunk_results)
-                )
-                budget_now[_account_key] = _by_parent
-            with _campaign_write_lock(camp):
+                if str(mode).strip().lower() == "probe" and not str(draft.get("parent_alpha_id") or ""):
+                    budget_now["probe_legs"] = (
+                        int(budget_now.get("probe_legs", 0) or 0) + len(chunk_results)
+                    )
+                _account_key = {
+                    "repair": "polish_legs_by_parent",
+                    "diagnose": "diagnose_legs_by_parent",
+                }.get(str(mode))
+                if _account_key:
+                    _pkey = _parent_alpha_id or "__anonymous__"
+                    _by_parent = dict(budget_now.get(_account_key) or {})
+                    _by_parent[_pkey] = (
+                        int(_by_parent.get(_pkey, 0) or 0) + len(chunk_results)
+                    )
+                    budget_now[_account_key] = _by_parent
                 _write_budget(camp, budget_now)
         try:
             with _campaign_write_lock(camp):

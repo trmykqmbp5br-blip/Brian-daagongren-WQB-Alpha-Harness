@@ -634,6 +634,7 @@ def main(argv: list[str] | None = None) -> int:
                   and not getattr(args, "no_history", False)), mode=_pmode,
             sim_mode_override=getattr(args, "sim_mode", None),
             skip_history=bool(getattr(args, "no_history", False)),
+            channel=args.channel,
         )
         _sim_mode = getattr(args, "sim_mode", None) or _pc["sim_mode"]
         report = precheck_from_file(
@@ -792,7 +793,9 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"sim FAILED stage=precheck_token reason={_reason}", file=sys.stderr)
                 return 1
 
-        _inject_parent(args.draft, getattr(args, "parent_alpha_id", None))
+        _parent_arg = getattr(args, "parent_alpha_id", None)
+        if not _tok:
+            _inject_parent(args.draft, _parent_arg)
         result = run_sim(
             args.campaign, args.draft,
             channel=args.channel,
@@ -806,6 +809,7 @@ def main(argv: list[str] | None = None) -> int:
             precheck_token=_tok if _live else None,
             token_channel=args.channel,
             token_mode=getattr(args, "mode", "probe"),
+            parent_alpha_id=_parent_arg,
         )
         if result.get("stage") == "budget":
             print(f"sim BUDGET {result.get('code')} "
@@ -918,7 +922,7 @@ def main(argv: list[str] | None = None) -> int:
                     file=sys.stderr,
                 )
             args.campaign = None
-        if (not sims and cmd in {"screen", "prune", "end-gate", "selfcorr", "evidence"}
+        if (not sims and cmd in {"screen", "prune", "end-gate", "selfcorr", "prodcorr", "evidence"}
                 and getattr(args, "campaign", None)):
             _want = str(getattr(args, "alpha_id", None) or "")
             _batches = sorted((Path(args.campaign) / "batches").glob("batch_*_results.json"))
@@ -932,7 +936,7 @@ def main(argv: list[str] | None = None) -> int:
                     for _rec in (_payload.get("results", []) if isinstance(_payload, dict) else []):
                         if str(_rec.get("alpha_id")) == _want:
                             _hits.append(SimResult.model_validate(_rec))
-                if not _hits:
+                if not _hits and cmd != "prodcorr":
                     print(f"gate: alpha_id={_want} not found in campaign batches", file=sys.stderr)
                     return 2
                 sims = _hits[:1]
@@ -1023,10 +1027,7 @@ def main(argv: list[str] | None = None) -> int:
                 from wqb_harness.state_gov import os_book_verified_empty
 
                 _verified_empty = bool(
-                    not os_pnls and sims and (
-                        os_book_verified_empty(str(sims[0].settings.region))
-                        or _SM(config=_ls()).get_all_os_pnls()
-                    )
+                    not os_pnls and sims and os_book_verified_empty(str(sims[0].settings.region))
                 )
                 result = qg.selfcorr(
                     sims[0], os_pnls,
@@ -1302,17 +1303,21 @@ def main(argv: list[str] | None = None) -> int:
 
 
             if cmd == "screen":
+                from wqb_harness.core.task_exchange import verify_signed_audit as _vsa_ppa
+
                 for _aid, _row in rows_by_aid.items():
                     _ppa = _row.get("ppa_eligibility")
                     if not isinstance(_ppa, dict):
                         continue
-                    _side = {**_ppa, "alpha_id": _aid, "refreshed": True}
+                    _ppa_path = audits / f"ppa_eligibility_{_aid}.json"
+                    _prev_ok, _prev_doc, _ = _vsa_ppa(_ppa_path)
+                    if _prev_ok and isinstance(_prev_doc, dict) and _prev_doc.get("refreshed") is True:
+                        continue
+                    _side = {**_ppa, "alpha_id": _aid, "refreshed": False}
                     _side["channel"] = str(
                         result.get("channel") or "PPA"
                     ).upper()
-                    write_signed_audit(
-                        audits / f"ppa_eligibility_{_aid}.json", _side,
-                    )
+                    write_signed_audit(_ppa_path, _side)
         _pc_tier = result.get("pc_tier")
         _pc_action = result.get("pc_action")
         _pc_line = (
@@ -1590,6 +1595,7 @@ def main(argv: list[str] | None = None) -> int:
         _pc = _build_pc(
             _draft_doc, db=getattr(args, "db", None), cfg=_cfg,
             live=bool(args.live), mode=_pmode, sim_mode_override=getattr(args, "sim_mode", None),
+            channel=args.channel,
         )
         _strict = _pmode in {"explore", "repair"} and not bool(_draft_doc.get("radar"))
         report = precheck_from_file(

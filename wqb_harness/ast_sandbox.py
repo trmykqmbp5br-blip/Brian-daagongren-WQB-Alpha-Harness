@@ -324,6 +324,7 @@ def skeleton_hash(expression: str, settings: Any | None = None) -> str:
 def record_fingerprint(
     md5: str, expression: str, *, fingerprint_db: str | Path | None = None,
     settings: Any | None = None, sim_mode: str = "FULL",
+    dataset_id: str | None = None,
 ) -> None:
     """Persist BOTH fingerprint layers after a REAL simulation is submitted.
 
@@ -354,6 +355,14 @@ def record_fingerprint(
             )
         except Exception:
             pass
+        if dataset_id:
+            try:
+                from wqb_harness.core.optimization_guard import (
+                    expression_topology_skeleton as _topo,
+                )
+                _bump_dataset_topology(conn, str(dataset_id), [_topo(expression)])
+            except Exception:
+                pass
         conn.commit()
     finally:
         conn.close()
@@ -1233,8 +1242,8 @@ def precheck_batch(
                 repaired_expression=repaired if repaired != expr else "",
                 errors=errors, warnings=warnings, md5=md5,
                 route_hint=_route_hint if ok else "",
-                hypothesis=_hypothesis_text(item_metas[idx - 1])
-                if idx - 1 < len(item_metas) else "",
+                hypothesis=_hypothesis_text(item_metas[idx])
+                if idx < len(item_metas) else "",
             ))
             if ok and persist:
                 conn.execute(

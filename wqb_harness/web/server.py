@@ -1082,6 +1082,7 @@ def make_handler(ctx: HarnessAppContext) -> type[BaseHTTPRequestHandler]:
                                     desc = _custom[:295]
                                 outcomes = submit_authorized_alphas(
                                     adapter, storage, [aid], authorized=True,
+                                    allow_ppa_route=(_channel == "PPA"),
                                     description=desc, cfg=ctx.cfg,
                                     classifications=classes, region_by_alpha=reg_of,
                                 )
