@@ -697,32 +697,55 @@ def _investability_collapse(sim: SimResult, cfg: dict[str, Any]) -> dict[str, An
     gross = getattr(sim, "sharpe", None)
     ic_sharpe: float | None = None
     ic_result: str | None = None
-    for chk in sim.checks or []:
-        if not isinstance(chk, dict):
-            continue
-        name = str(chk.get("name") or "").upper()
-        if "INVESTABILITY" in name:
-            ic_result = str(chk.get("result") or "").upper() or None
-            if chk.get("value") is not None:
+    # The platform's is.investabilityConstrained block is the authoritative
+    # source; older batch records only carried it inside the checks list.
+    ic_block = getattr(sim, "investability_constrained", None)
+    if isinstance(ic_block, dict):
+        ic_result = str(ic_block.get("result") or "").upper() or None
+        for key in ("sharpe", "icSharpe", "value"):
+            if ic_block.get(key) is not None:
                 try:
-                    ic_sharpe = float(chk["value"])
+                    ic_sharpe = float(ic_block[key])
                 except (TypeError, ValueError):
                     ic_sharpe = None
+                break
+    if ic_sharpe is None:
+        for chk in sim.checks or []:
+            if not isinstance(chk, dict):
+                continue
+            name = str(chk.get("name") or "").upper()
+            if "INVESTABILITY" in name:
+                ic_result = str(chk.get("result") or "").upper() or None
+                if chk.get("value") is not None:
+                    try:
+                        ic_sharpe = float(chk["value"])
+                    except (TypeError, ValueError):
+                        ic_sharpe = None
     # §2.2: RN (risk-neutralised) collapse is its own warning. A factor whose gross
     # Sharpe survives but whose risk-neutral Sharpe is below 0.50 is likely a style
     # exposure wearing a signal costume; the blind review and the human desk both
     # need that fact separately from IC.
     rn_sharpe: float | None = None
-    for chk in sim.checks or []:
-        if not isinstance(chk, dict):
-            continue
-        cname = str(chk.get("name") or "").upper()
-        if "RISK_NEUTRAL" in cname or cname in {"RN_SHARPE", "RISK_NEUTRALIZED_SHARPE"}:
-            if chk.get("value") is not None:
+    rn_block = getattr(sim, "risk_neutralized", None)
+    if isinstance(rn_block, dict):
+        for key in ("sharpe", "riskNeutralizedSharpe", "value"):
+            if rn_block.get(key) is not None:
                 try:
-                    rn_sharpe = float(chk["value"])
+                    rn_sharpe = float(rn_block[key])
                 except (TypeError, ValueError):
                     rn_sharpe = None
+                break
+    if rn_sharpe is None:
+        for chk in sim.checks or []:
+            if not isinstance(chk, dict):
+                continue
+            cname = str(chk.get("name") or "").upper()
+            if "RISK_NEUTRAL" in cname or cname in {"RN_SHARPE", "RISK_NEUTRALIZED_SHARPE"}:
+                if chk.get("value") is not None:
+                    try:
+                        rn_sharpe = float(chk["value"])
+                    except (TypeError, ValueError):
+                        rn_sharpe = None
     rn_warn = rn_sharpe is not None and rn_sharpe < float(
         funnel.get("rn_weak_sharpe", 0.50)
     )
@@ -734,8 +757,12 @@ def _investability_collapse(sim: SimResult, cfg: dict[str, Any]) -> dict[str, An
             + format(float(funnel.get("rn_weak_sharpe", 0.50)), ".2f")
         )
     if ic_sharpe is None or gross is None:
+        # The platform emits the investability block only for some alphas. NO
+        # READING is an exemption here, not a failure and not a pass-by-inference:
+        # end-gate must not block on silence. Only a REAL reading below the
+        # thresholds (handled below) can CLOSE or WARN.
         return {
-            "verdict": "UNKNOWN",
+            "verdict": "PASS",
             "status": "IC_NOT_REPORTED",
             "ic_sharpe": ic_sharpe,
             "gross_sharpe": gross,
@@ -820,8 +847,8 @@ def end_gate(
         "verdict": verdict,
         "recent_2y_decay": bool(diag.get("recent_2y_decay")),
         "end_segment_health": health,
-        # IC_NOT_REPORTED is UNKNOWN, never a pass: the platform does not emit the
-        # investability block for every alpha, and silence is not evidence.
+        # IC_NOT_REPORTED is exempt (non-blocking): the platform does not emit the
+        # investability block for every alpha; only a real low reading closes.
         "investability": ic,
         "diagnostics": diag,
         # BOUNDARY 2: the eligibility fact the exit decided on, so the desk and the

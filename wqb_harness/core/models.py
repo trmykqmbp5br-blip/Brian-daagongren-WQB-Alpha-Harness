@@ -92,6 +92,10 @@ class SimResult(BaseModel):
     # Only submitted alphas carry them; unsubmitted ones legitimately stay None.
     self_corr: float | None = None
     prod_corr: float | None = None
+    # Platform investability / risk-neutralisation diagnostics (is.* blocks).
+    # Both are optional; the platform only emits them on some alphas.
+    investability_constrained: dict | None = None
+    risk_neutralized: dict | None = None
     checks: list[dict[str, Any]] = Field(default_factory=list)
     # §2.1: the platform's own eligibility verdict. `MATCHES_THEMES` only says the
     # alpha geometrically matched a theme; PPA eligibility is decided by

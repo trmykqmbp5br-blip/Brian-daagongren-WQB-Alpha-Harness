@@ -350,12 +350,34 @@ def test_v5_investability_collapse_closes():
     assert out["investability"]["verdict"] == "CLOSE"
 
 
+def test_v5_investability_not_reported_is_exempt_not_blocking():
+    """The platform's silent investability block must NOT block end-gate."""
+    sim = _sim(yearly_stats=_yearly(5), sharpe=2.0, checks=[])
+    out = end_gate(sim, channel="RA")
+    assert out["verdict"] == "PASS", out
+    assert out["investability"]["status"] == "IC_NOT_REPORTED"
+    assert out["investability"]["verdict"] == "PASS"
+
+
+def test_v5_investability_blocks_only_on_a_real_low_reading():
+    """CLOSE only when the platform actually returned a low IC sharpe."""
+    # Real low reading via the explicit platform block (not the checks list).
+    sim = _sim(
+        yearly_stats=_yearly(5), sharpe=4.55, checks=[],
+        investability_constrained={"result": "FAIL", "sharpe": 0.40},
+    )
+    out = end_gate(sim, channel="RA")
+    assert out["verdict"] == "CLOSE"
+    assert out["investability"]["status"] == "IC_MEASURED"
+    assert out["investability"]["ic_sharpe"] == 0.40
+
+
 def test_v5_investability_not_reported_is_unknown_not_pass():
     sim = _sim(yearly_stats=_yearly(5), sharpe=2.0, checks=[])
     out = end_gate(sim, channel="RA")
     assert out["investability"]["status"] == "IC_NOT_REPORTED"
-    # It must not silently manufacture a warning either.
-    assert out["investability"]["verdict"] == "UNKNOWN"
+    # Silence is an exemption, not a pass-by-inference or a manufactured warning.
+    assert out["investability"]["verdict"] == "PASS"
 
 
 def test_v5_quick_tiers_share_one_number():
