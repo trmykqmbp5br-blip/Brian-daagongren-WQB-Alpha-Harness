@@ -29,9 +29,9 @@ uv run wqb state verify-current --campaign campaigns/<id>    # 校验 SHA256 后
   每条赛道独立 `budget.max_legs`（不再均分），并行派生独立子代理跑完单赛道内环；主会话只汇总最终表，不亲自调 `wqb sim`。
 
 ## 收尾（主控串行独占，矿工不做）
-1. 跨支线聚类：`uv run wqb gate prune --campaigns <d1> <d2> ...`（|corr|≥0.90 同簇只留最强冠军）。
+1. 跨支线聚类：`uv run wqb gate prune --campaigns <d1> <d2> ...`（|corr|≥0.90 同簇只留最强冠军）。聚簇后先过 `gate pc-preflight`，再按 `rank_score` 从高到低排序，只从顶部取候选。
 2. 串行 `gate prodcorr --live --lock-timeout 60`：超时 exit `75` `PRODCORR_LOCK_BUSY` →
-   记录 `retry_after_s` 后延后重试，**绝不当成 REJECT**，也绝不把矿工挂起等锁。
+   记录 `retry_after_s` 后延后重试，**绝不当成 REJECT**，也绝不把矿工挂起等锁。凑够当日提交目标（4–6 条且彼此本地互相关 < 0.50）即停，**严禁**把剩余备选全量刷完。
 3. 黑盒盲审：`uv run wqb skeptic --alpha-id <ID> --campaign <dir>`（exit 3 = 后端不可用，保持红灯）。
 4. 串行回写知识库：`wqb state kb-append ...`（矿工只写本战役 `session_summary.md`）。
 
