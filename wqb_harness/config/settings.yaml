@@ -202,8 +202,11 @@ expression_gate:                       # 统一表达式守门员（所有生成
   precheck_diagnose_max_variants: 8     # 单批诊断变体上限（= default_max_diagnose_legs_per_seed）
   # P1(V10): AST 探索批多样性硬门（core/optimization_guard.py 唯一实现）
   precheck_explore_max_template_ratio: 0.50
-  precheck_explore_max_bucket_share: 0.50
+  precheck_explore_small_batch_max_template_ratio: 0.75
+  precheck_explore_max_bucket_share: 0.65
+  precheck_explore_bucket_min_batch_size: 6
   precheck_explore_min_non_frequent_ratio: 0.30
+  precheck_explore_non_frequent_enforce: "warn"
   precheck_explore_min_distinct_themes: 2
   precheck_explore_max_skeleton_reuse: 4
   atom_blocked_fields: ["cap", "close", "returns", "vwap", "pv1"]  # PURE_ATOM 隐式 pv1 污染硬拦

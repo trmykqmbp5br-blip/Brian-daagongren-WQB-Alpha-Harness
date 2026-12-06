@@ -54,6 +54,7 @@ class CacheMixin:
                     fid,
                     str(f.get("type") or "MATRIX").upper(),
                     float(f["coverage"]) if f.get("coverage") is not None else None,
+                    float(f["dateCoverage"]) if f.get("dateCoverage") is not None else None,
                     str(f.get("description") or ""),
                     cat_str,
                     int(f["userCount"]) if f.get("userCount") is not None else None,
@@ -67,12 +68,13 @@ class CacheMixin:
         sql = """
         INSERT INTO datafields_cache (
             region, delay, universe, instrument_type, dataset_id, field_id,
-            field_type, coverage, description, category, user_count, alpha_count,
+            field_type, coverage, date_coverage, description, category, user_count, alpha_count,
             pyramid_multiplier, raw_json, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
         ON CONFLICT(region, delay, universe, instrument_type, dataset_id, field_id) DO UPDATE SET
             field_type = excluded.field_type,
             coverage = excluded.coverage,
+            date_coverage = excluded.date_coverage,
             description = excluded.description,
             category = excluded.category,
             user_count = excluded.user_count,
@@ -99,6 +101,9 @@ class CacheMixin:
             updated_at = CURRENT_TIMESTAMP
         """
         with self._connect() as conn:
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(datafields_cache)").fetchall()}
+            if "date_coverage" not in cols:
+                conn.execute("ALTER TABLE datafields_cache ADD COLUMN date_coverage REAL")
             conn.executemany(sql, rows)
             conn.execute(snap_sql, (reg, d, univ, inst, dataset_id, exp_cnt, len(rows), sha, is_comp))
         return len(rows)

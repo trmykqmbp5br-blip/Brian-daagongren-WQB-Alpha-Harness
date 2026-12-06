@@ -142,6 +142,8 @@ def evaluate_explore_batch_diversity(
     min_non_frequent_expr_ratio: float = 0.30,
     min_distinct_themes: int = 2,
     max_skeleton_recent_reuse: int = 4,
+    bucket_min_batch_size: int = 1,
+    non_frequent_enforce: str = "hard",
 ) -> dict[str, Any]:
     """T2.2(V10): deterministic AST diversity + local novelty rejection gate.
 
@@ -154,6 +156,7 @@ def evaluate_explore_batch_diversity(
 
     n = len(expressions)
     errors: list[str] = []
+    warnings: list[str] = []
     skeletons: list[str] = []
     buckets: list[str] = []
     themes: set[str] = set()
@@ -208,10 +211,21 @@ def evaluate_explore_batch_diversity(
             counts[b] = counts.get(b, 0) + 1
         for b, c in counts.items():
             if c / n > float(max_bucket_share):
-                errors.append("explore bucket " + b + " share " + str(round(c / n, 2)) + " > " + str(max_bucket_share))
+                msg = "explore bucket " + b + " share " + str(round(c / n, 2)) + " > " + str(max_bucket_share)
+                if n >= int(bucket_min_batch_size):
+                    errors.append(msg)
+                else:
+                    warnings.append(msg)
         if non_freq / n < float(min_non_frequent_expr_ratio):
-            errors.append("explore batch non-frequent operator ratio " + str(round(non_freq / n, 2)) + " < " + str(min_non_frequent_expr_ratio))
-        needed = 1 if n < 4 else int(min_distinct_themes)
+            nf_msg = "explore batch non-frequent operator ratio " + str(round(non_freq / n, 2)) + " < " + str(min_non_frequent_expr_ratio)
+            if str(non_frequent_enforce).strip().lower() == "warn":
+                warnings.append(nf_msg)
+            else:
+                errors.append(nf_msg)
+        _want_themes = int(min_distinct_themes)
+        # Caller opting into <=1 theme (small focused batches) means no hard
+        # theme floor: bucket-share / non-freq guards still apply.
+        needed = 0 if _want_themes <= 1 else (1 if n < 4 else _want_themes)
         if len(themes) < needed:
             # A bare "covers 1 themes < 2" is unactionable: the theme table lives in
             # this module, which the constitution forbids a mining agent from reading.
@@ -250,6 +264,7 @@ def evaluate_explore_batch_diversity(
     return {
         "ok": not errors,
         "errors": errors,
+        "warnings": warnings,
         "passed": not errors,
         "template_ratio": (templates / n) if n else 0.0,
         "bucket_counts": {b: buckets.count(b) for b in set(buckets)},

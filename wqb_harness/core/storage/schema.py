@@ -158,6 +158,7 @@ CREATE TABLE IF NOT EXISTS datafields_cache (
     field_id TEXT NOT NULL,
     field_type TEXT NOT NULL DEFAULT 'MATRIX',
     coverage REAL,
+    date_coverage REAL,
     description TEXT NOT NULL DEFAULT '',
     category TEXT NOT NULL DEFAULT '',
     user_count INTEGER,

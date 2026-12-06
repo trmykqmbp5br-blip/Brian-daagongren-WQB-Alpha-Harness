@@ -913,6 +913,20 @@ def register(subparsers: object) -> None:
                     help="Override datafields_cache.stale_days (default from settings.yaml)")
     sf.add_argument("--dry-run", action="store_true", help="Plan only: touch nothing")
     so = ss.add_parser("sync-os", help="Incrementally sync submitted OS alphas into os_alphas_pnl (0 sim quota)")
+    ef = ss.add_parser("export-field-index", help="Export per-dataset Field Evidence Pack JSON from datafields_cache")
+    ef.add_argument("--region", required=True)
+    ef.add_argument("--delay", type=int, default=1)
+    ef.add_argument("--universe", required=True)
+    ef.add_argument("--dataset", required=True)
+    ef.add_argument("--db", default=None, help="Optional SQLite path (defaults to wqb_state.db)")
+    ef.add_argument("--out-dir", default=None, help="Optional output root (defaults to data/field_profiles)")
+    mt = ss.add_parser("merge-field-taxonomy", help="Verifier-validate and merge semantic categories JSON into a field profile")
+    mt.add_argument("--profile", required=True, help="Path to exported dataset profile JSON")
+    mt.add_argument("--taxonomy", required=True, help="Path to Producer/Verifier categories JSON")
+    sfi = ss.add_parser("show-field-index", help="Context-safe two-stage reader: directory first, then --category slice")
+    sfi.add_argument("--profile", required=True, help="Path to dataset profile JSON")
+    sfi.add_argument("--category", default=None, help="Optional category name to slice field details")
+    sfi.add_argument("--crowding", default=None, choices=("virgin", "low", "medium", "crowded"))
     so.add_argument("--regions", nargs="*", default=None,
                     help="Regions to sync (default: every region in settings.yaml -> regions)")
     so.add_argument("--stale-days", type=int, default=7,
@@ -1185,6 +1199,42 @@ def dispatch(args: object) -> int:
         return _cli_sync_os(args)
     if cmd == "sync-operators":
         return _cli_sync_operators(args)
+    if cmd == "export-field-index":
+        from wqb_harness.core.field_profiler import export_dataset_profile
+        try:
+            res = export_dataset_profile(
+                region=args.region, delay=args.delay, universe=args.universe,
+                dataset_id=args.dataset, db_path=args.db, out_dir=args.out_dir,
+            )
+        except (FileNotFoundError, ValueError) as exc:
+            print(f"state export-field-index FAILED: {exc}", file=sys.stderr)
+            return 1
+        s = res["summary"]
+        print(
+            f"export-field-index path={res['profile_path']} fields={s['total_fields']} "
+            f"matrix={s['matrix_count']} vector={s['vector_count']} blue_ocean={s['blue_ocean_count']}"
+        )
+        return 0
+    if cmd == "merge-field-taxonomy":
+        from wqb_harness.core.field_profiler import merge_field_taxonomy
+        res = merge_field_taxonomy(args.profile, args.taxonomy)
+        if not res.get("ok"):
+            print(f"state merge-field-taxonomy FAILED: {res.get('errors')}", file=sys.stderr)
+            return 1
+        print(
+            f"merge-field-taxonomy ok=True categories={res['categories']} "
+            f"fields_covered={res['fields_covered']} path={res['profile_path']}"
+        )
+        return 0
+    if cmd == "show-field-index":
+        from wqb_harness.core.field_profiler import read_profile_slice
+        try:
+            out = read_profile_slice(args.profile, category=args.category, crowding=args.crowding)
+        except (OSError, ValueError, KeyError) as exc:
+            print(f"state show-field-index FAILED: {exc}", file=sys.stderr)
+            return 1
+        print(json.dumps(out, ensure_ascii=False, indent=2))
+        return 0
     if cmd == "sync-fields":
         from wqb_harness.core.auth import create_session_cached
         from wqb_harness.core.config import load_settings
