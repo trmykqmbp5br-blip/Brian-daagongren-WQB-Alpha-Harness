@@ -639,6 +639,44 @@ def test_bug03_prodcorr_lock_headers_and_no_overwrite_future_slot(tmp_path: Path
     assert lock._read_last_timestamp() == pytest.approx(future_ts)
 
 
+def test_prodcorr_lock_empty_headers_do_not_leave_long_cooldown(tmp_path: Path) -> None:
+    """A normal 200 with no rate-limit headers must NOT keep a 300s dead lock."""
+    clock = [1000.0]
+    lock = ProdCorrLock(
+        lock_path=tmp_path / "pc_empty.lock", cooldown_seconds=300.0,
+        min_remaining_buffer=3, adaptive_min_spacing_s=1.5,
+        time_fn=lambda: clock[0], sleep_fn=lambda s: None,
+    )
+    assert lock.acquire() == pytest.approx(0.0)
+    # Old behaviour: returned None and left the 300s physical cooldown intact.
+    waited = lock.update_from_headers({})
+    assert waited is not None and waited <= 10.0
+    clock[0] += 11.0
+    assert lock.acquire() == pytest.approx(0.0)
+
+
+def test_prodcorr_lock_slow_breaker_needs_3_samples_and_no_double_count(tmp_path: Path) -> None:
+    """One 1s sample must not trip the breaker; when it trips, total wait == cooldown."""
+    clock = [2000.0]
+    lock = ProdCorrLock(
+        lock_path=tmp_path / "pc_breaker.lock", cooldown_seconds=60.0,
+        time_fn=lambda: clock[0], sleep_fn=lambda s: None,
+    )
+    cfg = {"prodcorr_funnel": {"slow_response_multiplier": 2.5,
+                               "slow_response_min_s": 8.0,
+                               "slow_response_cooldown_s": 60.0}}
+    # First sample 1s: no breaker (history was empty).
+    assert lock.record_latency(1.0, cfg=cfg) is False
+    # Second sample 30s against a single 1s history: still must NOT trip.
+    assert lock.record_latency(30.0, cfg=cfg) is False
+    # Two more normal samples, then a genuine outlier on a >=3 history.
+    assert lock.record_latency(28.0, cfg=cfg) is False
+    assert lock.record_latency(30.0, cfg=cfg) is False
+    assert lock.record_latency(120.0, cfg=cfg) is True
+    # next reserve() must wait EXACTLY 60s, not 60 + 60 from double counting.
+    assert lock.reserve()[0] == pytest.approx(60.0)
+
+
 def test_bug03b_adapter_forwards_adaptive_corr_settings(tmp_path: Path) -> None:
     cfg = load_settings()
     cfg["correlation"] = {

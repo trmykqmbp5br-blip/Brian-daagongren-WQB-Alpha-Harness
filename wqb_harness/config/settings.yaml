@@ -263,8 +263,8 @@ prodcorr_funnel:                       # Gap 4: ProdCorr 四级漏斗（零额�
   batch_cluster_corr: 0.90             # 同批候选 |corr|>=0.90 聚类，每簇 1 名代表查 PC
   pc_lower_bound_ceiling: 0.70         # 三角不等式下限超过此值跳过平台 PC
   slow_response_multiplier: 2.5        # 单次耗时 >2.5x 中位数触发熔断
-  slow_response_min_s: 8.0             # 且 >8 秒才熔断
-  slow_response_cooldown_s: 300        # 熔断休眠秒数
+  slow_response_min_s: 120.0           # 平台正常回源均值 ~94s；单条 >120s 才算异常慢
+  slow_response_cooldown_s: 120        # 慢响应熔断休眠秒数
   max_consecutive_failures: 5          # 连续失败放弃阈值
   pa_submit_corr_flags: {"RA": 0.70, "PPA": 0.50}  # 提交后自动标红阈值
   pc_repair_micro_max: 0.75      # [0.70, 0.75): 允许门控/运算微调或同簇补测 1 个备胎
@@ -299,7 +299,7 @@ correlation:
   self_corr_strict_seen_field: 0.40    # [内部更严：seen 字段自相关上限] 历史已提交字段严控在 0.40
   prod_corr_max: 0.70                  # 严格生产相关性上限
   prod_corr_blue_flag: 0.75            # 标蓝存档宽松上限
-  prod_corr_cooldown_seconds: 30       # ProdCorr 跨进程物理冷却时间（秒）；实测无 429 时 300s 硬锁空转，降到 30s
+  prod_corr_cooldown_seconds: 15       # 正常无 429 时的默认安全间隔（社区实测 10-15s）；遇 429 由 Retry-After 接管长退避
   min_remaining_buffer: 3              # RateLimit-Remaining 高于此值时走自适应最小间隔，低于则等待 RateLimit-Reset
   adaptive_min_spacing_s: 1.5          # 配额充裕时的自适应最小间隔（秒），远小于 300s 硬冷却
   pnl_rolling_years: 4                 # 本地 SelfCorr 滚动计算年数

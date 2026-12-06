@@ -137,7 +137,7 @@ def test_corr_single_layer_backoff_no_nested_poll() -> None:
 
     out = get_prod_corr(_Http(), "A123", max_wait_s=120.0)
     assert out == {"max": 0.42}
-    assert sleeps == [3.0, 5.0]
+    assert sleeps == [2.0, 3.0]
     assert len(calls) == 3
     assert all("correlations/prod" in c for c in calls)
 
@@ -161,6 +161,29 @@ def test_corr_poll_exhausts_budget_gracefully() -> None:
     # so the caller can still decide UNMEASURED.
     assert payload == {"records": []}
     assert get_self_corr(_Http(), "A", max_wait_s=30.0) == {"records": []}
+
+
+def test_corr_poll_honours_lowercase_retry_after_header() -> None:
+    """A server sending lowercase "retry-after" must not fall back to backoff."""
+    from wqb_harness.core import brain_api
+
+    responses = [
+        _Resp({"records": []}, headers={"retry-after": "2"}),
+        _Resp({"max": 0.44}),
+    ]
+    sleeps: list[float] = []
+
+    class _Http:
+        _sleep = staticmethod(lambda s: sleeps.append(s))
+
+        def get(self, url: str, **kw: Any) -> _Resp:
+            return responses.pop(0)
+
+    payload, _ = brain_api._poll_until_payload(
+        _Http(), "/alphas/A/correlations/prod", max_wait_s=30.0,
+    )
+    assert payload == {"max": 0.44}
+    assert sleeps == [2.0]
 
 
 def test_adapter_passes_shared_corr_timeout() -> None:

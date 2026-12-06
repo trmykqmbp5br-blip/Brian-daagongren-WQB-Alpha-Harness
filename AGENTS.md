@@ -152,8 +152,7 @@ Python 进程内黑盒执行（`skeptic_pack` 零 IS 数字发 LLM，`skeptic_ev
   单数据集/单区域占比 ≤30%。
 
 ### 4.4 进程锁 / 并发 / 检索（细节见 `docs/OPERATIONS.md`）
-- ProdCorr 单并发：`.state/pc_rate_limit.lock` 300s 自旋；须先过 `pre_pc_end_gate` 且
-  `localSC <= 0.50`。超时 exit `75` = 槽位忙（延后重试），**不是对 Alpha 的裁决**。
+- **ProdCorr 固定单并发串行**（禁串行仅针对 `sim`，不含 PC）：`ProdCorrLock` 按 `settings.yaml` 自适应间隔，遇 429 遵 `Retry-After`；超时 exit `75` 仅延后重试，非 REJECT。
 - 并发由 `SimSlotSemaphore`（8 槽 / GLB 4 槽）+ 动态 429 控制器统一排队；规则层不写死矿工数。
 - 知识检索：`kb search --top 7 --explore 3` 只打单行表，正文按帖号 `kb get <id> --lines 1:80`。
 
