@@ -58,4 +58,5 @@ if exist "%_STAMP%" (
 )
 echo %_TODAY%>"%_STAMP%"
 "%PY%" -X utf8 -m wqb_harness.cli state sync-fields --targets USA/1/TOP3000,DEU/1/TOP500,DEU/0/TOP500,EUR/1/TOP800 --stale-days 7
+"%PY%" -X utf8 -m wqb_harness.cli state sync-os --stale-days 7
 goto :eof
