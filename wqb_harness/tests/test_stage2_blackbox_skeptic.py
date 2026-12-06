@@ -220,6 +220,70 @@ def test_cli_skeptic_honours_the_explicit_test_switch(tmp_path, monkeypatch, cap
     assert (camp / "audits" / "skeptic_verdict_A1.json").is_file()
 
 
+# --- Reviewer transport: --pack-only + --reviewer-mode subagent -----------
+
+def test_skeptic_subagent_verdict_with_correct_pack_hash_is_signed(tmp_path, monkeypatch, capsys):
+    """A subagent verdict that echoes the real pack hash passes and carries transport."""
+    from wqb_harness.cli import main
+
+    monkeypatch.delenv("WQB_ALLOW_OFFLINE_SKEPTIC_MOCK", raising=False)
+    camp = _rich_campaign(tmp_path)
+    # Step 1: pack-only writes the pack and prints its hash.
+    rc = main(["skeptic", "--alpha-id", "A1", "--campaign", str(camp),
+               "--pack-only", "--json"])
+    out = capsys.readouterr().out
+    assert rc == 0
+    payload = json.loads(out)
+    pack_path = Path(payload["pack_path"])
+    assert pack_path.is_file()
+    pack_hash = payload["pack_sha256"]
+
+    # Step 2: subagent returns a verdict echoing that exact hash, no test switch.
+    verdict = _verdict_json(pack_sha256=pack_hash)
+    vf = tmp_path / "subagent_verdict.json"
+    vf.write_text(json.dumps(verdict, ensure_ascii=False), encoding="utf-8")
+    rc = main(["skeptic", "--alpha-id", "A1", "--campaign", str(camp),
+               "--verdict-file", str(vf), "--reviewer-mode", "subagent"])
+    capsys.readouterr()
+    assert rc == 0
+
+    signed_path = camp / "audits" / "skeptic_verdict_A1.json"
+    assert signed_path.is_file()
+    ok, doc, _ = verify_signed_audit(signed_path)
+    assert ok is True
+    assert str(doc.get("verdict", "")).upper() == "PASS"
+    assert doc.get("review_transport") == "harness_subagent"
+    assert doc.get("pack_sha256") == pack_hash
+    # Confirmation desk surfaces the transport in its evidence.
+    card = build_health_card("A1", camp)
+    assert card["dimensions"]["skeptic"]["status"] == "PASS"
+    assert card["dimensions"]["skeptic"]["evidence"]["review_transport"] == "harness_subagent"
+
+
+@pytest.mark.parametrize("mutate", ["bad_hash", "vague_risks"])
+def test_skeptic_subagent_rejects_bad_hash_or_vague_risks(
+    tmp_path, monkeypatch, capsys, mutate,
+):
+    """A wrong hash or non-concrete risks is hard-rejected (exit 1), never signed."""
+    from wqb_harness.cli import main
+
+    monkeypatch.delenv("WQB_ALLOW_OFFLINE_SKEPTIC_MOCK", raising=False)
+    camp = _rich_campaign(tmp_path)
+    pack = pack_from_disk("A1", camp)
+    if mutate == "bad_hash":
+        verdict = _verdict_json(pack_sha256="0" * 64)
+    else:
+        verdict = _verdict_json(pack_sha256=pack["pack_sha256"],
+                                risks=["风险偏高", "需要进一步观察"])
+    vf = tmp_path / "bad_verdict.json"
+    vf.write_text(json.dumps(verdict, ensure_ascii=False), encoding="utf-8")
+    rc = main(["skeptic", "--alpha-id", "A1", "--campaign", str(camp),
+               "--verdict-file", str(vf), "--reviewer-mode", "subagent"])
+    capsys.readouterr()
+    assert rc == 1
+    assert not (camp / "audits" / "skeptic_verdict_A1.json").exists()
+
+
 # --- R3-3 / R3-4: signature + identifier requirements --------------------
 
 def test_hand_written_verdict_is_treated_as_absent(tmp_path):

@@ -248,8 +248,17 @@ def build_parser() -> argparse.ArgumentParser:
             sub.add_argument("--mode", default="readiness",
                              choices=("readiness", "exhaustion"))
             sub.add_argument("--verdict-file", default=None,
-                             help="TEST ONLY: bypass the LLM with a canned verdict "
-                                  "(requires WQB_ALLOW_OFFLINE_SKEPTIC_MOCK=1)")
+                             help="Canned verdict JSON. In 'auto' mode TEST ONLY "
+                                  "(requires WQB_ALLOW_OFFLINE_SKEPTIC_MOCK=1); in "
+                                  "'subagent' mode the reviewer's own pack_sha256 "
+                                  "echo is verified, no test switch needed.")
+            sub.add_argument("--reviewer-mode", choices=("auto", "subagent"),
+                             default="auto",
+                             help="auto=runner stamps pack_sha256 (LLM/tests); "
+                                  "subagent=reviewer must echo pack_sha256 verbatim")
+            sub.add_argument("--pack-only", action="store_true",
+                             help="Only write audits/skeptic_pack_<ID>.json and print "
+                                  "its path and pack_sha256, then exit 0")
             sub.add_argument("--json", action="store_true", help="Emit JSON summary")
             continue
         sub = subs.add_parser(name, help=help_text)
@@ -1477,25 +1486,60 @@ def main(argv: list[str] | None = None) -> int:
 
         from wqb_harness import skeptic_runner
 
+        _camp = Path(args.campaign)
+        _mode = getattr(args, "mode", "readiness")
+        _rmode = str(getattr(args, "reviewer_mode", "auto") or "auto")
+
+        if getattr(args, "pack_only", False):
+            # Reviewer-transport step 1: hand the subagent a stable Zero-IS pack.
+            # No verdict, no signature - just the pack on disk and its hash.
+            try:
+                from wqb_harness.skeptic_gate import pack_from_disk
+
+                _pack = pack_from_disk(args.alpha_id, _camp)
+                _audits = _camp / "audits"
+                _audits.mkdir(parents=True, exist_ok=True)
+                _pack_path = _audits / f"skeptic_pack_{args.alpha_id}.json"
+                _pack_path.write_text(
+                    _json.dumps(_pack, ensure_ascii=False, indent=2),
+                    encoding="utf-8",
+                )
+            except Exception as _exc:  # noqa: BLE001
+                print(f"skeptic pack-only FAILED: {_exc}", file=sys.stderr)
+                return skeptic_runner.EXIT_PACK_FAILED
+            if getattr(args, "json", False):
+                print(_json.dumps({
+                    "pack_path": str(_pack_path),
+                    "pack_sha256": _pack["pack_sha256"],
+                }, ensure_ascii=False))
+            else:
+                print(f"skeptic pack-only alpha={args.alpha_id} "
+                      f"path={_pack_path} pack_sha256={_pack['pack_sha256']}")
+            return 0
+
         _vf = getattr(args, "verdict_file", None)
         _client = None
         _result: dict[str, Any]
         if _vf:
-            # TEST ONLY: a canned verdict file. The runner refuses it unless the
-            # explicit offline switch is set, so production cannot be talked into
-            # accepting a hand-written verdict just by passing a flag.
+            # auto mode: TEST ONLY canned verdict, gated by the offline switch.
+            # subagent mode: the reviewer's own pack_sha256 echo is verified by
+            # validate_verdict, so no test switch is needed and the runner must
+            # NOT stamp the hash on the subagent's behalf.
             try:
                 from wqb_harness.core.llm_client import MockLLMClient
 
-                _section = skeptic_runner._skeptic_cfg(None)
-                _canned = skeptic_runner._load_verdict_injection(_vf, _section)
+                if _rmode == "subagent":
+                    _canned = _json.loads(Path(_vf).read_text(encoding="utf-8-sig"))
+                else:
+                    _section = skeptic_runner._skeptic_cfg(None)
+                    _canned = skeptic_runner._load_verdict_injection(_vf, _section)
                 _client = MockLLMClient(responses=[_canned])
             except Exception as _exc:  # noqa: BLE001
                 print(f"skeptic FAILED: {_exc}", file=sys.stderr)
                 return skeptic_runner.EXIT_BACKEND_UNAVAILABLE
         _result = skeptic_runner.run_skeptic(
-            args.alpha_id, args.campaign, mode=getattr(args, "mode", "readiness"),
-            client=_client,
+            args.alpha_id, args.campaign, mode=_mode,
+            client=_client, reviewer_mode=_rmode,
         )
         if getattr(args, "json", False):
             print(_json.dumps(_result, ensure_ascii=False))
