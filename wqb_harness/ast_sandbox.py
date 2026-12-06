@@ -1275,7 +1275,7 @@ def precheck_batch(
     passed = sum(1 for i in items if i.ok)
     batch_errors: list[str] = []
     batch_warnings: list[str] = []
-    if str(mode) == "explore":
+    if str(mode) == "explore" and not bool(draft.get("radar")):
         # Economic hypothesis is a first-class exploration input: a leg without
         # a real mechanism is an operator casserole that happened to lint clean.
         batch_errors.extend(_hypothesis_errors(item_metas))

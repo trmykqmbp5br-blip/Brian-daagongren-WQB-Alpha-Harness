@@ -375,7 +375,8 @@ def test_gate_cli_accepts_sim_batch_envelope(tmp_path):
     (camp / "batches").mkdir(parents=True)
     draft = tmp_path / "draft.json"
     draft.write_text(
-        json.dumps({"expressions": ["ts_rank(close, 20)", "ts_rank(volume, 20)"]}),
+        json.dumps({"expressions": ["ts_rank(close, 20)", "ts_rank(volume, 20)"],
+                    "settings": {"simulation_mode": "QUICK"}}),
         encoding="utf-8",
     )
     assert main(["sim", "--campaign", str(camp), "--draft", str(draft),
@@ -409,7 +410,8 @@ def test_gate_prune_cli_on_sim_batch(tmp_path):
     (camp / "batches").mkdir(parents=True)
     draft = tmp_path / "draft.json"
     draft.write_text(
-        json.dumps({"expressions": ["ts_rank(close, 20)", "ts_rank(volume, 20)"]}),
+        json.dumps({"expressions": ["ts_rank(close, 20)", "ts_rank(volume, 20)"],
+                    "settings": {"simulation_mode": "QUICK"}}),
         encoding="utf-8",
     )
     assert main(["sim", "--campaign", str(camp), "--draft", str(draft),

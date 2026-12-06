@@ -319,20 +319,23 @@ def _draft_expressions(draft: dict[str, Any]) -> list[str]:
     return [str(e) for e in raw]
 
 
-def _settings_from_draft(draft: dict[str, Any], cfg: dict[str, Any]) -> SimSettings:
+def _settings_from_draft(
+    draft: dict[str, Any], cfg: dict[str, Any], *, channel: str = "RA",
+) -> SimSettings:
+    draft_sim = draft.get("settings") or {}
     sim = dict(cfg.get("simulation") or {})
-    sim.update(draft.get("settings") or {})
-    # BUGFIX: `simulation_mode` used to be dropped here. A draft that asked for
-    # QUICK was silently simulated as FULL, burning ~10x the quota for the same
-    # candidate set. Only SimSettings' explicit kwargs survive, so read it from the
-    # merged mapping (cfg `simulation.default_mode` is the documented default) and
-    # pass it through. MD5 fingerprints intentionally exclude it (schema.py), so
-    # dedup behaviour is unchanged.
-    mode = str(
-        sim.get("simulation_mode")
-        or sim.get("default_mode")
-        or "QUICK"
-    ).strip().upper()
+    sim.update(draft_sim)
+    reg_u = str(sim.get("region", "USA")).strip().upper()
+    ch_u = str(channel or "RA").strip().upper()
+    # GLB and PPA lack critical checks in QUICK mode -> default directly to FULL
+    # unless the draft explicitly requested a simulation_mode.
+    explicit_mode = draft_sim.get("simulation_mode")
+    if explicit_mode:
+        mode = str(explicit_mode).strip().upper()
+    elif reg_u == "GLB" or ch_u == "PPA":
+        mode = "FULL"
+    else:
+        mode = str(sim.get("simulation_mode") or sim.get("default_mode") or "QUICK").strip().upper()
     return SimSettings(
         region=str(sim.get("region", "USA")),
         universe=str(sim.get("universe", "TOP3000")),
@@ -656,7 +659,7 @@ def run_sim(
                 ],
             }
 
-    settings = _settings_from_draft(draft, cfg)
+    settings = _settings_from_draft(draft, cfg, channel=channel)
     if sim_mode is not None:
         # The batch mode decides which checks the platform even reports, so this
         # must be settled BEFORE the MD5/skeleton scope is computed below.
@@ -914,6 +917,8 @@ def run_sim(
     # SimSlotSemaphore, which is what actually enforces the account ceiling
     # (GLB takes 2 slots per task, everything else 1).
     _parallelism = max(1, int((cfg.get("simulation") or {}).get("chunk_parallelism", 1)))
+    if settings.region.upper() == "GLB":
+        _parallelism = min(_parallelism, 4)
     if live and _parallelism > 1 and len(chunks) > 1:
         return _run_chunks_parallel(
             chunks=chunks, submit=_submit_chunk, persist=_persist_chunk,

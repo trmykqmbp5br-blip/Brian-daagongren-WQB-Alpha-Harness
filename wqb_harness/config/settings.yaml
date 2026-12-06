@@ -43,7 +43,7 @@ simulation:
   # S3: 单赛道内的 chunk 级并发。8 个账号并发槽此前被 1 条链路逐个吃，闲置 6-7 个；
   # 每个 chunk 仍从跨进程 SimSlotSemaphore 抢槽（GLB 占 2），所以这里只决定
   # "一条赛道同时发几个 chunk"，绝不突破账号级 8 槽上限。
-  chunk_parallelism: 4                 # 1 = 退回串行（DryRun / 调试）
+  chunk_parallelism: 8                 # 非 GLB 吃满 8 并发，GLB 在 sim_runner 内动态封顶 4
   min_batch_size: 2                    # 单批下限：低于 2 条不得发（禁止 single-sim 降级）
   default_batch_size: 10               # 非 GLB 单区默认 10 条/批
   max_batch_size: 10                   # 非 GLB 单区上限

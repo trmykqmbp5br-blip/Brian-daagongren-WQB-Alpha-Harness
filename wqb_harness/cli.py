@@ -33,6 +33,8 @@ SUBCOMMANDS: tuple[tuple[str, str], ...] = (
     ("brief", "Zero-friction briefing: constitution / campaign / slots / KB"),
     ("review", "Six-dimension confirmation health card (read-only)"),
     ("skeptic", "R3: black-box Zero-IS adversarial review (Python process, HMAC-signed)"),
+    ("radar", "Stage-0 zero-LLM bare-field signal radar draft generator"),
+    ("run-batch", "Thin fail-closed macro: precheck -> token -> sim -> action_queue"),
 )
 
 
@@ -264,6 +266,32 @@ def build_parser() -> argparse.ArgumentParser:
                              help="Only write audits/skeptic_pack_<ID>.json and print "
                                   "its path and pack_sha256, then exit 0")
             sub.add_argument("--json", action="store_true", help="Emit JSON summary")
+            continue
+        if name == "radar":
+            sub = subs.add_parser(name, help=help_text)
+            sub.add_argument("--profile", required=True, help="Path to dataset Field Evidence Pack JSON")
+            sub.add_argument("--max-fields", type=int, default=32, help="Max bare fields to include (default 32)")
+            sub.add_argument("--lookback", type=int, default=66, help="ts_backfill lookback days (default 66)")
+            sub.add_argument("--channel", default="RA", choices=("RA", "ATOM", "PPA"))
+            sub.add_argument("--neutralization", default="SUBINDUSTRY")
+            sub.add_argument("--crowding", default=None, choices=("virgin", "low", "medium", "crowded"))
+            sub.add_argument("--out", default=None, help="Output radar draft JSON path")
+            continue
+        if name == "run-batch":
+            sub = subs.add_parser(name, help=help_text)
+            sub.add_argument("--campaign", required=True, help="Campaign directory")
+            sub.add_argument("--draft", required=True, help="Batch draft JSON")
+            sub.add_argument("--channel", default="RA", choices=("RA", "ATOM", "PPA"))
+            sub.add_argument("--mode", default="explore",
+                             choices=("explore", "diagnose", "repair", "robust", "probe"))
+            sub.add_argument("--allow-ppa-dual", action="store_true")
+            sub.add_argument("--parent-alpha-id", default=None)
+            sub.add_argument("--live", action="store_true", help="Run real WQB simulation")
+            sub.add_argument("--dry-run", action="store_true", help="Explicit offline DryRun")
+            sub.add_argument("--sim-mode", default=None, choices=("QUICK", "FULL"))
+            sub.add_argument("--max-legs", type=int, default=None)
+            sub.add_argument("--db", default=None)
+            sub.add_argument("--fingerprint-db", default=None)
             continue
         sub = subs.add_parser(name, help=help_text)
         # Skeleton: each subcommand accepts pass-through args so later steps can
@@ -528,7 +556,7 @@ def _check_miner_role_violation(args: argparse.Namespace) -> str | None:
         return "MINER_ROLE_FORBIDDEN: state kb-append is orchestrator-only (miners have read-only KB)"
     if cmd == "kb" and getattr(args, "kb_cmd", None) in {"sync", "sync-weekly"}:
         return f"MINER_ROLE_FORBIDDEN: kb {getattr(args, 'kb_cmd', '')} is orchestrator-only"
-    if cmd == "sim" and not getattr(args, "live", False) and not getattr(args, "dry_run", False):
+    if cmd in {"sim", "run-batch"} and not getattr(args, "live", False) and not getattr(args, "dry_run", False):
         return "MINER_ROLE_FORBIDDEN: miners must pass --live on wqb sim (DryRun is for pytest only)"
     return None
 
@@ -1533,6 +1561,75 @@ def main(argv: list[str] | None = None) -> int:
             print(plan["goal"])
         return 0
 
+    if args.command == "radar":
+        from wqb_harness.core.field_radar import build_radar_draft
+        try:
+            res = build_radar_draft(
+                args.profile, max_fields=args.max_fields, lookback=args.lookback,
+                channel=args.channel, neutralization=args.neutralization,
+                crowding_filter=args.crowding, out_path=args.out,
+            )
+        except (FileNotFoundError, ValueError) as exc:
+            print(f"radar FAILED: {exc}", file=sys.stderr)
+            return 1
+        print(
+            f"radar ok=True dataset={res['dataset_id']} count={res['count']} "
+            f"sim_mode={res['simulation_mode']} draft={res['draft_path']}"
+        )
+        return 0
+    if args.command == "run-batch":
+        from wqb_harness.ast_sandbox import precheck_from_file
+        from wqb_harness.core.action_queue import build_action_queue, render_action_queue_lines
+        from wqb_harness.core.config import load_settings as _load_cfg
+        from wqb_harness.core.precheck_token import issue_token
+        from wqb_harness.sim_runner import build_precheck_kwargs as _build_pc, run_sim
+        _cfg = _load_cfg()
+        _pmode = args.mode
+        _inject_parent(args.draft, getattr(args, "parent_alpha_id", None))
+        _draft_doc = json.loads(Path(args.draft).read_text(encoding="utf-8-sig"))
+        _pc = _build_pc(
+            _draft_doc, db=getattr(args, "db", None), cfg=_cfg,
+            live=bool(args.live), mode=_pmode, sim_mode_override=getattr(args, "sim_mode", None),
+        )
+        _strict = _pmode in {"explore", "repair"} and not bool(_draft_doc.get("radar"))
+        report = precheck_from_file(
+            args.draft, channel=args.channel, allow_ppa_dual=args.allow_ppa_dual,
+            fingerprint_db=args.fingerprint_db, mode=_pmode, strict_catalogue=_strict,
+            campaign_dir=args.campaign, history_storage=_pc["history_storage"],
+            sim_mode=getattr(args, "sim_mode", None) or _pc["sim_mode"],
+        )
+        if not report.ok:
+            for item in report.items:
+                if not item.ok:
+                    print(f"REJECT #{item.index}: {'; '.join(item.errors)}", file=sys.stderr)
+            for err in report.batch_errors:
+                print(f"BATCH-REJECT: {err}", file=sys.stderr)
+            return 1
+        _ttl = int((_cfg.get("expression_gate") or {}).get("precheck_token_ttl_s", 900))
+        _tok = issue_token(
+            args.draft, channel=args.channel, verdict=report.as_dict(), ttl_s=_ttl,
+            fingerprint_db=args.fingerprint_db, mode=_pmode,
+        )["nonce"]
+        result = run_sim(
+            args.campaign, args.draft, channel=args.channel,
+            allow_ppa_dual=args.allow_ppa_dual, fingerprint_db=args.fingerprint_db,
+            live=bool(args.live), db=args.db, mode=_pmode, sim_mode=args.sim_mode,
+            max_legs=args.max_legs, precheck_token=_tok if args.live else None,
+            token_channel=args.channel, token_mode=_pmode,
+        )
+        if result.get("stage") == "budget":
+            print(f"run-batch BUDGET {result.get('code')} used={result.get('used_legs')} max={result.get('max_legs')}", file=sys.stderr)
+            return 42
+        if not result.get("ok"):
+            print(f"run-batch FAILED stage={result.get('stage')} errors={result.get('errors')}", file=sys.stderr)
+            return 1
+        print(
+            f"run-batch ok=True batch={result.get('batch')} simulated={result.get('simulated')} "
+            f"mode={result.get('mode')} index_rows={result.get('index_rows')}"
+        )
+        for line in render_action_queue_lines(build_action_queue(args.campaign)):
+            print(line)
+        return 0
     if args.command == "brief":
         import json as _json
 

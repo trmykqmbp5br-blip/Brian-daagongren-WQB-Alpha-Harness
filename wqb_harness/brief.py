@@ -655,6 +655,16 @@ def _slot_block(region: str) -> dict[str, Any]:
     }
 
 
+def _action_queue_block(campaign_dir) -> dict[str, Any]:
+    if not campaign_dir:
+        return {}
+    try:
+        from wqb_harness.core.action_queue import build_action_queue
+        return build_action_queue(campaign_dir)
+    except Exception:
+        return {}
+
+
 def build_brief(*, campaign_dir=None, region: str = "USA") -> dict[str, Any]:
     """Assemble the whole briefing (pure read; safe to call on every start)."""
     kb_line, kb_files = _kb_line()
@@ -672,6 +682,7 @@ def build_brief(*, campaign_dir=None, region: str = "USA") -> dict[str, Any]:
         "rotation": _rotation_check(campaign_dir),
         # V2 §2.2: the anti-spin brake that makes a 400-leg budget safe.
         "stall": _stall_brake(campaign_dir),
+        "action_queue": _action_queue_block(campaign_dir),
         "next": "按 wqb-research / wqb-generator 直接推进，无需阅读 .py 源码",
     }
 
@@ -761,6 +772,10 @@ def render_brief(brief: dict[str, Any], *, region: str = "USA") -> list[str]:
                 f"{f['alpha_id']}(sh={f['sharpe']})" for f in flips[:3]
             )
         )
+    aq = brief.get("action_queue") or {}
+    if aq:
+        from wqb_harness.core.action_queue import render_action_queue_lines
+        lines.extend(render_action_queue_lines(aq))
     lines.append("next=" + brief["next"])
     return lines
 
