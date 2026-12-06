@@ -7,8 +7,9 @@ Grounded in WQB community empirical references:
     Distinguish cross-sectional `coverage` from time-series `dateCoverage`;
     field-level `coverage == 0` means UNKNOWN (retain, do not drop);
     VECTOR `dateCoverage` may overestimate active days.
-  * forum_42451774058007: Crowding tier from `userCount` / `alphaCount`.
-  * forum_43623479962007: Compact Field Evidence Pack handoff between Field Library and Miner.
+  * forum_42451774058007: Crowding tier + dataset-relative crowding percentile.
+  * forum_43623479962007: Compact Field Evidence Pack handoff (facts & pitfalls only;
+    never pre-prescribe static operator chains that cause homogeneous alphas).
 """
 from __future__ import annotations
 
@@ -47,41 +48,53 @@ def _classify_coverage_regime(
     if coverage >= 0.70 and (dc is None or dc >= 0.80):
         return "core_daily", pitfalls
     if coverage < 0.70 and (dc is None or dc >= 0.80):
-        pitfalls.append("Low cross-sectional coverage: prefer ts_backfill(x, d) or event-driven gating")
+        pitfalls.append("Low cross-sectional coverage: consider ts_backfill or event-driven gating")
         return "event_sparse", pitfalls
     if coverage >= 0.70 and dc is not None and dc < 0.80:
-        pitfalls.append("Low dateCoverage (<0.80): check 5Y+ span and avoid short ts_delta(x, 5) noise")
+        pitfalls.append("Low dateCoverage (<0.80): check 5Y+ active span and avoid short ts_delta(x, 5)")
         return "periodic_full", pitfalls
     pitfalls.append("Sparse in both cross-section and time: probe active years before committing legs")
     return "sparse_both", pitfalls
 
 
 def _classify_crowding_tier(user_count: int | None, alpha_count: int | None) -> str:
-    """Crowding tier based on platform userCount / alphaCount (forum_42451774058007)."""
-    if user_count is not None and user_count == 0 and (alpha_count is None or alpha_count == 0):
-        return "virgin"
-    if (user_count is not None and user_count < 10) or (alpha_count is not None and alpha_count < 30):
-        return "low"
+    """Crowding tier based on platform userCount / alphaCount (crowded checked FIRST)."""
     if alpha_count is not None and alpha_count > 200:
         return "crowded"
+    if user_count is not None and user_count == 0 and (alpha_count is None or alpha_count == 0):
+        return "virgin"
+    if (
+        user_count is not None and user_count < 10
+        and (alpha_count is None or alpha_count < 30)
+    ):
+        return "low"
+    if alpha_count is not None and alpha_count < 30 and user_count is None:
+        return "low"
     if alpha_count is not None or user_count is not None:
         return "medium"
     return "unknown"
 
 
-def _default_recommended_ops(field_type: str, coverage_regime: str) -> list[str]:
-    ft = str(field_type or "MATRIX").strip().upper()
-    ops: list[str] = []
-    if ft == "VECTOR":
-        ops.extend(["vec_avg", "vec_max", "vec_sum"])
-    if coverage_regime in {"event_sparse", "sparse_both"}:
-        ops.append("ts_backfill")
-    if coverage_regime == "periodic_full":
-        ops.extend(["ts_backfill", "ts_delta", "rank"])
-    else:
-        ops.extend(["ts_delta", "ts_zscore", "group_neutralize", "rank"])
-    # Deduplicate preserving order
-    return list(dict.fromkeys(ops))
+def _compute_crowding_percentiles(fields_map: dict[str, dict[str, Any]]) -> None:
+    """Annotate each field with dataset-relative `crowding_pct` (0=least crowded, 100=most)."""
+    scored = [
+        (fid, int(info["alpha_count"]))
+        for fid, info in fields_map.items()
+        if info.get("alpha_count") is not None
+    ]
+    if not scored:
+        return
+    if len(scored) == 1:
+        fields_map[scored[0][0]]["crowding_pct"] = 0.0
+        return
+    vals = sorted(v for _, v in scored)
+    denom = float(len(vals) - 1)
+    for fid, ac in scored:
+        # Mid-rank percentile among dataset peers
+        lo = vals.index(ac)
+        hi = len(vals) - 1 - vals[::-1].index(ac)
+        pct = round(((lo + hi) / 2.0) / denom * 100.0, 1)
+        fields_map[fid]["crowding_pct"] = pct
 
 
 def _extract_date_coverage(row: dict[str, Any]) -> float | None:
@@ -100,6 +113,30 @@ def _extract_date_coverage(row: dict[str, Any]) -> float | None:
         except (ValueError, TypeError):
             pass
     return None
+
+
+def _load_banned_fields(conn: sqlite3.Connection, region: str, delay: int) -> set[str]:
+    """Read active 90-day banned field ids from SQLite if the ban table exists."""
+    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+    banned: set[str] = set()
+    for tbl in ("fields_banned", "field_bans", "banned_fields"):
+        if tbl not in tables:
+            continue
+        cols = {r[1] for r in conn.execute(f"PRAGMA table_info({tbl})").fetchall()}
+        if "field_id" not in cols:
+            continue
+        try:
+            if {"region", "delay"}.issubset(cols):
+                rows = conn.execute(
+                    f"SELECT field_id FROM {tbl} WHERE UPPER(region)=? AND delay=?",
+                    (region.upper(), int(delay)),
+                ).fetchall()
+            else:
+                rows = conn.execute(f"SELECT field_id FROM {tbl}").fetchall()
+            banned.update(str(r[0]).strip() for r in rows if r and r[0])
+        except sqlite3.Error:
+            continue
+    return banned
 
 
 def profile_path_for(
@@ -151,6 +188,7 @@ def export_dataset_profile(
             """,
             (reg, dly, univ, inst, ds),
         ).fetchall()
+        banned_ids = _load_banned_fields(conn, reg, dly)
 
     if not rows:
         raise ValueError(
@@ -159,7 +197,6 @@ def export_dataset_profile(
         )
 
     out_path = profile_path_for(reg, dly, univ, ds, out_dir=out_dir)
-    # Preserve previously verified categories if re-exporting metadata
     existing_categories: list[dict[str, Any]] = []
     if out_path.is_file():
         try:
@@ -173,6 +210,7 @@ def export_dataset_profile(
     matrix_cnt = 0
     vector_cnt = 0
     blue_ocean_cnt = 0
+    banned_cnt = 0
     probes = probe_items or {}
 
     for r in rows:
@@ -190,7 +228,11 @@ def export_dataset_profile(
 
         regime, pitfalls = _classify_coverage_regime(cov, dc, ftype)
         crowding = _classify_crowding_tier(uc, ac)
-        if crowding in {"virgin", "low"}:
+        is_banned = fid in banned_ids
+        if is_banned:
+            banned_cnt += 1
+            pitfalls.append("90-day banned field: do not use in new alphas")
+        if crowding in {"virgin", "low"} and not is_banned:
             blue_ocean_cnt += 1
 
         entry: dict[str, Any] = {
@@ -201,11 +243,13 @@ def export_dataset_profile(
             "date_coverage": dc,
             "coverage_regime": regime,
             "crowding_tier": crowding,
+            "is_virgin": crowding == "virgin",
+            "crowding_pct": None,
             "user_count": uc,
             "alpha_count": ac,
             "pyramid_multiplier": rd.get("pyramid_multiplier"),
+            "banned": is_banned,
             "vector_wrap_required": ftype == "VECTOR",
-            "recommended_ops": _default_recommended_ops(ftype, regime),
             "pitfalls": pitfalls,
         }
         if fid in probes:
@@ -215,12 +259,19 @@ def export_dataset_profile(
                 "update_frequency": p.get("update_frequency"),
                 "negative_ratio": p.get("negative_ratio"),
             }
-            if p.get("recommended_ops"):
-                entry["recommended_ops"] = list(p["recommended_ops"])
         fields_map[fid] = entry
 
+    _compute_crowding_percentiles(fields_map)
+
+    taxonomy_stale = False
+    if existing_categories:
+        stale_errs = validate_field_taxonomy(
+            set(fields_map.keys()), {"categories": existing_categories}
+        )
+        taxonomy_stale = bool(stale_errs)
+
     profile = {
-        "schema_version": "1.0",
+        "schema_version": "1.1",
         "scope": {
             "region": reg,
             "delay": dly,
@@ -234,7 +285,9 @@ def export_dataset_profile(
             "matrix_count": matrix_cnt,
             "vector_count": vector_cnt,
             "blue_ocean_count": blue_ocean_cnt,
-            "has_taxonomy": bool(existing_categories),
+            "banned_count": banned_cnt,
+            "has_taxonomy": bool(existing_categories) and not taxonomy_stale,
+            "taxonomy_stale": taxonomy_stale,
         },
         "categories": existing_categories,
         "fields": fields_map,
@@ -316,6 +369,7 @@ def merge_field_taxonomy(
     profile["categories"] = taxonomy["categories"]
     if isinstance(profile.get("summary"), dict):
         profile["summary"]["has_taxonomy"] = True
+        profile["summary"]["taxonomy_stale"] = False
         profile["summary"]["category_count"] = len(taxonomy["categories"])
     atomic_write_text(pp, json.dumps(profile, ensure_ascii=False, indent=2))
     return {
@@ -331,26 +385,63 @@ def read_profile_slice(
     *,
     category: str | None = None,
     crowding: str | None = None,
+    fallback_limit: int = 30,
 ) -> dict[str, Any]:
-    """Context-safe two-stage reader: directory first (no category), then targeted slice."""
+    """Context-safe two-stage reader: directory first, then targeted slice.
+
+    When a dataset has no taxonomy yet (e.g. small dataset <=25 fields or pre-grouping),
+    gracefully returns a compact list of up to `fallback_limit` non-banned fields sorted
+    by dataset-relative crowding percentile so miners are never dead-ended.
+    """
     pp = Path(profile_path)
     profile = json.loads(pp.read_text(encoding="utf-8-sig"))
     fields_map: dict[str, dict[str, Any]] = profile.get("fields") or {}
     cats: list[dict[str, Any]] = profile.get("categories") or []
 
     if not category and not crowding:
+        if cats:
+            return {
+                "scope": profile.get("scope"),
+                "summary": profile.get("summary"),
+                "categories": [
+                    {
+                        "name": c.get("name"),
+                        "economic_meaning": c.get("economic_meaning"),
+                        "recommended_pairs": c.get("recommended_pairs", []),
+                        "field_count": len(c.get("field_ids") or []),
+                    }
+                    for c in cats
+                ],
+            }
+        # Graceful fallback when taxonomy is absent: compact sorted preview
+        ordered = sorted(
+            (
+                (fid, info)
+                for fid, info in fields_map.items()
+                if not info.get("banned")
+            ),
+            key=lambda kv: (
+                kv[1].get("crowding_pct") if kv[1].get("crowding_pct") is not None else 101.0,
+                kv[0],
+            ),
+        )
+        sliced = ordered[: max(1, int(fallback_limit))]
         return {
             "scope": profile.get("scope"),
             "summary": profile.get("summary"),
-            "categories": [
-                {
-                    "name": c.get("name"),
-                    "economic_meaning": c.get("economic_meaning"),
-                    "recommended_pairs": c.get("recommended_pairs", []),
-                    "field_count": len(c.get("field_ids") or []),
+            "fallback_mode": "no_taxonomy_sorted_by_crowding",
+            "truncated": len(ordered) > len(sliced),
+            "fields": {
+                fid: {
+                    "type": info.get("type"),
+                    "description": info.get("description"),
+                    "coverage_regime": info.get("coverage_regime"),
+                    "crowding_tier": info.get("crowding_tier"),
+                    "crowding_pct": info.get("crowding_pct"),
+                    "pitfalls": info.get("pitfalls", []),
                 }
-                for c in cats
-            ],
+                for fid, info in sliced
+            },
         }
 
     selected_ids: list[str]

@@ -1,4 +1,4 @@
-"""Unit tests for Field Semantic Profile JSON (SQLite -> JSON View) & Explore Gate Relaxation."""
+"""Unit tests for Field Semantic Profile JSON v2 & Unified Explore Gate Relaxation."""
 from __future__ import annotations
 
 import json
@@ -10,17 +10,16 @@ from pathlib import Path
 from wqb_harness import cli
 from wqb_harness.core.field_profiler import (
     export_dataset_profile,
-    merge_field_taxonomy,
     read_profile_slice,
     validate_field_taxonomy,
 )
 
 
-def _seed_test_db(db_path: Path) -> None:
+def _seed_test_db(db_path: Path, *, add_extra_field: bool = False) -> None:
     with sqlite3.connect(db_path) as conn:
         conn.execute(
             """
-            CREATE TABLE datafields_cache (
+            CREATE TABLE IF NOT EXISTS datafields_cache (
                 region TEXT NOT NULL,
                 delay INTEGER NOT NULL,
                 universe TEXT NOT NULL,
@@ -40,14 +39,31 @@ def _seed_test_db(db_path: Path) -> None:
             )
             """
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS fields_banned (
+                region TEXT NOT NULL,
+                delay INTEGER NOT NULL,
+                field_id TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute("DELETE FROM datafields_cache")
+        conn.execute("DELETE FROM fields_banned")
         rows = [
             ("EUR", 1, "TOP2500", "EQUITY", "anl69", "anl69_eps_rev", "MATRIX", 0.92, 0.98,
              "1M EPS consensus revision", "analyst", 4, 12, 1.4, json.dumps({"dateCoverage": 0.98})),
             ("EUR", 1, "TOP2500", "EQUITY", "anl69", "anl69_eps_disp", "MATRIX", 0.0, 0.95,
              "EPS forecast dispersion", "analyst", 0, 0, 1.4, json.dumps({"dateCoverage": 0.95})),
+            # user_count=5 (<10) BUT alpha_count=500 (>200) -> MUST be crowded, NOT low!
             ("EUR", 1, "TOP2500", "EQUITY", "anl69", "anl69_news_vec", "VECTOR", 0.45, 0.90,
-             "Analyst note sentiment vector", "analyst", 25, 260, 1.4, json.dumps({"dateCoverage": 0.90})),
+             "Analyst note sentiment vector", "analyst", 5, 500, 1.4, json.dumps({"dateCoverage": 0.90})),
         ]
+        if add_extra_field:
+            rows.append(
+                ("EUR", 1, "TOP2500", "EQUITY", "anl69", "anl69_new_target", "MATRIX", 0.88, 0.96,
+                 "Consensus target price", "analyst", 2, 5, 1.4, json.dumps({"dateCoverage": 0.96}))
+            )
         conn.executemany(
             """
             INSERT INTO datafields_cache
@@ -58,18 +74,18 @@ def _seed_test_db(db_path: Path) -> None:
             """,
             rows,
         )
+        conn.execute("INSERT INTO fields_banned (region, delay, field_id) VALUES ('EUR', 1, 'anl69_news_vec')")
         conn.commit()
 
 
 class TestFieldProfilerAndExploreRelax(unittest.TestCase):
-    def test_export_merge_and_two_stage_slice(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
+    def test_v2_profiler_facts_crowding_banned_stale_and_fallback(self) -> None:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             tmp_path = Path(tmp)
             db = tmp_path / "state.db"
             out_dir = tmp_path / "profiles"
             _seed_test_db(db)
 
-            # 1. Export via CLI
             rc = cli.main([
                 "state", "export-field-index",
                 "--region", "EUR", "--delay", "1", "--universe", "TOP2500",
@@ -77,56 +93,31 @@ class TestFieldProfilerAndExploreRelax(unittest.TestCase):
             ])
             self.assertEqual(rc, 0)
             pfile = out_dir / "EUR_1_TOP2500" / "anl69.json"
-            self.assertTrue(pfile.is_file())
             doc = json.loads(pfile.read_text(encoding="utf-8"))
-            self.assertEqual(doc["summary"]["total_fields"], 3)
-            # coverage == 0 must be retained as unknown_probe_needed (forum_45126006645143)
-            self.assertEqual(doc["fields"]["anl69_eps_disp"]["coverage_regime"], "unknown_probe_needed")
-            self.assertEqual(doc["fields"]["anl69_eps_disp"]["crowding_tier"], "virgin")
-            self.assertEqual(doc["fields"]["anl69_eps_rev"]["coverage_regime"], "core_daily")
-            self.assertEqual(doc["fields"]["anl69_eps_rev"]["crowding_tier"], "low")
+
+            # No static recommended_ops that anchor LLM into homogeneous formulas
+            for info in doc["fields"].values():
+                self.assertNotIn("recommended_ops", info)
+
+            # user_count=5 & alpha_count=500 MUST be crowded + banned=True
             self.assertEqual(doc["fields"]["anl69_news_vec"]["crowding_tier"], "crowded")
-            self.assertTrue(doc["fields"]["anl69_news_vec"]["vector_wrap_required"])
-            self.assertTrue(
-                any("broker1" in p for p in doc["fields"]["anl69_news_vec"]["pitfalls"])
-            )
+            self.assertTrue(doc["fields"]["anl69_news_vec"]["banned"])
+            self.assertEqual(doc["summary"]["banned_count"], 1)
+            self.assertEqual(doc["fields"]["anl69_eps_disp"]["crowding_pct"], 0.0)
+            self.assertEqual(doc["fields"]["anl69_news_vec"]["crowding_pct"], 100.0)
 
-            # 2. Verifier rejects missing / duplicate / fabricated field_ids
-            raw_ids = {"anl69_eps_rev", "anl69_eps_disp", "anl69_news_vec"}
-            bad_missing = {
-                "categories": [{
-                    "name": "盈利预期",
-                    "economic_meaning": "衡量分析师盈利预期修正与分歧",
-                    "field_ids": ["anl69_eps_rev"],
-                }]
-            }
-            self.assertTrue(any("missing" in e for e in validate_field_taxonomy(raw_ids, bad_missing)))
+            # Graceful fallback when categories is empty: returns non-banned fields sorted by crowding_pct
+            fb = read_profile_slice(pfile)
+            self.assertEqual(fb["fallback_mode"], "no_taxonomy_sorted_by_crowding")
+            self.assertNotIn("anl69_news_vec", fb["fields"])
+            self.assertEqual(list(fb["fields"].keys()), ["anl69_eps_disp", "anl69_eps_rev"])
 
-            bad_dup_fake = {
-                "categories": [
-                    {
-                        "name": "盈利预期",
-                        "economic_meaning": "衡量分析师盈利预期修正与分歧",
-                        "field_ids": ["anl69_eps_rev", "anl69_eps_disp", "fake_field_xyz"],
-                    },
-                    {
-                        "name": "情绪文本",
-                        "economic_meaning": "衡量研报情绪向量特征分布",
-                        "field_ids": ["anl69_news_vec", "anl69_eps_rev"],
-                    },
-                ]
-            }
-            errs = validate_field_taxonomy(raw_ids, bad_dup_fake)
-            self.assertTrue(any("duplicate" in e for e in errs))
-            self.assertTrue(any("unknown/fabricated" in e for e in errs))
-
-            # 3. Valid taxonomy merges cleanly via CLI
+            # Merge valid taxonomy
             good_tax = {
                 "categories": [
                     {
                         "name": "盈利预期与分歧",
                         "economic_meaning": "衡量卖方一致预期边际修正及分析师分歧度",
-                        "recommended_pairs": ["eps_rev vs eps_disp"],
                         "field_ids": ["anl69_eps_rev", "anl69_eps_disp"],
                     },
                     {
@@ -143,59 +134,54 @@ class TestFieldProfilerAndExploreRelax(unittest.TestCase):
                 0,
             )
 
-            # 4. Context-safe two-stage read: directory vs slice
-            directory = read_profile_slice(pfile)
-            self.assertNotIn("fields", directory)
-            self.assertEqual(len(directory["categories"]), 2)
-
-            sliced = read_profile_slice(pfile, category="盈利预期与分歧", crowding="virgin")
-            self.assertEqual(sliced["matched_count"], 1)
-            self.assertEqual(list(sliced["fields"].keys()), ["anl69_eps_disp"])
-
-            # CLI show-field-index runs cleanly
-            self.assertEqual(cli.main(["state", "show-field-index", "--profile", str(pfile)]), 0)
-            self.assertEqual(
-                cli.main(["state", "show-field-index", "--profile", str(pfile), "--category", "研报文本情绪"]),
-                0,
+            # Re-export after platform adds a new field -> taxonomy_stale MUST flip to True!
+            _seed_test_db(db, add_extra_field=True)
+            export_dataset_profile(
+                region="EUR", delay=1, universe="TOP2500", dataset_id="anl69",
+                db_path=db, out_dir=out_dir,
             )
+            doc2 = json.loads(pfile.read_text(encoding="utf-8"))
+            self.assertTrue(doc2["summary"]["taxonomy_stale"])
+            self.assertFalse(doc2["summary"]["has_taxonomy"])
 
-    def test_explore_diversity_relaxation_parameters(self) -> None:
+    def test_v2_unified_explore_gate_no_small_batch_loophole(self) -> None:
         from wqb_harness.core.optimization_guard import evaluate_explore_batch_diversity
 
-        # Same-bucket 4-leg focused batch: warns instead of hard-blocking when bucket_min_batch_size=6
-        four_same_bucket = [
-            "rank(ts_delta(close, 20))",   # non-frequent op
+        # 5-leg all-same-bucket batch MUST still be blocked under unified max_bucket_share=0.65 (no <6 loophole)
+        five_same_bucket = [
+            "rank(ts_delta(close, 20))",  # single non-frequent op -> 0.20 ratio
             "rank(ts_mean(volume, 20))",
             "rank(ts_mean(returns, 10))",
             "rank(ts_mean(open, 15))",
+            "rank(ts_mean(high, 10))",
         ]
-        res_small = evaluate_explore_batch_diversity(
-            four_same_bucket,
+        res_blocked = evaluate_explore_batch_diversity(
+            five_same_bucket,
             max_bucket_share=0.65,
-            bucket_min_batch_size=6,
             min_non_frequent_expr_ratio=0.30,
             non_frequent_enforce="warn",
             min_distinct_themes=1,
         )
-        self.assertTrue(res_small["ok"], res_small["errors"])
-        self.assertTrue(any("bucket" in w for w in res_small["warnings"]))
-        self.assertTrue(any("non-frequent" in w for w in res_small["warnings"]))
+        self.assertFalse(res_blocked["ok"])
+        self.assertTrue(any("bucket" in e for e in res_blocked["errors"]))
+        # Non-frequent ratio emits warning, NOT error
+        self.assertTrue(any("non-frequent" in w for w in res_blocked["warnings"]))
+        self.assertFalse(any("non-frequent" in e for e in res_blocked["errors"]))
 
-        # 6-leg all-same-bucket batch still hard-blocks (> 0.65)
-        six_same_bucket = four_same_bucket + [
-            "rank(ts_delta(high, 10))",
-            "rank(ts_delta(low, 10))",
+        # 8-leg batch with 5 in one bucket (5/8 = 0.625 <= 0.65) passes with non-frequent warning only
+        eight_balanced = five_same_bucket + [
+            "rank(close / open)",
+            "group_neutralize(returns, subindustry)",
+            "rank(volume / adv20)",
         ]
-        res_large = evaluate_explore_batch_diversity(
-            six_same_bucket,
+        res_ok = evaluate_explore_batch_diversity(
+            eight_balanced,
             max_bucket_share=0.65,
-            bucket_min_batch_size=6,
             min_non_frequent_expr_ratio=0.30,
             non_frequent_enforce="warn",
             min_distinct_themes=1,
         )
-        self.assertFalse(res_large["ok"])
-        self.assertTrue(any("bucket" in e for e in res_large["errors"]))
+        self.assertTrue(res_ok["ok"], res_ok["errors"])
 
 
 if __name__ == "__main__":

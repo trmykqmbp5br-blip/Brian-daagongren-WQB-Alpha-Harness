@@ -431,6 +431,7 @@ def _batch_quota_errors(
     known_template_skeletons: set[str] | None = None,
     cooldown_buckets: set[str] | None = None,
     hot_skeleton_counts: dict[str, int] | None = None,
+    warnings_out: list[str] | None = None,
 ) -> list[str]:
     """T2.2(V10): AST-based deterministic explore diversity (no AI source trust)."""
     if str(mode) != "explore":
@@ -439,25 +440,20 @@ def _batch_quota_errors(
 
     eg = cfg.get("expression_gate") or {}
     expressions = [str(it.get("expression", "")) for it in items]
-    _bucket_min_n = int(eg.get("precheck_explore_bucket_min_batch_size", 6))
-    _tpl_max = (
-        float(eg.get("precheck_explore_small_batch_max_template_ratio", 0.75))
-        if len(expressions) < _bucket_min_n
-        else float(eg.get("precheck_explore_max_template_ratio", 0.50))
-    )
     res = evaluate_explore_batch_diversity(
         expressions,
         known_template_skeletons=known_template_skeletons,
         cooldown_buckets=cooldown_buckets,
         hot_skeleton_counts=hot_skeleton_counts,
-        max_template_ratio=_tpl_max,
+        max_template_ratio=float(eg.get("precheck_explore_max_template_ratio", 0.50)),
         max_bucket_share=float(eg.get("precheck_explore_max_bucket_share", 0.65)),
         min_non_frequent_expr_ratio=float(eg.get("precheck_explore_min_non_frequent_ratio", 0.30)),
         min_distinct_themes=int(eg.get("precheck_explore_min_distinct_themes", 2)),
         max_skeleton_recent_reuse=int(eg.get("precheck_explore_max_skeleton_reuse", 4)),
-        bucket_min_batch_size=_bucket_min_n,
         non_frequent_enforce=str(eg.get("precheck_explore_non_frequent_enforce", "warn")),
     )
+    if warnings_out is not None:
+        warnings_out.extend(res.get("warnings") or [])
     return list(res["errors"])
 
 
@@ -1329,6 +1325,7 @@ def precheck_batch(
             item_metas, cfg, mode=mode,
             known_template_skeletons=_known, cooldown_buckets=_cooldown,
             hot_skeleton_counts=_hot,
+            warnings_out=batch_warnings,
         ))
         if _same_skeleton_window_flood(item_metas, cfg):
             batch_errors.append("explore batch rejected: >2 same-field same-skeleton window-only variants")

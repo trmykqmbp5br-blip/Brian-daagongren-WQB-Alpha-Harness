@@ -142,7 +142,6 @@ def evaluate_explore_batch_diversity(
     min_non_frequent_expr_ratio: float = 0.30,
     min_distinct_themes: int = 2,
     max_skeleton_recent_reuse: int = 4,
-    bucket_min_batch_size: int = 1,
     non_frequent_enforce: str = "hard",
 ) -> dict[str, Any]:
     """T2.2(V10): deterministic AST diversity + local novelty rejection gate.
@@ -211,11 +210,7 @@ def evaluate_explore_batch_diversity(
             counts[b] = counts.get(b, 0) + 1
         for b, c in counts.items():
             if c / n > float(max_bucket_share):
-                msg = "explore bucket " + b + " share " + str(round(c / n, 2)) + " > " + str(max_bucket_share)
-                if n >= int(bucket_min_batch_size):
-                    errors.append(msg)
-                else:
-                    warnings.append(msg)
+                errors.append("explore bucket " + b + " share " + str(round(c / n, 2)) + " > " + str(max_bucket_share))
         if non_freq / n < float(min_non_frequent_expr_ratio):
             nf_msg = "explore batch non-frequent operator ratio " + str(round(non_freq / n, 2)) + " < " + str(min_non_frequent_expr_ratio)
             if str(non_frequent_enforce).strip().lower() == "warn":
