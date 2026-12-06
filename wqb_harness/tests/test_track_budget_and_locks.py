@@ -109,3 +109,45 @@ def test_rollover_round_keeps_probe_ledger_campaign_wide(tmp_path):
     after = _read_budget(camp)
     assert after["used_legs"] == 0          # per-round counter reset
     assert after["probe_legs"] == 2         # campaign-wide probe fact preserved
+
+
+def test_sim_requires_explicit_live_or_dry_run(tmp_path, capsys):
+    """Neither --live nor --dry-run -> exit 2, no silent DryRun fallback."""
+    from wqb_harness.cli import main
+    draft = tmp_path / "d.json"
+    _draft(draft, ["rank(close)"])
+    rc = main(["sim", "--campaign", str(tmp_path / "c"), "--draft", str(draft)])
+    assert rc == 2
+    assert "exactly one of --live or --dry-run" in capsys.readouterr().err
+
+
+def test_sim_rejects_both_live_and_dry_run(tmp_path, capsys):
+    from wqb_harness.cli import main
+    draft = tmp_path / "d.json"
+    _draft(draft, ["rank(close)"])
+    rc = main(["sim", "--campaign", str(tmp_path / "c"), "--draft", str(draft),
+               "--live", "--dry-run"])
+    assert rc == 2
+    assert "exactly one of --live or --dry-run" in capsys.readouterr().err
+
+
+def test_dry_run_refused_when_campaign_has_real_records(tmp_path):
+    """Synthetic DRY* must never be written into a live campaign ledger."""
+    from wqb_harness.sim_runner import run_sim
+
+    camp = tmp_path / "real_campaign"
+    (camp / "batches").mkdir(parents=True)
+    # A real (non-DRY) alpha id in alpha-index.tsv marks this campaign as live.
+    (camp / "alpha-index.tsv").write_text(
+        "alpha_id\tsharpe\nREAL12345\t1.5\n", encoding="utf-8"
+    )
+    draft = tmp_path / "d.json"
+    _draft(draft, ["rank(close)"])
+
+    class _Boom:
+        def submit_multi_simulation(self, *a, **kw):
+            raise AssertionError("adapter must not be called on isolation rejection")
+
+    result = run_sim(camp, draft, adapter=_Boom(), live=False)
+    assert result["ok"] is False
+    assert result["code"] == "DRY_RUN_IN_LIVE_CAMPAIGN"

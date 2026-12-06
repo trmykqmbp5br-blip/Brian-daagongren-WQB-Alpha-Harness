@@ -107,7 +107,10 @@ def build_parser() -> argparse.ArgumentParser:
             sub.add_argument("--precheck-token", default=None,
                              help="One-time signed precheck_ok token (JSON or nonce)")
             sub.add_argument("--live", action="store_true",
-                             help="Use the real WQBAdapter (network + quota); default is offline DryRun")
+                             help="Use the real WQBAdapter (network + quota). Exactly one of --live/--dry-run is required")
+            sub.add_argument("--dry-run", action="store_true",
+                             help="Offline DryRunWQBAdapter with SYNTHETIC DRY* data. Pytest-only; never for mining. "
+                                  "Exactly one of --live/--dry-run is required")
             sub.add_argument("--sim-mode", default=None, choices=("QUICK", "FULL"),
                              help="Override simulation.simulation_mode for this batch. "
                                   "QUICK is cheap but the platform then omits the "
@@ -634,8 +637,16 @@ def main(argv: list[str] | None = None) -> int:
                   file=sys.stderr)
             return 2
 
+        # Hard guardrail: no silent DryRun fallback. Exactly one of --live/--dry-run.
+        _live = bool(getattr(args, "live", False))
+        _dry = bool(getattr(args, "dry_run", False))
+        if _live == _dry:
+            print("sim FAILED: exactly one of --live or --dry-run is required "
+                  "(DryRun emits synthetic DRY* data and is pytest-only)",
+                  file=sys.stderr)
+            return 2
+
         _tok = getattr(args, "precheck_token", None)
-        _live = getattr(args, "live", False)
         # L2/R1: --upgrade-full <alpha_id ...> rebuilds a FULL draft from the
         # campaign's own batch record. Without this there was NO legal way to
         # promote a QUICK candidate: its MD5 was already on record and precheck

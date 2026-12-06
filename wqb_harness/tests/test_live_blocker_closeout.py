@@ -249,7 +249,7 @@ def test_sim_upgrade_full_without_draft_generates_draft(tmp_path, monkeypatch: p
 
     monkeypatch.setattr("wqb_harness.sim_runner.run_sim", _fake_run_sim)
 
-    rc = cli.main(["sim", "--campaign", str(camp), "--upgrade-full", "UP1"])
+    rc = cli.main(["sim", "--campaign", str(camp), "--upgrade-full", "UP1", "--dry-run"])
     out = capsys.readouterr()
     assert rc == 0, (out.out, out.err)
     assert captured["mode"] == "upgrade_full"

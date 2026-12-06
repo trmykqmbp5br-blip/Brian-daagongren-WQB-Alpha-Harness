@@ -18,14 +18,13 @@ description: Deterministic pre-simulation guard. Activate before any expression 
 ```bash
 # 1) 预检：ok 时 stdout 打印 precheck_ok token=<nonce>；--json 时输出 precheck_token 字段
 uv run wqb precheck --draft batch.json --channel RA --mode explore --campaign campaigns/<id>
-# 2) 离线 sim（DryRun 默认）：token 可选，传入则按 draft/channel/mode 校验
-uv run wqb sim --campaign campaigns/<id> --draft batch.json --channel RA --mode explore --precheck-token <nonce>
-# 3) 实盘 sim（--live）：硬性要求 --precheck-token，缺失即 fail closed（exit 1）
+# 2) 实盘 sim（--live）：硬性要求 --precheck-token，缺失即 fail closed（exit 1）
 uv run wqb sim --campaign campaigns/<id> --draft batch.json --channel RA --mode explore --precheck-token <nonce> --live
 # 修复批：--mode repair，同样把 token 传给 sim
 uv run wqb precheck --draft repaired.json --channel RA --mode repair --campaign campaigns/<id>
 uv run wqb sim --campaign campaigns/<id> --draft repaired.json --channel RA --mode repair --precheck-token <nonce> --live
 ```
+- 🔴 **红线**：挖掘期严禁执行不带 `--live` 的 DryRun sim。`--dry-run` 仅用于 pytest 代码单测，产出的 `DRY*` 是合成假数；严禁把 DryRun 结果写入任何已有实盘记录的 campaign，禁止用 DRY* 冒充真实回测。
 - `--precheck-token` 是 **sim** 的参数（不是 precheck 的）：一次性签名令牌，绑定 draft/channel/mode，有效期 900 秒；失配/过期即 `sim FAILED stage=precheck_token`。
 - precheck 复用 `ast_sandbox`：expression_gate + op_compressor + optimization_guard + MD5；默认只读指纹库（persist=False）。
 - exit 0 放行 / 1 有 REJECT / 2 非法调用。

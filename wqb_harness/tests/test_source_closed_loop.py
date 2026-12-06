@@ -379,7 +379,7 @@ def test_gate_cli_accepts_sim_batch_envelope(tmp_path):
         encoding="utf-8",
     )
     assert main(["sim", "--campaign", str(camp), "--draft", str(draft),
-                 "--channel", "PPA",
+                 "--channel", "PPA", "--dry-run",
                  "--fingerprint-db", str(tmp_path / "fp.sqlite")]) == 0
     batch = next((camp / "batches").glob("batch_*_results.json"))
     # QUICK PPA: theme rows unmeasured -> UNKNOWN, which is exit 1 by contract.
@@ -394,7 +394,7 @@ def test_gate_cli_accepts_sim_batch_envelope(tmp_path):
         encoding="utf-8",
     )
     assert main(["sim", "--campaign", str(camp), "--draft", str(draft_full),
-                 "--channel", "PPA",
+                 "--channel", "PPA", "--dry-run",
                  "--fingerprint-db", str(tmp_path / "fp.sqlite")]) == 0
     batch_full = sorted((camp / "batches").glob("batch_*_results.json"))[-1]
     assert main(["gate", "screen", "--input", str(batch_full),
@@ -413,7 +413,7 @@ def test_gate_prune_cli_on_sim_batch(tmp_path):
         encoding="utf-8",
     )
     assert main(["sim", "--campaign", str(camp), "--draft", str(draft),
-                 "--channel", "PPA",
+                 "--channel", "PPA", "--dry-run",
                  "--fingerprint-db", str(tmp_path / "fp2.sqlite")]) == 0
     batch = next((camp / "batches").glob("batch_*_results.json"))
     assert main(["gate", "prune", "--input", str(batch)]) == 0
@@ -673,4 +673,3 @@ def test_kb_get_slice_and_search_summary(tmp_path):
     assert len(text.splitlines()) <= 5
     with pytest.raises(ValueError):
         kb.read_doc_slice("../AGENTS.md", 1, 5)
-

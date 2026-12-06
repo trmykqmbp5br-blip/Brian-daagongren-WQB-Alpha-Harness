@@ -124,6 +124,38 @@ def _write_budget(camp: Path, budget: dict[str, int]) -> None:
     doc["sha256"] = hashlib.sha256(body.encode("utf-8")).hexdigest()
     atomic_write_text(path, json.dumps(doc, ensure_ascii=False, sort_keys=True, indent=2))
 
+def _campaign_has_real_records(camp: Path) -> tuple[bool, str]:
+    """True when the campaign already holds real (non-DRY) sim evidence.
+
+    Keeps synthetic DryRun results out of a live campaign: a DRY* row in
+    alpha-index.tsv would poison ranking and CURRENT.json leg budgets.
+    """
+    idx = Path(camp) / "alpha-index.tsv"
+    if idx.is_file():
+        try:
+            for line in idx.read_text(encoding="utf-8-sig").splitlines()[1:]:
+                cells = line.split("\t")
+                aid = cells[0].strip() if cells else ""
+                if aid and not aid.upper().startswith("DRY"):
+                    return True, "alpha-index.tsv"
+        except OSError:
+            pass
+    batches = Path(camp) / "batches"
+    if batches.is_dir():
+        for bp in batches.glob("batch_*_results.json"):
+            try:
+                doc = json.loads(bp.read_text(encoding="utf-8-sig"))
+            except (OSError, ValueError):
+                continue
+            if str(doc.get("mode") or "").startswith("DryRun"):
+                continue
+            for res in doc.get("results") or []:
+                aid = str(res.get("alpha_id") or "") if isinstance(res, dict) else ""
+                if aid and not aid.upper().startswith("DRY"):
+                    return True, bp.name
+    return False, ""
+
+
 def _enforce_track_budget(
     camp: Path, incoming_legs: int, *, max_legs: int | None,
     cfg: dict[str, Any], dry_run: bool = False, pool: str = "discovery",
@@ -467,6 +499,20 @@ def run_sim(
     """
     cfg = cfg if cfg is not None else load_settings()
     camp = Path(campaign_dir)
+    # Isolation: DryRun emits synthetic DRY* alpha_ids. Never let them land in a
+    # campaign that already holds real sim evidence (alpha-index.tsv / batches):
+    # a single DRY* row would poison ranking and CURRENT.json leg budgets.
+    if not live:
+        _has_real, _where = _campaign_has_real_records(camp)
+        if _has_real:
+            return {
+                "ok": False, "stage": "dry_run_isolation", "code": "DRY_RUN_IN_LIVE_CAMPAIGN",
+                "errors": [
+                    "DryRun sim refused: campaign already has real records in " + _where
+                    + "; DRY* rows would poison alpha-index.tsv / CURRENT.json. "
+                    "Use a fresh empty --campaign for pytest dry runs, or --live."
+                ],
+            }
     if live and history_storage is None:
         # BUGFIX: storage used to be created ONLY when --db was passed, so a default
         # live run had no inflight-batches row and no MD5 history. A EUR batch that
