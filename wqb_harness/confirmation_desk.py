@@ -391,23 +391,32 @@ def _next_cmd(
         return (
             f"uv run wqb gate end-gate --alpha-id {alpha_id} --campaign {d} --channel {ch}"
         )  # order kept stable: alpha-id, campaign, then the channel
+    # Deterministic order: local self-corr -> robust -> skeptic (black-box) ->
+    # prodcorr --live -> PPA refresh -> human desk. The skeptic runs BEFORE the
+    # platform correlation spend: R3's readiness validation defers PC/SC/PPAC
+    # PENDING to the desk dimensions, so no quota is burned on an alpha that
+    # already failed the blind review.
+    _pc_ev = dims["pc_sc"].get("evidence") or {}
+    _pc_reasons = " ".join(str(r) for r in (_pc_ev.get("reasons") or []))
+    if dims["pc_sc"]["status"] not in {"PASS", "PROCEED"} and "local_sc" in _pc_reasons:
+        return f"uv run wqb gate selfcorr --alpha-id {alpha_id} --campaign {d} --live"
+    if dims["robust"]["status"] not in {"PASS", "PROCEED"}:
+        # --expr / --original-sharpe are resolved by the CLI from this campaign.
+        return f"uv run wqb robust --alpha-id {alpha_id} --campaign {d}"
+    if dims["skeptic"]["status"] not in {"PASS", "PROCEED"}:
+        # R3: one command performs the WHOLE black-box review (pack -> LLM ->
+        # validate -> signed verdict). Telling the operator to run pack-skeptic and
+        # then hand-author a verdict file was the hole this closes.
+        return f"uv run wqb skeptic --alpha-id {alpha_id} --campaign {d}"
     if dims["pc_sc"]["status"] not in {"PASS", "PROCEED"}:
-        evidence = dims["pc_sc"].get("evidence") or {}
-        reasons = " ".join(str(r) for r in (evidence.get("reasons") or []))
-        if "local_sc" in reasons:
-            return f"uv run wqb gate selfcorr --alpha-id {alpha_id} --campaign {d} --live"
         # --channel decides PPA vs RA: dropping it silently measured the PPA lane
         # against the RA (0.70) ProdCorr ceiling instead of the 0.50 Power-Pool one.
         return (
             f"uv run wqb gate prodcorr --alpha-id {alpha_id} --campaign {d} "
             f"--channel {ch} --live"
         )
-    if dims["robust"]["status"] not in {"PASS", "PROCEED"}:
-        # --expr / --original-sharpe are resolved by the CLI from this campaign.
-        return f"uv run wqb robust --alpha-id {alpha_id} --campaign {d}"
     # BOUNDARY 2: an unconfirmed Power Pool membership is the one hop that cannot be
-    # fixed by rerunning a gate - the platform has to be ASKED again. Say so, and say
-    # it before the skeptic round (which costs an LLM review) rather than after.
+    # fixed by rerunning a gate - the platform has to be ASKED again.
     if dims["ppa"]["status"] not in _NEUTRAL_OPTIONAL:
         # --live is part of the command: the refresh is a network read of
         # /alphas/{id}, and an offline attempt exits 2 rather than pretending.
@@ -415,11 +424,6 @@ def _next_cmd(
             f"uv run wqb review --refresh-ppa --live --alpha-id {alpha_id} "
             f"--campaign {d}"
         )
-    if dims["skeptic"]["status"] not in {"PASS", "PROCEED"}:
-        # R3: one command performs the WHOLE black-box review (pack -> LLM ->
-        # validate -> signed verdict). Telling the operator to run pack-skeptic and
-        # then hand-author a verdict file was the hole this closes.
-        return f"uv run wqb skeptic --alpha-id {alpha_id} --campaign {d}"
     return "READY_FOR_HUMAN_CONFIRM_DESK"
 
 

@@ -78,7 +78,7 @@ Python 进程内黑盒执行（`skeptic_pack` 零 IS 数字发 LLM，`skeptic_ev
 - **开工闸**：`state check-constitution` + `CURRENT.json` SHA256 校验；不符 fail-closed，不按旧快照续跑。
 - **预检闸**：`precheck --draft <json> --channel …` 必须 exit 0；双标场景可加 `--allow-ppa-dual`。
 - **回测闸**：`sim` 前强制预检；批大小按 `core/batch_policy.py`（单区 2–10；GLB 4–5）。
-- **质量闸**：`gate screen` → `prune` → `end-gate` → `selfcorr` → `prodcorr` → `robust`；任一 `UNKNOWN` 即停（**唯一例外**：PPA `end-gate` 仅因 `unknown_sources == ["ppa_unconfirmed"]` 报 `UNKNOWN` 时，允许主控继续跑 `gate prodcorr --channel PPA --live` 触发 `power-pool` 并刷新终态）。
+- **质量闸**：`gate screen` → `prune` → `end-gate` → `selfcorr` → `robust` → `skeptic` → `prodcorr --live`；任一 `UNKNOWN` 即停（**唯一例外**：PPA `end-gate` 仅因 `unknown_sources == ["ppa_unconfirmed"]` 报 `UNKNOWN` 时，允许主控继续跑 `gate prodcorr --channel PPA --live` 触发 `power-pool` 并刷新终态）。
 - **出口闸**：`wqb-skeptic-gate` 裁决必须 `PROCEED`；含 `PENDING` 的假达标包一律 `REJECT`。
 - **提交闸**：仅确认台点击后由 `alpha_submitter` 执行并回读确权。
 

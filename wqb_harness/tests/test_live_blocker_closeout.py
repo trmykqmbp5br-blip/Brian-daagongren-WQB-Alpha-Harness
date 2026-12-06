@@ -177,6 +177,7 @@ def test_corr_poll_stable_empty_with_null_max_returns_immediately() -> None:
 
     payload, _ = brain_api._poll_until_payload(
         _Http(), "/alphas/A/correlations/power-pool", max_wait_s=300.0,
+        allow_empty_exit=True,
     )
     assert payload == {"schema": {}, "records": [], "max": None}
     # Exactly one short backoff between the two confirming reads; NOT 300s of spins.
