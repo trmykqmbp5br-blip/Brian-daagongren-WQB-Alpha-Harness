@@ -50,6 +50,9 @@ class PrecheckItem:
     # L1: "PPA_NATIVE_SHAPE" = the platform will force-route this to Power Pool.
     # Recorded, never blocking during search; the submit stage decides the lane.
     route_hint: str = ""
+    # Economic hypothesis for this candidate (explore mode). Persisted into the
+    # precheck report so PPA submission can assemble a >=100-char Description.
+    hypothesis: str = ""
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -61,6 +64,7 @@ class PrecheckItem:
             "warnings": self.warnings,
             "md5": self.md5,
             "route_hint": self.route_hint,
+            "hypothesis": self.hypothesis,
         }
 
 
@@ -965,6 +969,43 @@ def _robust_mode_errors(
     return errors
 
 
+def _hypothesis_text(item: dict[str, Any]) -> str:
+    """Read the economic hypothesis from a draft item (name aliases supported)."""
+    for key in ("hypothesis", "rationale", "idea"):
+        val = item.get(key)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    return ""
+
+
+_PLACEHOLDER_HYPOTHESES = {"test", "todo", "tbd", "n/a", "na", "none", "xxx"}
+
+
+def _hypothesis_errors(
+    item_metas: list[dict[str, Any]], *, min_chars: int = 15,
+    min_distinct: int = 2,
+) -> list[str]:
+    """Explore-only hard gate: every leg needs a real, non-placeholder hypothesis."""
+    errors: list[str] = []
+    hypotheses: list[str] = []
+    for idx, meta in enumerate(item_metas, 1):
+        text = _hypothesis_text(meta)
+        if not text or len(text) < min_chars or text.lower() in _PLACEHOLDER_HYPOTHESES:
+            errors.append(
+                f"MISSING_HYPOTHESIS: item #{idx} needs a non-placeholder "
+                f"hypothesis (>= {min_chars} chars)"
+            )
+        else:
+            hypotheses.append(text)
+    if len(item_metas) >= 4 and len(set(hypotheses)) < min_distinct:
+        errors.append(
+            f"DUPLICATE_HYPOTHESIS: batch of {len(item_metas)} has only "
+            f"{len(set(hypotheses))} distinct hypothesis "
+            f"(need >= {min_distinct})"
+        )
+    return errors
+
+
 def precheck_batch(
     draft: dict[str, Any],
     *,
@@ -1000,6 +1041,11 @@ def precheck_batch(
         batch = draft.get("batch") or []
         raw = [item.get("expression", "") if isinstance(item, dict) else str(item) for item in batch]
     expressions = [str(e) for e in raw]
+    # Draft item metadata (hypothesis / rationale / idea) travels with each leg
+    # into the report so PPA submission can reuse it for its Description.
+    _draft_items = draft.get("batch") or draft.get("expressions") or []
+    item_metas = [it if isinstance(it, dict) else {"expression": str(it)}
+                  for it in _draft_items]
 
     db_path = Path(fingerprint_db or DEFAULT_FINGERPRINT_DB)
     conn = _init_fingerprint_store(db_path)
@@ -1183,6 +1229,8 @@ def precheck_batch(
                 repaired_expression=repaired if repaired != expr else "",
                 errors=errors, warnings=warnings, md5=md5,
                 route_hint=_route_hint if ok else "",
+                hypothesis=_hypothesis_text(item_metas[idx - 1])
+                if idx - 1 < len(item_metas) else "",
             ))
             if ok and persist:
                 conn.execute(
@@ -1223,9 +1271,10 @@ def precheck_batch(
     passed = sum(1 for i in items if i.ok)
     batch_errors: list[str] = []
     batch_warnings: list[str] = []
-    raw_items = draft.get("batch") or draft.get("expressions") or []
-    item_metas = [it if isinstance(it, dict) else {"expression": str(it)} for it in raw_items]
     if str(mode) == "explore":
+        # Economic hypothesis is a first-class exploration input: a leg without
+        # a real mechanism is an operator casserole that happened to lint clean.
+        batch_errors.extend(_hypothesis_errors(item_metas))
         # T2.1/T2.2: derive reusable-bucket/cooldown/hot-skeleton facts from the
         # on-disk ledger; no AI-authored source field is trusted.
         _known: set[str] = set()

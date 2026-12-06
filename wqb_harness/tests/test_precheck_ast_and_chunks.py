@@ -71,6 +71,37 @@ def test_verified_skeletons_operators_in_registry():
     assert not unknown, f"operators referenced but not registered: {sorted(unknown)}"
 
 
+def test_explore_requires_non_placeholder_hypothesis():
+    """Every explore leg needs a >=15-char real hypothesis (MISSING_HYPOTHESIS)."""
+    from wqb_harness.ast_sandbox import precheck_batch
+
+    draft = {"batch": [
+        {"expression": "rank(close)", "hypothesis": "test"},
+        {"expression": "rank(volume)", "rationale": "   "},
+    ]}
+    report = precheck_batch(draft, mode="explore", cfg={})
+    assert not report.ok
+    assert any("MISSING_HYPOTHESIS" in e for e in report.batch_errors), report.batch_errors
+
+
+def test_explore_rejects_duplicate_hypothesis_and_persists_it():
+    """A 4-leg batch with one copied hypothesis is DUPLICATE_HYPOTHESIS."""
+    from wqb_harness.ast_sandbox import precheck_batch
+
+    one = "做多现金流改善的一侧，赚预期差"  # >=15 chars
+    draft = {"batch": [
+        {"expression": "rank(a)", "hypothesis": one},
+        {"expression": "rank(b)", "hypothesis": one},
+        {"expression": "rank(c)", "idea": one},
+        {"expression": "rank(d)", "hypothesis": one},
+    ]}
+    report = precheck_batch(draft, mode="explore", cfg={})
+    assert any("DUPLICATE_HYPOTHESIS" in e for e in report.batch_errors), report.batch_errors
+    # Hypothesis still travels into the report even when the batch is rejected.
+    assert report.items[0].hypothesis == one
+    assert report.as_dict()["items"][0]["hypothesis"] == one
+
+
 # --- P1-1: weapon nesting + constant weights ------------------------------
 
 def test_weapon_layers_siblings_are_not_stacking():

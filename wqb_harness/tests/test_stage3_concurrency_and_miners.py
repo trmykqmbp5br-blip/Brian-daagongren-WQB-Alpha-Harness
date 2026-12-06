@@ -62,7 +62,10 @@ def test_two_campaigns_share_the_dataset_topology_budget(tmp_path):
         # leg is a new MD5 and a new STRUCTURAL skeleton, so every per-campaign
         # guard passes - while the shared counter correctly sees one idea repeated.
         return {
-            "expressions": [f"ts_corr(close, {second_field}, 60)"],
+            "batch": [{
+                "expression": f"ts_corr(close, {second_field}, 60)",
+                "hypothesis": f"close 与 {second_field} 的短窗相关捕捉价量预期差",
+            }],
             "settings": {"region": "USA", "universe": "TOP3000", "delay": 1,
                          "dataset_id": "fundamental6"},
         }
