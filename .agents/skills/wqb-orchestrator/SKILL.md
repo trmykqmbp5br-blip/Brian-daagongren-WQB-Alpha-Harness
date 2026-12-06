@@ -28,6 +28,11 @@ uv run wqb state verify-current --campaign campaigns/<id>    # 校验 SHA256 后
 - 多赛道（`>=2`）：主会话为顶层调度者，为每条赛道初始化独立 `campaigns/<track_id>/`，
   每条赛道独立 `budget.max_legs`（不再均分），并行派生独立子代理跑完单赛道内环；主会话只汇总最终表，不亲自调 `wqb sim`。
 
+## 证死硬规矩（主控独占，先代码后判死）
+- **严禁采信矿工口头证死**：矿工只能报 `pivot_axis` / `exhaustion_audit_needed`，无权宣布数据集/机制不存在。
+- 凡准备弃用数据集，必须先跑 `uv run wqb state check-dead-readiness --campaign <dir>`（磁盘真实 sample_n/themes/neuts/gaps）+ `uv run wqb skeptic --mode exhaustion`。
+- 只要代码报 `gaps` 非空，一律按 L2 换轴（pivot_axis）或修闸门处理，绝不判死；`confirmed` 只能由人工 `wqb state confirm-dead` 翻 true。
+
 ## 收尾（主控串行独占，矿工不做）
 1. 跨支线聚类 + 零额度预筛：先跑 `uv run wqb gate prune --campaigns <d1> <d2> ...`（`|corr| ≥ 0.90` 聚簇，每簇推最强冠军），再过 `pc-preflight` 并按 `rank_score` 从高到低排序。
 2. 黑盒盲审前置：`uv run wqb skeptic --alpha-id <ID> --campaign <dir>`（exit 3 = 后端不可用，保持红灯）；盲审 PASS 后才花 ProdCorr 额度。

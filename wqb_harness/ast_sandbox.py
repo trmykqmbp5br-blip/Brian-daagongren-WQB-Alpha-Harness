@@ -849,7 +849,7 @@ def _is_canonical_window_step(
         return False
     diffs = [
         (pw, cw) for pw, cw in zip(p_ints, c_ints)
-        if pw[0] != cw[0] or pw[1] != cw[1]
+        if pw[0] != cw[0]
     ]
     if len(diffs) != 1:
         return False

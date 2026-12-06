@@ -38,7 +38,7 @@
 
 仅 4 种终态停机（禁止中途提问）：① `CANDIDATES_READY`（过 `FULL screen + end-gate + local SelfCorr
 + robust`）；② `BUDGET_EXHAUSTED`（exit 42）；③ `DATASET_FROZEN_REVIEW`（≥3 主题 + ≥2 中性化轴仍
-零突破，或 3 个独立代表 `prod_corr>0.75`）；④ `BLOCKED`（认证/CAPTCHA、SHA256 失败、`.state/STOP`）。
+零突破，或 3 个独立代表 `prod_corr>0.75`）；④ `BLOCKED(gate_blocked)`（认证/CAPTCHA、SHA256 失败、`.state/STOP`、**连续 precheck / 代码闸门阻塞**；只报 blocked 原因，不得自行判字段/数据集死）。
 
 ```yaml
 track_id: "<campaign_dir>"
@@ -51,5 +51,5 @@ frozen_axes:
   - {axis: "<field_family+skeleton+neut>", status: "L1_REPAIR_EXHAUSTED|L2_AXIS_FROZEN",
      evidence: "<batch_range, themes, neuts, fail_reason>"}
 untested_paths: ["<2-3 条未试轴/骨架/中性化>"]
-next_for_orchestrator: "<prune+prodcorr+skeptic | prodcorr+refresh_ppa | rollover-round | freeze_dataset>"
+next_for_orchestrator: "<prune+prodcorr+skeptic | prodcorr+refresh_ppa | rollover-round | pivot_axis | exhaustion_audit_needed>"
 ```

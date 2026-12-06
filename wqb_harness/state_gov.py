@@ -759,7 +759,10 @@ def kb_append(target: str, record: dict[str, Any], *, human_review: str = "",
         # Gate 3: human split of authority. The agent may only record a CANDIDATE;
         # `wqb state confirm-dead` flips it to a permanent DEAD. This is the one
         # place in the harness where a machine cannot act alone.
-        confirmed = bool(record.get("confirmed"))
+        # L3 authority split: the agent can only record a CANDIDATE. Never
+        # honour a `confirmed` field from the input JSON here; only the human
+        # `wqb state confirm-dead` path may flip a dead-path to true.
+        confirmed = False
         cov = claim["coverage"]
         verdict = claim["verdict"] or {}
         untested = claim["untested_paths"]
@@ -857,6 +860,8 @@ def register(subparsers: object) -> None:
     ss = state.add_subparsers(dest="state_cmd")
     ss.add_parser("check-constitution", help="Check root constitution + 9 skills + no wild governance files")
     ss.add_parser("check-kb", help="Gap 2: canonical <=4KB + KB assets present")
+    cdr = ss.add_parser("check-dead-readiness", help="Read-only L3 death readiness from disk (sample_n/themes/neuts/gaps)")
+    cdr.add_argument("--campaign", required=True, help="Campaign dir to evaluate (disk facts only)")
     ka = ss.add_parser("kb-append", help="Gap 2: structured KB append with hard evidence")
     ka.add_argument("--target", required=True, choices=("dead-paths", "verified-skeletons", "canonical"))
     ka.add_argument("--record", required=True, help="JSON file with structured fields")
@@ -1046,6 +1051,27 @@ def dispatch(args: object) -> int:
         return check_constitution()
     if cmd == "check-kb":
         return check_kb()
+    if cmd == "check-dead-readiness":
+        from wqb_harness.core.dead_claim import evaluate_dead_claim
+
+        camp = Path(args.campaign)
+        claim = evaluate_dead_claim(camp)
+        cov = claim["coverage"]
+        gaps = claim["gaps"]
+        print(
+            f"check-dead-readiness campaign={camp} "
+            f"sample_n={cov.get('sample_n', 0)} themes={cov.get('theme_count', 0)} "
+            f"neuts={cov.get('neutralization_count', 0)} "
+            f"ready={bool(claim['ok'])} gaps={len(gaps)}"
+        )
+        for gap in gaps:
+            print(f"  gap: {gap}")
+        if not claim["ok"]:
+            print(
+                "  -> L2/stall or unfinished review, NOT L3 death; "
+                "switch axis (pivot_axis) or fix the gate, never declare a dataset dead"
+            )
+        return 0 if claim["ok"] else 2
     if cmd == "kb-append":
         try:
             rec = _read_json(Path(args.record))
