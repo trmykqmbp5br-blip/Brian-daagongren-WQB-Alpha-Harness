@@ -996,10 +996,23 @@ def main(argv: list[str] | None = None) -> int:
                     # non-rejecting end gate. Otherwise a dead alpha burns the quota.
                     _eg = _signed_doc(Path(camp_arg) / "audits" / f"end-gate_{alpha_id}.json")
                     _eg_v = str((_eg or {}).get("verdict", "")).upper()
-                    if _eg_v not in {"PASS", "OPEN"}:
+                    _eg_ppa = str(((_eg or {}).get("ppa_eligibility_verdict") or "")).upper()
+                    _eg_unknown_src = (_eg or {}).get("unknown_sources") or []
+                    # BOUNDARY 2: an UNCONFIRMED PPA membership is a legitimate
+                    # middle state - screen() lets it flow, and the ONLY way to
+                    # upgrade it is to ASK THE PLATFORM via the correlation
+                    # endpoints. If every OTHER end-gate dimension passed (time
+                    # robustness / valid years / IC), let prodcorr --live proceed:
+                    # the refresh at the end of this command closes the loop.
+                    _ppa_only_unknown = (
+                        _eg_v == "UNKNOWN"
+                        and _eg_ppa == "UNKNOWN"
+                        and set(_eg_unknown_src) <= {"ppa_unconfirmed"}
+                    )
+                    if _eg_v not in {"PASS", "OPEN"} and not _ppa_only_unknown:
                         print(
                             f"gate prodcorr FAILED: end-gate verdict={_eg_v or 'MISSING'} "
-                            f"(need a signed PASS/OPEN); refusing PC quota",
+                            f"(unknown_sources={_eg_unknown_src}); refusing PC quota",
                             file=sys.stderr,
                         )
                         return 1
@@ -1054,6 +1067,29 @@ def main(argv: list[str] | None = None) -> int:
                 expression="", settings=SimSettings()
             ), prod_corr=prod_corr_val)
             result["power_pool_corr"] = ppac_val
+
+            # BOUNDARY 2: after the platform correlation endpoints settle, ask
+            # /alphas/{id} ONCE more to upgrade an UNCONFIRMED PPA membership.
+            # refresh_ppa_eligibility writes a SIGNED sidecar so the confirm desk
+            # reads the same truth; a fetch failure stays UNKNOWN (writes nothing).
+            if (getattr(args, "live", False) and alpha_id and camp_arg
+                    and str(getattr(args, "channel", "RA")).upper() == "PPA"):
+                try:
+                    from wqb_harness.confirmation_desk import refresh_ppa_eligibility
+
+                    _elig = refresh_ppa_eligibility(
+                        alpha_id, Path(camp_arg), cfg=_cfg, adapter=adapter,
+                    )
+                    result["ppa_eligibility_refreshed"] = {
+                        "status": _elig.get("status"),
+                        "confirmed": bool(_elig.get("confirmed")),
+                    }
+                except Exception as _exc:  # noqa: BLE001 - refresh is best-effort
+                    print(
+                        f"gate prodcorr WARN: ppa eligibility refresh failed ({_exc})",
+                        file=sys.stderr,
+                    )
+                    result["ppa_eligibility_refreshed"] = {"status": "UNKNOWN", "confirmed": False}
             result["channel"] = str(getattr(args, "channel", "RA") or "RA").upper()
             result["source"] = "platform_live" if getattr(args, "live", False) else "explicit"
             # P0-1: stamp the measurement into alphas_record so the submit preflight
