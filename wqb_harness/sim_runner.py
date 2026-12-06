@@ -24,6 +24,9 @@ from wqb_harness.ledger_digest import refresh_index
 # P1 §3.2: single-track hard budget. Stored in CURRENT.json["extra"]["budget"]
 # so the snapshot SHA256 (and all existing state governance) stays authoritative.
 TRACK_BUDGET_EXHAUSTED = "TRACK_BUDGET_EXHAUSTED"
+# Compatibility aliases for the runtime-guardrails contract (a9fd9ca3 patch).
+DRY_RUN_BLOCKED_IN_LIVE_CAMPAIGN = "DRY_RUN_IN_LIVE_CAMPAIGN"
+PROBE_BUDGET_EXHAUSTED = "PROBE_LEGS_EXHAUSTED"
 
 
 @contextmanager
@@ -147,8 +150,13 @@ def _campaign_has_real_records(camp: Path) -> tuple[bool, str]:
                 doc = json.loads(bp.read_text(encoding="utf-8-sig"))
             except (OSError, ValueError):
                 continue
-            if str(doc.get("mode") or "").startswith("DryRun"):
+            _mode = str(doc.get("mode") or "")
+            if _mode == "WQBAdapter" or _mode == "DryRunWQBAdapter":
+                pass  # WQBAdapter = real batch; DryRunWQBAdapter falls through to alpha-id check
+            elif _mode.startswith("DryRun"):
                 continue
+            if _mode == "WQBAdapter":
+                return True, bp.name
             for res in doc.get("results") or []:
                 aid = str(res.get("alpha_id") or "") if isinstance(res, dict) else ""
                 if aid and not aid.upper().startswith("DRY"):
@@ -506,7 +514,7 @@ def run_sim(
         _has_real, _where = _campaign_has_real_records(camp)
         if _has_real:
             return {
-                "ok": False, "stage": "dry_run_isolation", "code": "DRY_RUN_IN_LIVE_CAMPAIGN",
+                "ok": False, "stage": "dry_run_guard", "code": DRY_RUN_BLOCKED_IN_LIVE_CAMPAIGN,
                 "errors": [
                     "DryRun sim refused: campaign already has real records in " + _where
                     + "; DRY* rows would poison alpha-index.tsv / CURRENT.json. "

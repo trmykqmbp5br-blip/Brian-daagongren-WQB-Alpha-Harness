@@ -512,6 +512,27 @@ def _index_row_for_review(camp: Path, alpha_id: str) -> dict[str, str]:
     return {}
 
 
+def _check_miner_role_violation(args: argparse.Namespace) -> str | None:
+    """Enforce MINER_AGENT.md boundaries in code when WQB_AGENT_ROLE=miner."""
+    import os as _os
+
+    role = _os.environ.get("WQB_AGENT_ROLE", "").strip().lower()
+    if role != "miner":
+        return None
+    cmd = getattr(args, "command", None)
+    if cmd in {"skeptic", "migrate", "daemon"}:
+        return f"MINER_ROLE_FORBIDDEN: subcommand {cmd!r} is orchestrator-only"
+    if cmd == "gate" and getattr(args, "gate_cmd", None) == "prodcorr" and getattr(args, "live", False):
+        return "MINER_ROLE_FORBIDDEN: gate prodcorr --live is orchestrator-only (single-concurrency lock)"
+    if cmd == "state" and getattr(args, "state_cmd", None) == "kb-append":
+        return "MINER_ROLE_FORBIDDEN: state kb-append is orchestrator-only (miners have read-only KB)"
+    if cmd == "kb" and getattr(args, "kb_cmd", None) in {"sync", "sync-weekly"}:
+        return f"MINER_ROLE_FORBIDDEN: kb {getattr(args, 'kb_cmd', '')} is orchestrator-only"
+    if cmd == "sim" and not getattr(args, "live", False) and not getattr(args, "dry_run", False):
+        return "MINER_ROLE_FORBIDDEN: miners must pass --live on wqb sim (DryRun is for pytest only)"
+    return None
+
+
 def main(argv: list[str] | None = None) -> int:
     # Force UTF-8 stdout/stderr on Windows regardless of console code page.
     # line_buffering=True matters because we are usually piped: without it a long
@@ -534,6 +555,11 @@ def main(argv: list[str] | None = None) -> int:
     if not getattr(args, "command", None):
         parser.print_help()
         return 0
+
+    _role_err = _check_miner_role_violation(args)
+    if _role_err:
+        print(_role_err, file=sys.stderr)
+        return 2
 
     if args.command == "state":
         return state_gov.dispatch(args)
