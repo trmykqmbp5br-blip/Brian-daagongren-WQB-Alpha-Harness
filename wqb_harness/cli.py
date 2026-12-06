@@ -1005,9 +1005,12 @@ def main(argv: list[str] | None = None) -> int:
                     # robustness / valid years / IC), let prodcorr --live proceed:
                     # the refresh at the end of this command closes the loop.
                     _ppa_only_unknown = (
-                        _eg_v == "UNKNOWN"
+                        str(getattr(args, "channel", "RA") or "RA").upper() == "PPA"
+                        and _eg_v == "UNKNOWN"
                         and _eg_ppa == "UNKNOWN"
-                        and set(_eg_unknown_src) <= {"ppa_unconfirmed"}
+                        # EXACT match: any other UNKNOWN source (e.g.
+                        # missing_yearly_stats) must still refuse PC quota.
+                        and list(_eg_unknown_src) == ["ppa_unconfirmed"]
                     )
                     if _eg_v not in {"PASS", "OPEN"} and not _ppa_only_unknown:
                         print(
@@ -1084,6 +1087,8 @@ def main(argv: list[str] | None = None) -> int:
                         "status": _elig.get("status"),
                         "confirmed": bool(_elig.get("confirmed")),
                     }
+                    result["ppa_status"] = _elig.get("status")
+                    result["ppa_confirmed"] = bool(_elig.get("confirmed"))
                 except Exception as _exc:  # noqa: BLE001 - refresh is best-effort
                     print(
                         f"gate prodcorr WARN: ppa eligibility refresh failed ({_exc})",

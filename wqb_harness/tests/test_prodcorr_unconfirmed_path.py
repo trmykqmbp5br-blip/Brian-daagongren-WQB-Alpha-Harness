@@ -91,3 +91,97 @@ def test_prodcorr_refresh_is_skipped_for_non_ppa(tmp_path, monkeypatch):
     ])
     assert rc == 0
     assert seen.get("called") is not True
+
+
+# --- Terminal-state refresh, plan-B bounds, and state-machine alignment --------
+
+def test_only_unconfirmed_unknown_passes_strictly(tmp_path, monkeypatch, capsys):
+    """Only EXACT ['ppa_unconfirmed'] on the PPA channel may proceed."""
+    # Missing yearly stats alongside PPA must still refuse.
+    camp = _camp(tmp_path, end_gate={
+        "alpha_id": "P1", "verdict": "UNKNOWN",
+        "ppa_eligibility_verdict": "UNKNOWN",
+        "unknown_sources": ["missing_yearly_stats", "ppa_unconfirmed"],
+    })
+    _stub_live(monkeypatch)
+    rc = cli.main([
+        "gate", "prodcorr", "--alpha-id", "P1", "--campaign", str(camp),
+        "--live", "--channel", "PPA",
+    ])
+    assert rc == 1
+    # CLOSE must always refuse.
+    camp2 = _camp(tmp_path / "c2", end_gate={
+        "alpha_id": "P1", "verdict": "CLOSE", "unknown_sources": [],
+    })
+    _stub_live(monkeypatch)
+    rc2 = cli.main([
+        "gate", "prodcorr", "--alpha-id", "P1", "--campaign", str(camp2),
+        "--live", "--channel", "PPA",
+    ])
+    assert rc2 == 1
+
+
+def test_refresh_confirmed_flips_end_gate_and_ppa_to_pass(tmp_path):
+    """A refreshed CONFIRMED sidecar turns both dimensions PASS."""
+    from wqb_harness.confirmation_desk import _end_gate_dimension, _ppa_dimension
+    from wqb_harness.core.task_exchange import write_signed_audit
+
+    camp = _camp(tmp_path, end_gate={
+        "alpha_id": "P1", "verdict": "UNKNOWN",
+        "unknown_sources": ["ppa_unconfirmed"],
+    })
+    write_signed_audit(camp / "audits" / "ppa_eligibility_P1.json", {
+        "alpha_id": "P1", "channel": "PPA", "refreshed": True,
+        "status": "ELIGIBLE", "confirmed": True,
+        "classifications": [{"group": "POWER_POOL", "value": "POWER_POOL_ELIGIBLE"}],
+    })
+    eg = _end_gate_dimension({}, "P1", camp)
+    ppa = _ppa_dimension({"channel": "PPA"}, "P1", camp)
+    assert eg["status"] == "PASS" and eg["evidence"]["ppa_refreshed_confirmed"] is True
+    assert ppa["status"] == "PASS"
+
+
+def test_hard_reject_never_downgrades_to_pending_review(tmp_path, monkeypatch):
+    """NOT_ELIGIBLE / FAIL must REJECT even in a verified-empty region."""
+    from wqb_harness.confirmation_desk import _end_gate_dimension, _ppa_dimension
+    import wqb_harness.state_gov as sg
+    from wqb_harness.core.task_exchange import write_signed_audit
+
+    monkeypatch.setattr(sg, "os_book_verified_empty", lambda region: True)
+    camp = _camp(tmp_path, end_gate={
+        "alpha_id": "P1", "verdict": "UNKNOWN",
+        "unknown_sources": ["ppa_unconfirmed"],
+    })
+    write_signed_audit(camp / "audits" / "ppa_eligibility_P1.json", {
+        "alpha_id": "P1", "channel": "PPA", "refreshed": True,
+        "status": "NOT_ELIGIBLE", "confirmed": False,
+        "power_pool_correlation": "FAIL",
+    })
+    assert _end_gate_dimension({}, "P1", camp)["status"] == "REJECT"
+    assert _ppa_dimension({"channel": "PPA", "region": "GLB"}, "P1", camp)["status"] == "REJECT"
+
+
+def test_plan_b_pending_review_requires_all_four_conditions(tmp_path, monkeypatch):
+    """PENDING_REVIEW only with refreshed + UNCONFIRMED + PENDING + empty region."""
+    from wqb_harness.confirmation_desk import _ppa_dimension
+    import wqb_harness.state_gov as sg
+    from wqb_harness.core.task_exchange import write_signed_audit
+
+    monkeypatch.setattr(sg, "os_book_verified_empty", lambda region: region == "GLB")
+    camp = _camp(tmp_path, end_gate={"alpha_id": "P1", "verdict": "PASS"})
+    side = {
+        "alpha_id": "P1", "channel": "PPA", "refreshed": True,
+        "status": "UNCONFIRMED", "confirmed": False,
+        "power_pool_correlation": "PENDING",
+    }
+    write_signed_audit(camp / "audits" / "ppa_eligibility_P1.json", side)
+    good = _ppa_dimension({"channel": "PPA", "region": "GLB"}, "P1", camp)
+    assert good["status"] == "PENDING_REVIEW"
+    assert any("人工" in str(r) for r in good["evidence"]["reasons"])
+
+    # refreshed=False -> UNKNOWN
+    write_signed_audit(camp / "audits" / "ppa_eligibility_P1.json", {**side, "refreshed": False})
+    assert _ppa_dimension({"channel": "PPA", "region": "GLB"}, "P1", camp)["status"] == "UNKNOWN"
+    # Non-empty region -> UNKNOWN
+    write_signed_audit(camp / "audits" / "ppa_eligibility_P1.json", side)
+    assert _ppa_dimension({"channel": "PPA", "region": "USA"}, "P1", camp)["status"] == "UNKNOWN"

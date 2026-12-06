@@ -169,13 +169,30 @@ def _end_gate_dimension(    row: dict[str, str], alpha_id: str, campaign_dir: Pa
     gate = _signed_json(campaign_dir / "audits" / f"end-gate_{alpha_id}.json")
     verdict = str((gate or {}).get("verdict", "")).strip().upper()
     source = f"audits/end-gate_{alpha_id}.json" if gate is not None else "missing signed audit"
+    evidence: dict[str, Any] = {"verdict": verdict or "missing", "source": source}
     if verdict in {"PASS", "OPEN"}:
         status = "PASS"
     elif verdict in {"CLOSE", "REJECT", "FAIL"}:
         status = "REJECT"
     else:
         status = "UNKNOWN"
-    return {"status": status, "evidence": {"verdict": verdict or "missing", "source": source}}
+        # BOUNDARY 2: a stale end-gate UNKNOWN caused ONLY by an unconfirmed PPA
+        # must not deadlock the card forever. prodcorr --live refreshes the signed
+        # eligibility sidecar; if it now says CONFIRMED the end gate can be graded
+        # PASS (the OTHER dimensions were already green). NOT_ELIGIBLE -> REJECT.
+        unknown_sources = (gate or {}).get("unknown_sources") or []
+        if verdict == "UNKNOWN" and list(unknown_sources) == ["ppa_unconfirmed"]:
+            evidence["only_ppa_unconfirmed"] = True
+            side = _signed_json(
+                campaign_dir / "audits" / f"ppa_eligibility_{alpha_id}.json"
+            )
+            if side is not None:
+                if bool(side.get("confirmed")):
+                    status = "PASS"
+                    evidence["ppa_refreshed_confirmed"] = True
+                elif str(side.get("status") or "").upper() == "NOT_ELIGIBLE":
+                    status = "REJECT"
+    return {"status": status, "evidence": evidence}
 
 
 def _ppa_dimension(
@@ -227,18 +244,40 @@ def _ppa_dimension(
         # UNCONFIRMED / UNKNOWN: the membership claim is unproven, so the button
         # stays dark. This is the fail-closed rule, not a rejection of the alpha.
         state = "UNKNOWN"
-    return {
-        "status": state,
-        "evidence": {
-            "channel": channel,
-            "ppa_status": status,
-            "confirmed": confirmed,
-            "power_pool_correlation": side.get("power_pool_correlation"),
-            "classifications": side.get("classifications") or [],
-            "reasons": side.get("reasons") or [],
-            "source": f"audits/ppa_eligibility_{alpha_id}.json",
-        },
+    evidence: dict[str, Any] = {
+        "channel": channel,
+        "ppa_status": status,
+        "confirmed": confirmed,
+        "power_pool_correlation": side.get("power_pool_correlation"),
+        "classifications": side.get("classifications") or [],
+        "reasons": list(side.get("reasons") or []),
+        "source": f"audits/ppa_eligibility_{alpha_id}.json",
     }
+    # PLAN B (strictly controlled): only an ALREADY-REFRESHED UNCONFIRMED alpha
+    # in a VERIFIED-EMPTY OS region whose power-pool correlation is still PENDING
+    # may move to PENDING_REVIEW. This is NOT a PASS - the submit button stays
+    # dark until a human checks the Power Pool Alpha tag on the WQB web desk.
+    if state == "UNKNOWN" and str(side.get("refreshed")).lower() == "true" \
+            and status == "UNCONFIRMED" \
+            and str(side.get("power_pool_correlation") or "").upper() == "PENDING":
+        region = str(
+            row.get("region") or side.get("region") or ""
+        ).upper()
+        verified_empty = False
+        if region:
+            try:
+                from wqb_harness.state_gov import os_book_verified_empty
+
+                verified_empty = bool(os_book_verified_empty(region))
+            except Exception:  # noqa: BLE001 - missing watermark means NOT verified
+                verified_empty = False
+        if verified_empty:
+            state = "PENDING_REVIEW"
+            evidence["reasons"].append(
+                "空区域触发 power-pool 并刷新 /alphas/{id} 后平台仍为 PENDING，"
+                "未自动签发 PASS，请人工在 WQB 网页确认 Power Pool Alpha 标签后拍板"
+            )
+    return {"status": state, "evidence": evidence}
 
 
 def _skeptic_dimension(alpha_id: str, campaign_dir: Path) -> dict[str, Any]:
@@ -334,6 +373,17 @@ def _next_cmd(
             f"uv run wqb gate screen --alpha-id {alpha_id} --campaign {d} --channel {ch}"
         )
     if dims["end_gate"]["status"] not in {"PASS", "PROCEED"}:
+        _eg_ev = dims["end_gate"].get("evidence") or {}
+        # BOUNDARY 2: an end-gate UNKNOWN whose ONLY source is an unconfirmed PPA
+        # cannot be fixed by re-running the local gate - that would just rewrite
+        # the same stale JSON forever. Go straight to the platform correlation
+        # measurement, which also triggers the live eligibility refresh.
+        if _eg_ev.get("only_ppa_unconfirmed") is True \
+                and dims["pc_sc"]["status"] not in {"PASS", "PROCEED"}:
+            return (
+                f"uv run wqb gate prodcorr --alpha-id {alpha_id} --campaign {d} "
+                f"--channel PPA --live"
+            )
         # R2: the end gate is CHANNEL-specific (PPA 1.00 / ATOM 1.10 / RA 1.25 /
         # D0 1.40). Dropping --channel silently graded every PPA and ATOM candidate
         # against the RA floor, so a legal PPA alpha was killed as a false negative.
@@ -465,15 +515,28 @@ def build_health_card(alpha_id: str, campaign_dir: str | Path) -> dict[str, Any]
     next_cmd = _next_cmd(alpha_id, camp, dims, row)
     # BOUNDARY 2: every dimension must be affirmative; NOT_APPLICABLE is honoured
     # only where the dimension declares it may be (the PPA lane on a non-PPA alpha).
+    # A PENDING_REVIEW PPA dimension (verified-empty region, platform still
+    # PENDING) may be SHOWN at the desk as a human-verification state, but it is
+    # NOT a green PASS: submit_enabled stays False until a human confirms the tag.
     submit_enabled = all(
         str(dims[d].get("status", "")).upper()
         in _DIM_NEUTRAL.get(d, _NEUTRAL_DEFAULT)
         for d in DIMENSIONS
     )
+    review_pending = (
+        dims["ppa"]["status"] == "PENDING_REVIEW"
+        and all(
+            str(dims[d].get("status", "")).upper() in _NEUTRAL_DEFAULT
+            for d in ("base_gate", "pc_sc", "robust", "skeptic")
+        )
+        and dims["end_gate"]["status"] in _NEUTRAL_DEFAULT
+    )
     return {
         "alpha_id": alpha_id,
         "dimensions": dims,
         "submit_enabled": submit_enabled,
+        # Human-verification state: display at the desk, button stays dark.
+        "human_review_pending": bool(review_pending),
         "next_cmd": next_cmd,
         "note": "read-only; human click is the only submission outlet",
     }
