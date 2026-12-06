@@ -912,7 +912,89 @@ def register(subparsers: object) -> None:
     sf.add_argument("--stale-days", type=int, default=None,
                     help="Override datafields_cache.stale_days (default from settings.yaml)")
     sf.add_argument("--dry-run", action="store_true", help="Plan only: touch nothing")
+    so = ss.add_parser("sync-os", help="Incrementally sync submitted OS alphas into os_alphas_pnl (0 sim quota)")
+    so.add_argument("--regions", nargs="*", default=None,
+                    help="Regions to sync (default: every region in settings.yaml -> regions)")
+    so.add_argument("--stale-days", type=int, default=7,
+                    help="Refresh rows older than this many days (default 7)")
+    so.add_argument("--force", action="store_true", help="Re-fetch all rows ignoring freshness")
 
+
+
+def os_book_verified_empty(region: str) -> bool:
+    """True when sync-os recorded this region as a verified-empty OS pool."""
+    path = REPO_ROOT / ".state" / "os_sync_state.json"
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8-sig"))
+        entry = (doc.get("regions") or {}).get(str(region).upper()) or {}
+        return bool(entry.get("verified_empty", False))
+    except Exception:  # noqa: BLE001 - missing watermark means NOT verified
+        return False
+
+
+def _cli_sync_os(args: object) -> int:
+    """CLI for WQBAdapter.sync_os_alphas: refresh local OS book, record a water mark."""
+    from datetime import datetime, timezone
+
+    from wqb_harness.core.auth import create_session_cached
+    from wqb_harness.core.config import load_settings
+    from wqb_harness.core.storage import StorageManager
+    from wqb_harness.core.task_exchange import atomic_write_text
+    from wqb_harness.core.wqb_adapter import WQBAdapter
+
+    cfg = load_settings()
+    regions = list(getattr(args, "regions", None) or [])
+    if not regions:
+        regions = sorted(str(r) for r in (cfg.get("regions") or {}))
+    if not regions:
+        print("sync-os ERROR: no regions configured", file=sys.stderr)
+        return 2
+    stale_days = int(getattr(args, "stale_days", 7) or 7)
+    force = bool(getattr(args, "force", False))
+
+    session = create_session_cached(cfg)
+    adapter = WQBAdapter(config=cfg, session=session)
+    storage = StorageManager(config=cfg)
+    counts: dict[str, int] = {}
+    errors: list[str] = []
+    for region in regions:
+        reg = str(region).strip().upper()
+        if not reg:
+            continue
+        try:
+            counts[reg] = int(adapter.sync_os_alphas(
+                reg, storage, stale_days=stale_days, force_refresh=force,
+            ) or 0)
+        except Exception as exc:  # noqa: BLE001 - one bad region must not abort the rest
+            errors.append(f"{reg}: {exc}")
+            print(f"sync-os WARN {reg}: {exc}", file=sys.stderr)
+
+    # Water mark persists even for verified-empty regions (os_count == 0): that
+    # is exactly the proof gate selfcorr needs for region_book_verified_empty.
+    watermark = REPO_ROOT / ".state" / "os_sync_state.json"
+    now_iso = datetime.now(timezone.utc).isoformat()
+    try:
+        prior: dict[str, Any] = {}
+        if watermark.is_file():
+            prior = json.loads(watermark.read_text(encoding="utf-8-sig")) or {}
+        entries = prior.get("regions") if isinstance(prior.get("regions"), dict) else {}
+        for reg, count in counts.items():
+            entries[reg] = {
+                "synced_at": now_iso,
+                "os_count": count,
+                "verified_empty": count == 0,
+            }
+        atomic_write_text(watermark, json.dumps(
+            {"updated_at": now_iso, "regions": entries},
+            ensure_ascii=False, indent=2, sort_keys=True,
+        ))
+    except Exception as exc:  # noqa: BLE001 - never fail the sync over its ledger
+        errors.append(f"watermark: {exc}")
+        print(f"sync-os WARN could not write {watermark}: {exc}", file=sys.stderr)
+
+    rendered = "{" + ", ".join(f"{k}:{v}" for k, v in sorted(counts.items())) + "}"
+    print(f"sync-os regions={len(regions)} synced={sum(counts.values())} counts={rendered}")
+    return 1 if errors else 0
 
 def dispatch(args: object) -> int:
     cmd = getattr(args, "state_cmd", None)
@@ -1069,6 +1151,8 @@ def dispatch(args: object) -> int:
         result = verify_capsule(args.campaign)
         print(f"verify-capsule ok={result['ok']} reason={result.get('reason', '')}")
         return 0 if result["ok"] else 1
+    if cmd == "sync-os":
+        return _cli_sync_os(args)
     if cmd == "sync-fields":
         from wqb_harness.core.auth import create_session_cached
         from wqb_harness.core.config import load_settings

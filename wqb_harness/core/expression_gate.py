@@ -47,6 +47,20 @@ _GROUP_ARG_OPS = (
 # "stacked weapon" anti-pattern the KB warns against (winsorize(quantile(...))) .
 _WEAPON_OPS = ("winsorize", "quantile", "trade_when", "hump", "reverse")
 
+# KB 44174743998999 / 26054361848343: bucket / densify / group_cartesian_product
+# and the six bare grouping ids are REAL Group-typed values. group_rank /
+# group_zscore / group_neutralize return Matrix and must stay legal everywhere.
+GROUP_CONSTRUCTORS = frozenset({"bucket", "densify", "group_cartesian_product"})
+GROUP_BARE_IDS = frozenset({
+    "market", "sector", "industry", "subindustry", "country", "exchange",
+})
+_MATRIX_ARITH_OPS = frozenset({
+    "add", "subtract", "multiply", "divide", "power", "signed_power",
+})
+_MATRIX_NUMERIC_OPS = frozenset({
+    "rank", "zscore", "normalize", "scale", "winsorize", "quantile",
+})
+
 
 @dataclass
 class GateConfig:
@@ -595,6 +609,61 @@ def _check_anti_blend(expr, storage):
     return errors
 
 
+
+def _check_group_type_in_matrix_op(expr: str) -> list[str]:
+    """Reject real Group-typed values in positions that require a Matrix number.
+
+    bucket / densify / group_cartesian_product and the six bare grouping ids
+    return GROUP; arithmetic and numeric operators need MATRIX. group_rank /
+    group_zscore / group_neutralize return MATRIX and are explicitly NOT touched,
+    including their second (group) slot, which legitimately accepts bucket/densify.
+    """
+    try:
+        from wqb_harness.core.ast_corrector import _parse_fastexpr
+
+        tree, _ = _parse_fastexpr(expr)
+    except Exception:  # noqa: BLE001 - unparsable input is rejected elsewhere
+        return []
+
+    # Ops whose non-group operands must be Matrix. Every ts_* numeric op counts;
+    # group_* ops are excluded (their group slot is deliberately Group-typed).
+    numeric_ops = set(_MATRIX_ARITH_OPS) | set(_MATRIX_NUMERIC_OPS)
+
+    def _is_group_value(node: ast.AST) -> str:
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            name = str(node.func.id).lower()
+            if name in GROUP_CONSTRUCTORS:
+                return name
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+            if node.id.lower() in GROUP_BARE_IDS:
+                return node.id
+        return ""
+
+    errors: list[str] = []
+
+    def _check_op(name: str, operands: list[ast.AST]) -> None:
+        for operand in operands:
+            gv = _is_group_value(operand)
+            if gv:
+                errors.append(
+                    f"GROUP_TYPE_IN_MATRIX_OP: {name} expects Matrix but got Group ({gv})"
+                )
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Sub, ast.Mult, ast.Div)):
+            _check_op(type(node.op).__name__.lower(), [node.left, node.right])
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            name = str(node.func.id).lower()
+            if name in numeric_ops:
+                _check_op(name, list(node.args))
+            elif name.startswith("ts_"):
+                # ts_* numeric operators: every positional arg is a numeric input;
+                # the optional window is a literal and never a Group value.
+                _check_op(name, list(node.args))
+    # One concise line per distinct violation keeps precheck output tight.
+    return sorted(set(errors))
+
+
 def _normalize_lesson61_mode(value: "str | bool") -> str:
     """Map the public switch onto hard / warn / off (bool kept for back-compat)."""
     if isinstance(value, bool):
@@ -656,6 +725,9 @@ def check_expression(
 
     # R: anti-blend / cross-frequency gates -- shared by precheck and sim.
     errors.extend(_check_anti_blend(expr, storage))
+
+    # KB 44174743998999: real Group values must not enter Matrix-only operands.
+    errors.extend(_check_group_type_in_matrix_op(expr))
 
     repaired_for_fields = expr
     if gc.validate_ast:

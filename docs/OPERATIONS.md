@@ -20,9 +20,9 @@
 
 ## 2. 外环巡检与信号文件
 
-- `start_daemon.bat` 是**单次巡检**：`kb sync-weekly` → 短路 `sync-fields` → 只读
-  `wqb daemon` → `exit /b`。由 Windows 任务计划驱动；**无 `:loop` / 无 `timeout /t`**，
-  永不提交 Alpha。
+- `start_daemon.bat` 是**单次巡检**：`kb sync-weekly` → 短路 `sync-fields` →
+  `sync-os`（默认 7 天增量，空池区域也写水位）→ 只读 `wqb daemon` → `exit /b`。
+  由 Windows 任务计划驱动；**无 `:loop` / 无 `timeout /t`**，永不提交 Alpha。
 - 熔断 `.state/STOP`（存在即中止本轮）；暂停 `.state/PAUSE`（跳过本轮，exit 0）。
 - `pipelines/harness_cli.py` 的旧 `daemon` / job_queue 不在入口路径，仅历史兼容保留。
 

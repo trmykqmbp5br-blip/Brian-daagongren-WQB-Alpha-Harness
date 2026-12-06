@@ -534,6 +534,10 @@ def _parse_alpha_detail_to_sim_result(
         # means a passing correlation.
         self_corr=_as_float_or_none(is_block.get("selfCorrelation")),
         prod_corr=_as_float_or_none(is_block.get("prodCorrelation")),
+        # Platform investability / risk-neutralisation blocks - passed through
+        # verbatim so the IC gate can distinguish "not reported" from measured.
+        investability_constrained=is_block.get("investabilityConstrained"),
+        risk_neutralized=is_block.get("riskNeutralized"),
         pnl_series=pnl_series,
         yearly_stats=yearly_stats,
         raw_error=raw_error,
