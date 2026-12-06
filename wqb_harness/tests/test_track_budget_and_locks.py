@@ -56,3 +56,56 @@ def test_budget_roundtrip_in_current(tmp_path):
     assert _read_budget(tmp_path)["used_legs"] == 3
     doc = json.loads((tmp_path / "CURRENT.json").read_text(encoding="utf-8"))
     assert len(doc["sha256"]) == 64
+
+
+def test_probe_cumulative_cap_rejects_second_batch(tmp_path):
+    """Same campaign: probe total <=2 legs; the 3rd is rejected, no adapter call."""
+    class _Boom:
+        def submit_multi_simulation(self, *a, **kw):
+            raise AssertionError("must not call adapter when probe cap exhausted")
+
+    camp = tmp_path / "probe_c"
+    camp.mkdir()
+    draft = tmp_path / "probe_d.json"
+    _draft(draft, ["rank(close)", "rank(volume)"])
+    # first probe batch already used all 2 legs
+    _write_budget(camp, {"max_legs": 100, "used_legs": 2, "probe_legs": 2,
+                         "max_probe_legs": 2, "max_polish_legs_per_seed": 8})
+    result = run_sim(camp, draft, adapter=_Boom(), live=True, mode="probe")
+    assert result["stage"] == "budget"
+    assert result["code"] == "PROBE_LEGS_EXHAUSTED"
+    assert result["probe_legs"] == 2 and result["probe_cap"] == 2
+    assert "--mode explore" in result["next_action"]
+    assert "--mode diagnose" in result["next_action"]
+
+
+def test_probe_cap_allows_first_batch_within_limit(tmp_path):
+    """A first probe batch of <=2 legs is allowed through the probe gate."""
+    class _Noop:
+        def submit_multi_simulation(self, *a, **kw):
+            return []
+
+    camp = tmp_path / "probe_ok"
+    camp.mkdir()
+    draft = tmp_path / "probe_ok_d.json"
+    _draft(draft, ["rank(close)"])
+    _write_budget(camp, {"max_legs": 100, "used_legs": 0, "probe_legs": 0,
+                         "max_probe_legs": 2, "max_polish_legs_per_seed": 8})
+    result = run_sim(camp, draft, adapter=_Noop(), live=True, mode="probe")
+    # It may fail later (precheck/submit) but MUST NOT be rejected by the probe cap.
+    assert not (result.get("code") == "PROBE_LEGS_EXHAUSTED")
+
+
+def test_rollover_round_keeps_probe_ledger_campaign_wide(tmp_path):
+    """rollover-round archives per-round legs but never recharges the probe cap."""
+    from wqb_harness.state_gov import rollover_round
+
+    camp = tmp_path / "rollover_probe"
+    camp.mkdir()
+    _write_budget(camp, {"max_legs": 100, "used_legs": 3, "probe_legs": 2,
+                         "max_probe_legs": 2, "max_polish_legs_per_seed": 8})
+    r = rollover_round(camp)
+    assert r["ok"] is True
+    after = _read_budget(camp)
+    assert after["used_legs"] == 0          # per-round counter reset
+    assert after["probe_legs"] == 2         # campaign-wide probe fact preserved

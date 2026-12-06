@@ -59,8 +59,9 @@ def build_parser() -> argparse.ArgumentParser:
                              choices=("explore", "diagnose", "repair", "robust", "probe"),
                              help="explore=new topology; diagnose=one-variable control on "
                                   "a parent; repair=near-gate polish; robust=deterministic "
-                                  "audit variants; probe=canary (auto-upgrades to diagnose "
-                                  "when --parent-alpha-id is given)")
+                                  "audit variants; probe=canary, cumulative <=2 legs per "
+                                  "campaign (then use explore/diagnose); auto-upgrades to "
+                                  "diagnose when --parent-alpha-id is given)")
             sub.add_argument("--parent-alpha-id", default=None,
                              help="Required for --mode diagnose|robust (the alpha under test)")
             sub.add_argument("--strict-catalogue", action="store_true",

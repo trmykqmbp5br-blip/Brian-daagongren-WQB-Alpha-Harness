@@ -36,6 +36,9 @@ simulation:
   # 与 16 条精修额度**分账记算**（diagnose_legs_by_parent vs polish_legs_by_parent），
   # 避免"先诊断"吃掉"2 轮手术"的配额。
   default_max_diagnose_legs_per_seed: 8  # 单父代控变诊断上限（1 个完整 8 式扫描批）
+  # 探活（--mode probe）仅首轮一次，全程累计 ≤2 腿；超额强制改走 explore（多样骨架）
+  # 或 diagnose（带 --parent-alpha-id 做对照），杜绝用 probe 无限刷槽。
+  default_max_probe_legs: 2              # 同一 campaign 下 probe 累计硬上限
   # 多回测批大小（旧 Exact-4 已废除）：任意 2..max 条均可整批发 POST，严禁降级单跑
   # S3: 单赛道内的 chunk 级并发。8 个账号并发槽此前被 1 条链路逐个吃，闲置 6-7 个；
   # 每个 chunk 仍从跨进程 SimSlotSemaphore 抢槽（GLB 占 2），所以这里只决定

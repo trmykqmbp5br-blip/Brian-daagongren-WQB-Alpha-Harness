@@ -143,6 +143,7 @@ def _enforce_track_budget(
     default_cap = int(sim_cfg.get("default_track_max_legs", 100))
     reserve_cap = int(sim_cfg.get("audit_reserve_legs", 30))
     default_polish = int(sim_cfg.get("default_max_polish_legs_per_seed", 8))
+    default_probe_cap = int(sim_cfg.get("default_max_probe_legs", 2))
     use_audit = str(pool).strip().lower() == "audit"
     cap_key = "audit_max_legs" if use_audit else "max_legs"
     used_key = "audit_used_legs" if use_audit else "used_legs"
@@ -182,6 +183,8 @@ def _enforce_track_budget(
     budget.setdefault("used_legs", 0)
     budget.setdefault("audit_used_legs", 0)
     budget.setdefault("audit_max_legs", reserve_cap)
+    budget.setdefault("probe_legs", 0)
+    budget.setdefault("max_probe_legs", default_probe_cap)
     # P1-3: a DryRun rehearsal must never mutate the track state.
     if not dry_run:
         _write_budget(camp, budget)
@@ -547,6 +550,31 @@ def run_sim(
             _reject["polish_cap"] = _cap
             _reject["prior_polish_legs"] = _prior
             return _reject
+
+    # Exclusive probe hard limit: --mode probe is a one-time canary only.
+    # Cumulative across batches in the same campaign; over cap -> reject and
+    # force a real mode (explore for diverse skeletons, diagnose for contrasts).
+    if str(mode).strip().lower() == "probe":
+        _pb = _read_budget(camp)
+        _probe_used = int(_pb.get("probe_legs", 0) or 0)
+        _probe_cap = int(
+            _pb.get("max_probe_legs")
+            or (cfg.get("simulation") or {}).get("default_max_probe_legs")
+            or 2
+        )
+        if _probe_used + len(expressions) > _probe_cap:
+            return {
+                "ok": False, "stage": "budget", "code": "PROBE_LEGS_EXHAUSTED",
+                "used_legs": _bg["used_legs"], "max_legs": _bg["max_legs"],
+                "batch_legs": len(expressions),
+                "probe_legs": _probe_used, "probe_cap": _probe_cap,
+                "next_action": (
+                    "switch to --mode explore (diversify skeletons) or "
+                    "--mode diagnose --parent-alpha-id <id> (controlled contrast); "
+                    "probe is a one-time canary only"
+                ),
+            }
+
     # Requirement 3: for a LIVE backtest the operator whitelist must reflect the
     # CURRENT account BEFORE precheck validates any expression. WQBAdapter
     # re-fetches GET /operators when the registry is older than 7 days and
@@ -798,6 +826,12 @@ def run_sim(
             budget_now[_used_key] = (
                 int(budget_now.get(_used_key, 0) or 0) + len(chunk_results)
             )
+            # Exclusive probe ledger: cumulative across the whole campaign, so
+            # a one-time canary cannot be repeated under a different batch.
+            if str(mode).strip().lower() == "probe":
+                budget_now["probe_legs"] = (
+                    int(budget_now.get("probe_legs", 0) or 0) + len(chunk_results)
+                )
             # P1-4 / §2.1: accumulate the per-SEED burden in the account the mode
             # actually draws on, so each cap is truly cross-batch rather than
             # per-call. diagnose keeps its OWN ledger, otherwise a sweep would
