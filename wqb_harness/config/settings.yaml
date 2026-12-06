@@ -267,6 +267,9 @@ prodcorr_funnel:                       # Gap 4: ProdCorr 四级漏斗（零额�
   slow_response_cooldown_s: 300        # 熔断休眠秒数
   max_consecutive_failures: 5          # 连续失败放弃阈值
   pa_submit_corr_flags: {"RA": 0.70, "PPA": 0.50}  # 提交后自动标红阈值
+  pc_repair_micro_max: 0.75      # [0.70, 0.75): 允许门控/运算微调或同簇补测 1 个备胎
+  pc_cluster_backup_max: 0.80    # [0.70, 0.80): 缺名额时同簇最多补测 1 个备胎；>=0.80 整簇不补测
+  pc_abandon_source_min: 0.85    # >=0.85: 核心信号已饱和，禁止套处方硬修，直接换库/换市场
 
 prodcorr_daemon:                       # A4: PC 失败冷却 + 家族去重
   # S3: 300s 共享 ProdCorr 锁的「愿意等多久」。超时 -> exit 75 PRODCORR_LOCK_BUSY，

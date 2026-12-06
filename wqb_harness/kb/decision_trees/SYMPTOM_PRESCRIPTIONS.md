@@ -103,8 +103,8 @@
 - **Symptom**: PROD_CORRELATION
 - **Tactic Signature**: wqr_prodcorr_vector_neut_ortho
 - **Operator Pattern**: `quantile(vector_neut({x}, ts_mean({x}, 126)), driver='gaussian')`
-- **Evidence**: 对高生产相关性母本剥离共性趋势 exposure 并重塑高斯截面，建议配合 CROWDING 或 STATISTICAL 中性化
-- **Boundary**: 严禁在未剔除拥挤字段前仅改窗口微调；保持 D1 非 PPA 算子下限
+- **Evidence**: 对高生产相关性母本剥离共性趋势 exposure 并重塑高斯截面（不推荐 STATISTICAL 中性化，见 PC-DEAD-02）
+- **Boundary**: 仅适用于 PC ∈ [0.70, 0.80)；PC ≥ 0.85 禁止套本处方，直接换低 alphaCount 字段或换数据集；不盲目切 STATISTICAL 中性化（见 PC-DEAD-02）。
 
 ### [DT-WQR-014] PROD_CORRELATION | 稀疏状态门控重塑持仓集合
 - **Scope**: region=GLOBAL | category=ALL
