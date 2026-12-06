@@ -681,14 +681,20 @@ def _end_segment_health(
 def _investability_collapse(sim: SimResult, cfg: dict[str, Any]) -> dict[str, Any]:
     """IC / RN collapse detector (V5).
 
-    Compares the gross IS Sharpe against the investability-constrained Sharpe the
-    platform reports (after-cost / after-constraint). Two thresholds:
+    Compares gross IS Sharpe against the investability-constrained Sharpe the
+    platform reports (after-cost / after-constraint).
 
-      * ratio < 0.5 of gross, or level < 0.80  -> IC_COLLAPSE_WARN (advisory)
-      * investability Sharpe < 0.50            -> CLOSE (not submittable)
+    The platform's LOW_INVESTABILITY_CONSTRAINED_SHARPE limit is DYNAMIC (seen at
+    1.65 / 1.92) and screen() already judges it on the platform check list, so we
+    do NOT hardcode that level as a CLOSE here. Only EXTREME collapse
+    (ic_sharpe < 0.50) closes at the exit. Retention (ic/gross) WARNs by region:
 
-    A missing value is UNKNOWN, never a pass: the platform only emits this block on
-    some alphas, and assuming "no warning" would grade an unmeasured risk as clean.
+      * ASI / JPN / HKG / TWN / KOR with maxTrade=OFF -> retention < 0.70
+      * all other regions (USA / EUR / GLB)          -> retention < 0.50
+
+    A MISSING block (IC_NOT_REPORTED) is an exemption: the platform does not emit
+    it for every alpha; end-gate must still PASS. The UNKNOWN verdicts that can
+    block end-gate come ONLY from missing yearly_stats or an unconfirmed PPA.
     """
     funnel = cfg.get("prodcorr_funnel") or {}
     warn_ratio = float(funnel.get("ic_collapse_warn_ratio", 0.5))
@@ -772,19 +778,29 @@ def _investability_collapse(sim: SimResult, cfg: dict[str, Any]) -> dict[str, An
         }
     reasons: list[str] = []
     verdict = "PASS"
+    retention = (ic_sharpe / float(gross)) if gross and float(gross) > 0 else None
+    # Region-banded retention WARN threshold (Post 45440269692695: 4.55 -> 0.75).
+    _region = str(getattr(getattr(sim, "settings", None), "region", "") or "").upper()
+    _max_trade = str(getattr(getattr(sim, "settings", None), "max_trade", "") or "").upper()
+    _high_retention_regions = {"ASI", "JPN", "HKG", "TWN", "KOR"}
+    band_warn_ratio = (
+        float(funnel.get("ic_collapse_warn_ratio_high", 0.70))
+        if _region in _high_retention_regions and _max_trade != "ON"
+        else warn_ratio  # 0.50 for USA / EUR / GLB and everyone else
+    )
     if ic_sharpe < close_floor:
+        # ONLY extreme collapse closes; the platform's dynamic LOW_IC limit is
+        # screen()'s job, not a second hardcoded gate here.
         verdict = "CLOSE"
         reasons.append(
             "IC_COLLAPSE: investability sharpe " + format(ic_sharpe, ".3f")
             + " < " + format(close_floor, ".2f")
         )
-    elif ic_sharpe < warn_floor or (
-        float(gross) > 0 and ic_sharpe / float(gross) < warn_ratio
-    ):
+    elif retention is not None and retention < band_warn_ratio:
         verdict = "WARN"
         reasons.append(
-            "IC_COLLAPSE_WARN: investability sharpe " + format(ic_sharpe, ".3f")
-            + " vs gross " + format(float(gross), ".3f")
+            "IC_COLLAPSE_WARN: retention " + format(retention, ".3f")
+            + " < " + format(band_warn_ratio, ".2f") + " (" + (_region or "?") + ")"
         )
     reasons.extend(rn_reasons)
     return {
@@ -793,7 +809,8 @@ def _investability_collapse(sim: SimResult, cfg: dict[str, Any]) -> dict[str, An
         "ic_sharpe": ic_sharpe,
         "ic_result": ic_result,
         "gross_sharpe": gross,
-        "retention": (ic_sharpe / float(gross)) if float(gross) else None,
+        "retention": retention,
+        "retention_warn_threshold": band_warn_ratio,
         "rn_sharpe": rn_sharpe,
         "rn_weak": rn_warn,
         "reasons": reasons,
@@ -857,6 +874,14 @@ def end_gate(
         "ppa_eligibility_verdict": (
             "CLOSE" if elig_close else ("UNKNOWN" if elig_unknown else "PASS")
         ),
+        # Which fact (if any) actually drove an UNKNOWN: IC_NOT_REPORTED is NOT one
+        # of them. Read these together when an end-gate audit looks stuck.
+        "unknown_sources": [
+            name for name, flag in (
+                ("missing_yearly_stats", bool(missing)),
+                ("ppa_unconfirmed", bool(elig_unknown)),
+            ) if flag
+        ],
         # P0-2: the skeptic pack reads yearly stats from THIS signed audit. Omitting
         # them forced every pack to fall back to raw batch JSON (or to no evidence at
         # all), which is what made the readiness gate deadlock.

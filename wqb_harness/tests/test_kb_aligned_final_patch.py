@@ -359,6 +359,41 @@ def test_v5_investability_not_reported_is_exempt_not_blocking():
     assert out["investability"]["verdict"] == "PASS"
 
 
+def test_v5_ic_retention_warn_threshold_is_region_banded():
+    """ASI/JPN with maxTrade=OFF keep 0.70; USA/EUR/GLB drop to 0.50."""
+    from wqb_harness.core.models import SimSettings
+
+    # retention 0.60  -> WARN in ASI (band 0.70) but PASS in USA (band 0.50)
+    checks = [{"name": "INVESTABILITY_CONSTRAINED", "result": "FAIL", "value": 0.60}]
+    asia = _sim(yearly_stats=_yearly(5), sharpe=1.0, checks=checks,
+                settings=SimSettings(region="ASI", max_trade="OFF"))
+    usa = _sim(yearly_stats=_yearly(5), sharpe=1.0, checks=checks,
+               settings=SimSettings(region="USA", max_trade="OFF"))
+    ia = end_gate(asia, channel="RA")["investability"]
+    iu = end_gate(usa, channel="RA")["investability"]
+    assert ia["verdict"] == "WARN" and ia["retention_warn_threshold"] == 0.70
+    assert iu["verdict"] == "PASS" and iu["retention_warn_threshold"] == 0.50
+
+    # ASI with maxTrade=ON falls back to the standard 0.50 band.
+    asia_on = _sim(yearly_stats=_yearly(5), sharpe=1.0, checks=checks,
+                   settings=SimSettings(region="ASI", max_trade="ON"))
+    assert end_gate(asia_on, channel="RA")["investability"]["verdict"] == "PASS"
+
+
+def test_v5_end_gate_unknown_sources_excludes_ic_not_reported():
+    """IC_NOT_REPORTED alone must never appear as an UNKNOWN source."""
+    sim = _sim(yearly_stats=_yearly(5), sharpe=2.0, checks=[])
+    out = end_gate(sim, channel="RA")
+    assert out["verdict"] == "PASS"
+    assert out["unknown_sources"] == []
+
+    # Missing yearly_stats is the real UNKNOWN driver.
+    no_stats = _sim(yearly_stats=None, sharpe=2.0, checks=[])
+    out2 = end_gate(no_stats, channel="RA")
+    assert out2["verdict"] == "UNKNOWN"
+    assert "missing_yearly_stats" in out2["unknown_sources"]
+
+
 def test_v5_investability_blocks_only_on_a_real_low_reading():
     """CLOSE only when the platform actually returned a low IC sharpe."""
     # Real low reading via the explicit platform block (not the checks list).

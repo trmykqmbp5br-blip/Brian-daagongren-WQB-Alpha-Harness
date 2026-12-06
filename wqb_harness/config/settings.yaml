@@ -256,6 +256,7 @@ prodcorr_funnel:                       # Gap 4: ProdCorr 四级漏斗（零额�
   # V5：IC（可投资性约束）/ RN 塌方。原始 Sharpe 4.55 只剩 0.75 的因子不是 alpha，
   # 是披着故事外衣的 beta。留存率过低告警，绝对水平过低直接 CLOSE。
   ic_collapse_warn_ratio: 0.5          # investability / gross < 0.5 -> IC_COLLAPSE_WARN
+  ic_collapse_warn_ratio_high: 0.70    # ASI/JPN/HKG/TWN/KOR 且 maxTrade=OFF：留存率 < 0.70 -> IC_COLLAPSE_WARN
   ic_collapse_warn_sharpe: 0.80        # 或 investability sharpe < 0.80 -> WARN
   ic_collapse_close_sharpe: 0.50       # investability sharpe < 0.50 -> CLOSE
   rn_weak_sharpe: 0.50                 # 风险中性化后 Sharpe < 0.50 -> RN_WEAK_WARN（盲审/人工重点核查）
