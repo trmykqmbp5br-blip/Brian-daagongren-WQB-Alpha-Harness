@@ -30,7 +30,7 @@
    族禁判死）；`NEXT_ROUND_DIAGNOSE` 走 8 腿诊断批（Universe→中性化→Decay），强负值标
    `FLIP_CANDIDATE`；`NEXT_ROUND_REPAIR` 按 `|corr|<=0.50` 去重后 `--mode repair` ≤2 轮/16 腿，0 达标
    即 `REPAIR_EXHAUSTED`；`PROMOTE_FULL` 动预留池跑 `--upgrade-full` → `FULL screen` → `end-gate` →
-   `selfcorr` → `robust`；**PPA `UNCONFIRMED`** 可流转，但 `end-gate` 为 `UNKNOWN` 时不得标达标。
+   `selfcorr` → `robust`；**PPA `UNCONFIRMED`** 可流转，`end-gate` 为 `UNKNOWN` 且 `unknown_sources == ["ppa_unconfirmed"]`（selfcorr + robust 已过）时不算失败、不必死磕 end-gate，直接把 `next_for_orchestrator` 标为 `prodcorr+refresh_ppa` 移交主控收尾。
 4. **防打转（绝不弃整个数据集）**：同轴连续 3 批无推进 `STALL_WARN`（停调窗口/decay）；5 批
    `FORCE_PIVOT` **冻结该轴**，须换中性化轴、骨架或字段族继续攻坚（近门 2 轮修复内豁免）。
 
@@ -51,5 +51,5 @@ frozen_axes:
   - {axis: "<field_family+skeleton+neut>", status: "L1_REPAIR_EXHAUSTED|L2_AXIS_FROZEN",
      evidence: "<batch_range, themes, neuts, fail_reason>"}
 untested_paths: ["<2-3 条未试轴/骨架/中性化>"]
-next_for_orchestrator: "<prune+prodcorr+skeptic | refresh_ppa | rollover-round | freeze_dataset>"
+next_for_orchestrator: "<prune+prodcorr+skeptic | prodcorr+refresh_ppa(PPA仅缺终态) | refresh_ppa | rollover-round | freeze_dataset>"
 ```
