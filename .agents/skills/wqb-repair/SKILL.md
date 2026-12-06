@@ -33,10 +33,9 @@ uv run wqb gate end-gate --input sim.json --channel RA --campaign campaigns/<id>
 uv run wqb precheck --draft repaired.json --channel RA --mode repair --campaign campaigns/<id>
 # 3) 复测（live 必须带 --precheck-token）
 uv run wqb sim --campaign campaigns/<id> --draft repaired.json --channel RA --mode repair --precheck-token <nonce> --live
-# 4) 过门复核：自相关 / 零额度 PC 前置 / ProdCorr / 稳健三件套
+# 4) 过门复核：自相关 / 零额度 PC 前置 / 稳健压测；prodcorr --live 由主控串行独占，矿工只跑到 robust
 uv run wqb gate selfcorr --input sim.json --os-pnls pnls.json --channel RA --campaign campaigns/<id>
 uv run wqb gate pc-preflight --input sim.json --os-pnls pnls.json --prod-corr-reference curves.json --channel RA --campaign campaigns/<id>
-uv run wqb gate prodcorr --input sim.json --prod-corr 0.55 --channel RA --campaign campaigns/<id>
 uv run wqb robust --alpha-id <ID> --expr "<expr>" --campaign campaigns/<id> --original-sharpe <S> --variant-sharpes variants.json
 ```
 

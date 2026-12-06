@@ -47,7 +47,7 @@ uv run wqb state verify-current --campaign campaigns/<id>    # 校验 SHA256 后
 
 ## Miner Dispatch Card（派发矿工必填，≤2KB）
 ```yaml
-Role:     读 .agents/MINER_AGENT.md（禁读根 AGENTS.md）
+Role:     读 .agents/MINER_AGENT.md（禁读根 AGENTS.md）；执行前缀注入 WQB_AGENT_ROLE=miner（PowerShell: $env:WQB_AGENT_ROLE="miner"）
 campaign: campaigns/<track_id>        # 唯一可写目录
 target:   {region: <R>, universe: <U>, delay: <D>, channel: <RA|ATOM|PPA>}
 hypothesis: <一句话经济机制 + 限定数据集/字段族，与其他分支互斥>

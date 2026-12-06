@@ -151,3 +151,22 @@ def test_dry_run_refused_when_campaign_has_real_records(tmp_path):
     result = run_sim(camp, draft, adapter=_Boom(), live=False)
     assert result["ok"] is False
     assert result["code"] == "DRY_RUN_IN_LIVE_CAMPAIGN"
+
+def test_probe_with_parent_alpha_id_is_exempt_from_probe_cap(tmp_path):
+    """probe + --parent-alpha-id is a controlled canary, not a diversity bypass."""
+    class _Boom:
+        def submit_multi_simulation(self, *a, **kw):
+            return []
+
+    camp = tmp_path / "probe_parent"
+    camp.mkdir()
+    draft = tmp_path / "probe_parent_d.json"
+    draft.write_text(json.dumps({
+        "expressions": ["rank(close)", "rank(volume)"],
+        "parent_alpha_id": "PARENT123",
+    }), encoding="utf-8")
+    # probe ledger already exhausted -> a plain probe would be rejected
+    _write_budget(camp, {"max_legs": 100, "used_legs": 2, "probe_legs": 2,
+                         "max_probe_legs": 2, "max_polish_legs_per_seed": 8})
+    result = run_sim(camp, draft, adapter=_Boom(), live=True, mode="probe")
+    assert result.get("code") != "PROBE_LEGS_EXHAUSTED", result

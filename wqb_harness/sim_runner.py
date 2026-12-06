@@ -608,7 +608,7 @@ def run_sim(
     # Exclusive probe hard limit: --mode probe is a one-time canary only.
     # Cumulative across batches in the same campaign; over cap -> reject and
     # force a real mode (explore for diverse skeletons, diagnose for contrasts).
-    if str(mode).strip().lower() == "probe":
+    if str(mode).strip().lower() == "probe" and not str(draft.get("parent_alpha_id") or ""):
         _pb = _read_budget(camp)
         _probe_used = int(_pb.get("probe_legs", 0) or 0)
         _probe_cap = int(
@@ -882,7 +882,7 @@ def run_sim(
             )
             # Exclusive probe ledger: cumulative across the whole campaign, so
             # a one-time canary cannot be repeated under a different batch.
-            if str(mode).strip().lower() == "probe":
+            if str(mode).strip().lower() == "probe" and not str(draft.get("parent_alpha_id") or ""):
                 budget_now["probe_legs"] = (
                     int(budget_now.get("probe_legs", 0) or 0) + len(chunk_results)
                 )
