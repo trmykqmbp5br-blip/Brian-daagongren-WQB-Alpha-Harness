@@ -1,6 +1,8 @@
 """Step 4 acceptance: non-compensatory funnel + robustness audit."""
 import json
 
+import pytest
+
 from wqb_harness.core.models import SimResult, SimSettings
 from wqb_harness.quality_gate import end_gate, prodcorr, screen
 from wqb_harness.robustness_audit import (
@@ -98,6 +100,32 @@ def test_prodcorr_unknown_when_missing():
     sim = SimResult(alpha_id="X", expression="rank(close)", settings=S)
     assert prodcorr(sim)["verdict"] == "UNKNOWN"
     assert prodcorr(sim, prod_corr=0.5)["verdict"] == "PASS"
+
+
+def test_prodcorr_none_is_unknown_without_tier():
+    """prod_corr=None stays UNKNOWN and never raises / fabricates a tier."""
+    sim = SimResult(alpha_id="X", expression="rank(close)", settings=S)
+    out = prodcorr(sim, prod_corr=None)
+    assert out["verdict"] == "UNKNOWN"
+    assert "pc_tier" not in out
+    assert "pc_action" not in out
+
+
+@pytest.mark.parametrize("pc,verdict,tier,action", [
+    (0.62, "PASS", "PASS", "PROCEED_SUBMIT_PIPELINE"),
+    (0.73, "REJECT", "NEAR_LINE_MICRO", "MICRO_DECORR_OR_1_CLUSTER_BACKUP"),
+    (0.77, "REJECT", "MID_CROWDED", "SWAP_FIELD_AND_STRUCTURE_OR_1_BACKUP"),
+    (0.82, "REJECT", "HIGH_CROWDED", "KILL_CLUSTER_SWAP_FIELD_OR_DATASET"),
+    (0.88, "REJECT", "SATURATED_DEAD", "ABANDON_FIELD_SWITCH_DATASET_OR_REGION"),
+])
+def test_prodcorr_tier_routing(pc, verdict, tier, action):
+    """Five deterministic PC tiers; verdict is strictly < 0.70 regardless of tier."""
+    sim = SimResult(alpha_id="X", expression="rank(close)", settings=S)
+    out = prodcorr(sim, prod_corr=pc)
+    assert out["verdict"] == verdict
+    assert out["pc_tier"] == tier
+    assert out["pc_action"] == action
+    assert out["prod_corr"] == pc
 
 
 def test_neighbor_grid_and_triple():

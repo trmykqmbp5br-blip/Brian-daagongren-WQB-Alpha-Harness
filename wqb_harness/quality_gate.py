@@ -990,10 +990,27 @@ def prodcorr(
             "evidence_rows": [], "missing_count": 1,
         }
     hard = pc_hard_max(cfg)
+    pc = float(prod_corr)
+    funnel = cfg.get("prodcorr_funnel") or {}
+    micro_max = float(funnel.get("pc_repair_micro_max", 0.75))
+    backup_max = float(funnel.get("pc_cluster_backup_max", 0.80))
+    abandon_min = float(funnel.get("pc_abandon_source_min", 0.85))
+    if pc < hard:
+        pc_tier, pc_action = "PASS", "PROCEED_SUBMIT_PIPELINE"
+    elif pc < micro_max:
+        pc_tier, pc_action = "NEAR_LINE_MICRO", "MICRO_DECORR_OR_1_CLUSTER_BACKUP"
+    elif pc < backup_max:
+        pc_tier, pc_action = "MID_CROWDED", "SWAP_FIELD_AND_STRUCTURE_OR_1_BACKUP"
+    elif pc < abandon_min:
+        pc_tier, pc_action = "HIGH_CROWDED", "KILL_CLUSTER_SWAP_FIELD_OR_DATASET"
+    else:
+        pc_tier, pc_action = "SATURATED_DEAD", "ABANDON_FIELD_SWITCH_DATASET_OR_REGION"
     return {
-        "verdict": "PASS" if float(prod_corr) < hard else "REJECT",
-        "prod_corr": float(prod_corr),
+        "verdict": "PASS" if pc < hard else "REJECT",
+        "prod_corr": pc,
         "limit": hard,
+        "pc_tier": pc_tier,
+        "pc_action": pc_action,
         "evidence_rows": [{"alpha_id": sim.alpha_id, "prod_corr": prod_corr}],
         "missing_count": 0,
     }

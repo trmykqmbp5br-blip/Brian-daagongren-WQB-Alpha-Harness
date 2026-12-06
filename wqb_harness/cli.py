@@ -1225,10 +1225,16 @@ def main(argv: list[str] | None = None) -> int:
                     write_signed_audit(
                         audits / f"ppa_eligibility_{_aid}.json", _side,
                     )
+        _pc_tier = result.get("pc_tier")
+        _pc_action = result.get("pc_action")
+        _pc_line = (
+            f" pc_tier={_pc_tier} pc_action={_pc_action}"
+            if _pc_tier and _pc_action else ""
+        )
         print(
             f"gate {cmd} verdict={result.get('verdict')} "
             f"evidence_rows={len(result.get('evidence_rows', []))} "
-            f"missing_count={result.get('missing_count', 0)}"
+            f"missing_count={result.get('missing_count', 0)}{_pc_line}"
         )
         return 0 if result.get("verdict") in ("PASS", "SKIP_PC", "PROCEED_PC") else 1
 
