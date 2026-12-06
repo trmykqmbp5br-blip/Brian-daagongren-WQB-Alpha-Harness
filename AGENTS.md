@@ -78,7 +78,7 @@ Python 进程内黑盒执行（`skeptic_pack` 零 IS 数字发 LLM，`skeptic_ev
 - **开工闸**：`state check-constitution` + `CURRENT.json` SHA256 校验；不符 fail-closed，不按旧快照续跑。
 - **预检闸**：`precheck --draft <json> --channel …` 必须 exit 0；双标场景可加 `--allow-ppa-dual`。
 - **回测闸**：`sim` 前强制预检；批大小按 `core/batch_policy.py`（单区 2–10；GLB 4–5）。
-- **质量闸**：`gate screen` → `prune` → `end-gate` → `selfcorr` → `prodcorr` → `robust`；任一 `UNKNOWN` 即停。
+- **质量闸**：`gate screen` → `prune` → `end-gate` → `selfcorr` → `prodcorr` → `robust`；任一 `UNKNOWN` 即停。唯一例外：PPA 通道 `end-gate` 的 `unknown_sources == ["ppa_unconfirmed"]` 时，允许主控继续跑 `gate prodcorr --channel PPA --live`（自动触发 power-pool 并刷新 PPA 终态）。
 - **出口闸**：`wqb-skeptic-gate` 裁决必须 `PROCEED`；含 `PENDING` 的假达标包一律 `REJECT`。
 - **提交闸**：仅确认台点击后由 `alpha_submitter` 执行并回读确权。
 
@@ -145,7 +145,7 @@ Python 进程内黑盒执行（`skeptic_pack` 零 IS 数字发 LLM，`skeptic_ev
 - 入闸（`screen`）：`UNCONFIRMED` **不判 REJECT**，标 `PENDING_REVIEW` 放行（平台没写全分类≠没资格）。
 - 出闸（`end_gate`/确认台）：**fail-closed**。须平台具名 Power Pool 成员 **且** `POWER_POOL_CORRELATION`
   出终态才 `confirmed`；否则 `UNKNOWN`，按钮不亮。`NOT_ELIGIBLE` 直接 `CLOSE`（不得依赖 screen 先跑）。
-- 唯一升级路径：`wqb review --refresh-ppa --live` 实时重拉 `/alphas/{id}` 的 `classifications`。
+- 唯一升级路径：主控跑 `gate prodcorr --channel PPA --live`（自动触发 power-pool 并刷新 `/alphas/{id}`），必要时再补 `wqb review --refresh-ppa --live`；空区域刷新后仍 `PENDING` 则按 `PENDING_REVIEW` 交确认台人工拍板。
 
 ### 4.3 双标与 Pyramid
 - `[Power Pool + ATOM]` 双标不占纯 PPA 每日 1 / 每月 10 提交限额；ATOM 免 IS-LADDER。
