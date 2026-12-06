@@ -335,10 +335,11 @@ def _skeptic_dimension(alpha_id: str, campaign_dir: Path) -> dict[str, Any]:
             "evidence": {"reasons": ["evidence pack_sha256 does not match the pack"]},
         }
     status = "PASS" if str(verdict.get("verdict", "")).upper() == "PASS" else "REJECT"
-    return {
-        "status": status,
-        "evidence": {"pack_sha256": p_hash, "verdict": verdict.get("verdict")},
-    }
+    evidence = {"pack_sha256": p_hash, "verdict": verdict.get("verdict")}
+    _transport = verdict.get("review_transport")
+    if _transport:
+        evidence["review_transport"] = _transport
+    return {"status": status, "evidence": evidence}
 
 
 def _next_cmd(

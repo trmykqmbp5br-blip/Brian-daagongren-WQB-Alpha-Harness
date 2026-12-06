@@ -106,6 +106,7 @@ def run_skeptic(
     cfg: dict[str, Any] | None = None,
     client: Any | None = None,
     save: bool = True,
+    reviewer_mode: str = "auto",
 ) -> dict[str, Any]:
     """Run one black-box review and persist the signed verdict.
 
@@ -156,17 +157,28 @@ def run_skeptic(
             "reasons": [f"{BACKEND_UNAVAILABLE}: {exc}"], "saved": None,
             "pack_bytes": pack_bytes,
         }
-    # The reviewer must echo the pack hash, and a canned/mock answer cannot know it.
-    # The RUNNER stamps it, which is exactly the trust boundary R3 moves: the hash
-    # proves the verdict was produced against THIS pack, inside THIS process.
+    # The reviewer must echo the pack hash. In auto mode (fresh LLM inside this
+    # process) the RUNNER stamps it: a canned answer cannot know THIS pack's hash,
+    # so the stamp proves the review ran here. In subagent mode the reviewer is a
+    # separate process that received the Zero-IS pack via --pack-only and MUST echo
+    # pack_sha256 verbatim; stamping it here would let a stale/fabricated JSON pass.
     verdict_doc = dict(verdict_doc or {})
-    verdict_doc["pack_sha256"] = pack.get("pack_sha256")
+    _subagent = str(reviewer_mode or "auto").strip().lower() == "subagent"
+    if not _subagent:
+        verdict_doc["pack_sha256"] = pack.get("pack_sha256")
     result = validate_verdict(
         verdict_doc, pack=pack, mode=mode, campaign_dir=camp,
     )
     result["pack_sha256"] = pack.get("pack_sha256")
+    if _subagent:
+        # Ledger trail only: which transport delivered the reviewer's verdict.
+        # The signature is still minted here by validate_verdict + save_verdict.
+        result["review_transport"] = "harness_subagent"
     saved: str | None = None
-    if save:
+    # In subagent mode a rejected verdict (wrong pack hash / vague risks) must
+    # never be minted into a signed file: no HMAC receipt for a failed review.
+    _should_save = save and (not _subagent or str(result.get("verdict", "")).upper() == "PASS")
+    if _should_save:
         saved = str(save_verdict(alpha_id, result, campaign_dir=camp))
     return {
         "ok": str(result.get("verdict", "")).upper() == "PASS",
